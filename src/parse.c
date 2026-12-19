@@ -494,7 +494,12 @@ long precision(long t) {
 }
 
 long alignment(long type) {
-    type = plain(element_type(type));
+    type = element_type(type);
+    if (qualifiers(type) & 8) {
+        long w = width(type);
+        if (w == 2 || w == 4 || w == 8 || w == 16) return w;
+    }
+    type = plain(type);
     if (type == TY_VA) return 8;
     if (type == TY_CFLOAT) return 4;
     if (type == TY_CDOUBLE) return 8;
@@ -676,6 +681,7 @@ long type_specifier(void) {
         expect('(');
         long inner = type();
         expect(')');
+        if (array_type(inner) || qualifiers(inner) || (q & 8)) fail("invalid atomic type");
         t = qualify(inner, q | 8);
         q = read_qualifiers();
         if (q & 8) fail("duplicate _Atomic");
@@ -1105,8 +1111,22 @@ long field_promotion(long m, long t) {
     return t;
 }
 
+long atomic_indirect(long t) {
+    return aggregate(t) || complex_type(t) || decimal_type(t);
+}
+
+long atomic_target_type(long ptr);
+void atomic_snapshot(long t);
+
 void rvalue(void) {
+    long atomic = qualifiers(result) & 8;
     result = plain(result);
+    if (atomic && lvalue && (atomic_indirect(result) || result == TY_EXT)) {
+        atomic_target_type(result + TY_POINTER);
+        load(width(result), 1);
+        atomic_snapshot(result);
+        lvalue = 0;
+    }
     if (result == TY_VA) {
         result = TY_VA + TY_POINTER;
         lvalue = 0;
@@ -3136,185 +3156,171 @@ void cx_conj_builtin(void) {
 
 long atomic_target_type(long ptr) {
     if (ptr < TY_POINTER) fail("atomic operation requires a pointer");
-    long t = plain(element_type(ptr - TY_POINTER));
-    if (!width(t) || width(t) > 8 || aggregate(t) || complex_type(t) || decimal_type(t) ||
+    long t = plain(ptr - TY_POINTER);
+    long w = width(t);
+    if (!w || w > 8 || (w & (w - 1)) || array_type(t) ||
         function_type(t) || t == TY_NULL || t == TY_VA)
         fail("unsupported atomic operand type");
     return t;
 }
 
+void lower_binary(long op, long lhs, long rhs);
+
+/* Indirect expression values need a private copy of a single atomic load. */
+void atomic_snapshot(long t) {
+    if (atomic_indirect(t)) {
+        long slot = reserve_frame(t, 0);
+        store_at(width(t), 1, slot);
+        local_address(slot);
+    }
+}
+
+void atomic_operand(long t) {
+    if (aggregate(t)) {
+        rvalue();
+        if (!compatible_type(t, result)) fail("incompatible aggregate assignment");
+    } else convert(t);
+    if (atomic_indirect(t)) load(width(t), 1);
+}
+
+void atomic_prefix(long w) {
+    if (w == 8) byte(0x48);
+    if (w == 2) byte(0x66);
+}
+
+/* Compare RAX with [RCX], replacing it with RSI on success. */
+void atomic_cas(long w) {
+    byte(0xf0);
+    atomic_prefix(w);
+    if (w == 1) byte(0x40);
+    bytes(w == 1 ? 0x31b00f : 0x31b10f, 3);
+}
+
+void atomic_exchange_value(long w, long keep) {
+    if (keep) bytes(0xc28948, 3);
+    atomic_prefix(w);
+    bytes(w == 1 ? 0x0186 : 0x0187, 2);
+    if (keep) bytes(0xd08948, 3);
+}
+
+/* The address is on the stack and the RHS in RAX. Retry only the
+ * arithmetic, never the evaluation of either source operand. */
+void atomic_update(long t, long op, long post) {
+    long rhs = result;
+    if (atomic_indirect(t) || !width(rhs)) fail("invalid atomic arithmetic");
+    long w = width(t);
+    if (t >= TY_POINTER && (rhs >= TY_POINTER || floating(rhs) || (op != '+' && op != '-')))
+        fail("invalid atomic pointer arithmetic");
+    push();
+    long loop = pc;
+    bytes(0x0824448b48, 5);
+    load_type(t);
+    push();
+    mov_rcx_rax();
+    bytes(0x0824448b48, 5);
+    lower_binary(op, t, rhs);
+    convert(t);
+    bytes(0xc68948, 3);
+    pop(0x58);
+    bytes(0x08244c8b48, 5);
+    atomic_cas(w);
+    patch(jump(0x850f), loop);
+    pop(0x59);
+    pop(0x59);
+    if (!post) bytes(0xf08948, 3);
+    result = t;
+    lvalue = array_size = 0;
+}
+
 void atomic_builtin(long op) {
+    expect('(');
     if (op == 9) {
-        expect('(');
         expect(')');
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
+        bytes(0xf0ae0f, 3);
         result = TY_VOID;
-        lvalue = 0;
-        array_size = 0;
+        lvalue = array_size = 0;
         return;
     }
-    expect('(');
     expression(1);
     rvalue();
-    long target = atomic_target_type(result);
-    long w = width(target);
-    long ptr_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, ptr_slot);
-    long val_slot = 0;
-    long exp_slot = 0;
-    long des_slot = 0;
-    if (op == 1 || op == 2 || (op >= 3 && op <= 7)) {
-        if ((op == 3 || op == 4) && floating(target))
-            fail("atomic fetch add requires an integer or pointer");
-        if (op >= 5 && op <= 7 && (floating(target) || target >= TY_POINTER))
-            fail("atomic bitwise operation requires an integer");
+    if (op == 10) {
+        if (result < TY_POINTER) fail("atomic operation requires a pointer");
+        long size = width(result - TY_POINTER);
+        expect(')');
+        immediate(size > 0 && size <= 8 && !(size & (size - 1)));
+        result = TY_BOOL;
+        return;
+    }
+    long t = atomic_target_type(result);
+    if (op && (qualifiers(result - TY_POINTER) & 1)) fail("modification of const object");
+    long w = width(t);
+    if (!op) {
+        expect(')');
+        if (atomic_indirect(t)) {
+            load(w, 1);
+            atomic_snapshot(t);
+        } else load_type(t);
+        result = t;
+        return;
+    }
+    if (op >= 3 && op <= 7 && atomic_indirect(t)) fail("invalid atomic arithmetic");
+    push();
+    expect(',');
+    expression(1);
+    if (op == 8) {
+        rvalue();
+        if (result < TY_POINTER) fail("atomic compare exchange requires a pointer");
+        if (result - TY_POINTER != t) fail("incompatible atomic expected pointer");
+        push();
         expect(',');
         expression(1);
-        if ((op == 3 || op == 4) && target >= TY_POINTER) {
+        atomic_operand(t);
+        bytes(0xc68948, 3);
+        pop(0x5f);
+        pop(0x59);
+        bytes(0xf88948, 3);
+        load(w, 1);
+        atomic_cas(w);
+        bytes(0xc2940f, 3);
+        long success = jump(0x840f);
+        bytes(0xf98948, 3);
+        store(w);
+        patch(success, pc);
+        bytes(0xc2b60f, 3);
+        result = TY_BOOL;
+    } else if (op <= 2) {
+        atomic_operand(t);
+        pop(0x59);
+        atomic_exchange_value(w, 0);
+        if (op == 2) {
+            if (atomic_indirect(t)) atomic_snapshot(t);
+            else normalize_type(t);
+        }
+        result = op == 1 ? TY_VOID : t;
+    } else if (op <= 4) {
+        if (floating(t)) fail("atomic fetch add requires an integer or pointer");
+        if (t >= TY_POINTER) {
             rvalue();
             if (!width(result) || result >= TY_POINTER || floating(result) ||
                 complex_type(result) || decimal_type(result) || aggregate(result) ||
                 result == TY_NULL || result == TY_VA)
                 fail("atomic pointer arithmetic requires an integer");
             convert(TY_LONG);
-        } else convert(target);
-        val_slot = reserve_frame(TY_LONG, 0);
-        store_at(w, 1, val_slot);
-    } else if (op == 8) {
-        expect(',');
-        expression(1);
-        rvalue();
-        if (result < TY_POINTER) fail("atomic compare exchange requires a pointer");
-        if (plain(element_type(result - TY_POINTER)) != target) fail("incompatible atomic expected pointer");
-        exp_slot = reserve_frame(TY_LONG, 0);
-        store_at(8, 1, exp_slot);
-        expect(',');
-        expression(1);
-        convert(target);
-        des_slot = reserve_frame(TY_LONG, 0);
-        store_at(w, 1, des_slot);
-    }
-    expect(')');
-    if (op == 0) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        load(w, unsigned_type(target) || floating(target) ? 1 : 0);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 1) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        store_at(w, 0, 0);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = TY_VOID;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 2) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        if (w == 8) bytes(0x018748, 3);
-        else if (w == 4) bytes(0x0187, 2);
-        else if (w == 2) bytes(0x018766, 3);
-        else bytes(0x0186, 2);
-        normalize_type(target);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 3 || op == 4) {
-        if (floating(target)) fail("atomic fetch add requires an integer or pointer");
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
+        } else convert(t);
+        pop(0x59);
         if (op == 4) bytes(0xd8f748, 3);
         byte(0xf0);
-        if (w == 8) byte(0x48);
-        if (w == 2) byte(0x66);
-        if (w == 1) bytes(0x01c00f, 3);
-        else bytes(0x01c10f, 3);
-        normalize_type(target);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
+        atomic_prefix(w);
+        bytes(w == 1 ? 0x01c00f : 0x01c10f, 3);
+        normalize_type(t);
+        result = t;
+    } else {
+        if (floating(t) || t >= TY_POINTER) fail("atomic bitwise operation requires an integer");
+        convert(t);
+        atomic_update(t, op == 5 ? '&' : op == 6 ? '|' : '^', 1);
     }
-    if (op >= 5 && op <= 7) {
-        if (floating(target) || target >= TY_POINTER)
-            fail("atomic bitwise operation requires an integer");
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        bytes(0xc28948, 3);
-        if (w == 8) bytes(0x018b48, 3);
-        else if (w == 4) bytes(0x018b, 2);
-        else if (w == 2) bytes(0x01b70f, 3);
-        else bytes(0x01b60f, 3);
-        long loop = pc;
-        bytes(0xc68948, 3);
-        if (op == 5) bytes(0xd62148, 3);
-        else if (op == 6) bytes(0xd60948, 3);
-        else bytes(0xd63148, 3);
-        byte(0xf0);
-        if (w == 8) byte(0x48);
-        else if (w == 2) byte(0x66);
-        else if (w == 1) byte(0x40);
-        if (w == 1) bytes(0x31b00f, 3);
-        else bytes(0x31b10f, 3);
-        long retry = jump(0x850f);
-        patch(retry, loop);
-        normalize_type(target);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 8) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, exp_slot);
-        bytes(0xc78948, 3);
-        frame_operand(0x8b48, 2, des_slot);
-        bytes(0xc68948, 3);
-        if (w == 8) bytes(0x078b48, 3);
-        else if (w == 4) bytes(0x078b, 2);
-        else if (w == 2) bytes(0x070fb7, 3);
-        else bytes(0x070fb6, 3);
-        byte(0xf0);
-        if (w == 8) byte(0x48);
-        else if (w == 2) byte(0x66);
-        else if (w == 1) byte(0x40);
-        if (w == 1) bytes(0x31b00f, 3);
-        else bytes(0x31b10f, 3);
-        bytes(0xc2940f, 3);
-        long success = jump(0x840f);
-        if (w == 8) bytes(0x078948, 3);
-        else if (w == 4) bytes(0x0789, 2);
-        else if (w == 2) bytes(0x078966, 3);
-        else bytes(0x0788, 2);
-        patch(success, pc);
-        bytes(0xc2b60f, 3);
-        result = TY_BOOL;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
+    expect(')');
+    lvalue = array_size = 0;
 }
 
 /* Use both floating units so scalar SSE and extended x87 agree. */
@@ -3468,6 +3474,7 @@ void primary(void) {
     else if (keyword("__atom_feholdexcept")) fenv_environment(2);
     else if (keyword("__atom_fegetround")) fenv_round(0);
     else if (keyword("__atom_fesetround")) fenv_round(1);
+    else if (keyword("__atom_atomic_lock_free")) atomic_builtin(10);
     else if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);
     else if (keyword("__atom_atomic_exchange")) atomic_builtin(2);
@@ -3631,10 +3638,20 @@ void primary(void) {
 
 void increment(long op, long post) {
     if (qualifiers(result) & 1) fail("modification of const object");
+    long atomic = qualifiers(result) & 8;
     result = plain(result);
     long field = lvalue > 2 ? lvalue - 2 : 0;
     if ((!field && lvalue != 1) || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
+    if (atomic) {
+        long t = atomic_target_type(result + TY_POINTER);
+        push();
+        immediate(1);
+        result = TY_INT;
+        lvalue = 0;
+        atomic_update(t, op == INC ? '+' : '-', post);
+        return;
+    }
     if (complex_type(result)) {
         long t = result;
         long obj = reserve_frame(TY_LONG, 0);
@@ -3819,6 +3836,7 @@ void member_access(long arrow) {
         addressable = 1;
     }
     long q = qualifiers(base);
+    if (q & 8) fail("member access on atomic aggregate");
     base = plain(base);
     if (!aggregate(base) || !width(base)) fail("member access requires a complete struct or union");
     if (token != ID) fail("expected a member name");
@@ -4372,7 +4390,7 @@ struct BinaryIR {
 };
 
 void binary_ir(struct BinaryIR *inst);
-void lower_binary(long op, long lhs, long rhs);
+
 
 void expression_inner(long min) {
     unary();
@@ -4386,37 +4404,52 @@ void expression_inner(long min) {
             if (!field && lvalue != 1) fail("assignment requires a modifiable lvalue");
             if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
                 fail("modification of const object");
-            lhs = plain(lhs);
-            long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
-                                !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
-            long offset = address_offset;
-            if (direct_store) erase_code(address_start);
-            else push();
-            if (op >= COMPOUND) {
-                if (aggregate(lhs)) fail("invalid aggregate compound assignment");
-                if (field) read_field(field);
-                else load_type(lhs);
+            if (qualifiers(lhs) & 8) {
+                lhs = atomic_target_type(lhs + TY_POINTER);
                 push();
                 expression(p);
-                rvalue();
-                if (!width(result)) fail("invalid compound assignment operand");
-                pop(0x59);
-                lower_binary(op - COMPOUND, field_promotion(field, lhs), result);
+                if (op == '=') {
+                    atomic_operand(lhs);
+                    pop(0x59);
+                    atomic_exchange_value(width(lhs), 1);
+                    atomic_snapshot(lhs);
+                } else {
+                    rvalue();
+                    atomic_update(lhs, op - COMPOUND, 0);
+                }
             } else {
-                expression(p);
-            }
-            if (aggregate(lhs)) {
-                if (!compatible_type(plain(result), lhs)) fail("incompatible aggregate assignment");
-                rvalue();
-                pop(0x59);
-                copy_object(width(lhs));
-            } else {
-                convert(lhs);
-                if (!direct_store) pop(0x59);
-                if (field) write_field(field);
-                else if (lhs == TY_EXT) copy_object(10);
-                else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
-                else store_at(width(lhs), direct_store, offset);
+                lhs = plain(lhs);
+                long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
+                                    !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
+                long offset = address_offset;
+                if (direct_store) erase_code(address_start);
+                else push();
+                if (op >= COMPOUND) {
+                    if (aggregate(lhs)) fail("invalid aggregate compound assignment");
+                    if (field) read_field(field);
+                    else load_type(lhs);
+                    push();
+                    expression(p);
+                    rvalue();
+                    if (!width(result)) fail("invalid compound assignment operand");
+                    pop(0x59);
+                    lower_binary(op - COMPOUND, field_promotion(field, lhs), result);
+                } else {
+                    expression(p);
+                }
+                if (aggregate(lhs)) {
+                    if (!compatible_type(plain(result), lhs)) fail("incompatible aggregate assignment");
+                    rvalue();
+                    pop(0x59);
+                    copy_object(width(lhs));
+                } else {
+                    convert(lhs);
+                    if (!direct_store) pop(0x59);
+                    if (field) write_field(field);
+                    else if (lhs == TY_EXT) copy_object(10);
+                    else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
+                    else store_at(width(lhs), direct_store, offset);
+                }
             }
         } else if (op == '?') {
             rvalue();

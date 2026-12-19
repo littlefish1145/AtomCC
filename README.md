@@ -52,7 +52,7 @@ build/stage3 -lc program.c -o program
 - 支持普通枚举和 C23 固定底层类型枚举，包括命名和匿名枚举、固定底层类型的前置声明、作用域遮蔽、显式及递增枚举常量。枚举可用于数组长度、`switch`、指针和标量调用。可用 `alignof`／`_Alignof` 查询当前支持的完整对象类型。
 - 已实现受支持类型上的 `typeof` 和 `typeof_unqual`，部分整数常量表达式中的 `static_assert` 和 `_Static_assert`，以及 C23 的二进制字面量、数字分隔符、`true` 和 `false`。支持标量、结构体、联合体和数组的 `constexpr` 初始化、块作用域的 `auto` 推导、`nullptr` 和固定大小数组或标量的空初始化器 `{}`。
 - 支持 `_Decimal32`、`_Decimal64` 和 `_Decimal128` 十进制浮点，采用 IEEE 754-2008 BID 编码（`__DECIMAL_BID_FORMAT__` 为 1）。支持十进制 `df`／`dd`／`dl` 后缀及大写形式、精确字面量舍入、`constexpr`、静态初始化、四则运算、比较、一元负号、逻辑真值与条件运算符、`++`／`--`、十进制类型之间及与整数、布尔、二进制浮点的转换。整数与十进制混合运算按通常算术转换处理。乘除和加减使用共享十进制算术引擎进行舍入，处理零、无穷大、NaN、溢出、下溢和次正规数；原生运行时辅助函数在首次需要时由 AtomCC 自身编译，常量折叠复用同一引擎。SysV ABI 中三种十进制类型各占用一个 XMM 寄存器，变参 `va_arg` 和 `_Decimal128` 的 16 字节栈对齐已支持，并与 GCC 双向目标文件互操作。可用 `python3 tests/decimal.py build/stage3` 检查字面量编码和算术差分。当前仅实现默认的最近偶数舍入，浮点环境与舍入模式控制留待 `<fenv.h>` 阶段；十进制与二进制浮点混合运算按标准约束拒绝（显式转换可用）。
-- 支持 C23 原子操作与线程局部存储。`_Atomic` 可用作类型限定符或 `_Atomic(type)` 类型说明符；内置 `<stdatomic.h>` 提供锁自由宏、`memory_order`、`atomic_flag`、全部标准原子整数和指针类型别名（含 least／fast 别名）、`atomic_init`、载入、存储、交换、强弱比较交换、取加／取减、位运算和栅栏宏。x86-64 实现使用 `lock` 前缀、`xchg`、`lock cmpxchg` 和 `mfence`，支持 1／2／4／8 字节整数、布尔、对象指针以及 `float`／`double` 的载入、存储、交换和比较交换，比较交换失败时写回期望值；整数与指针支持取加和取减，整数支持位运算。内存序参数映射为顺序一致语义。`_Thread_local` 与 `thread_local` 文件作用域变量使用 local-exec 访问：静态可执行文件把 TLS 模板追加到 RW 段并增加 `PT_TLS`，入口通过 `arch_prctl(ARCH_SET_FS)` 建立带自指针的最小 TCB；`-lc` 动态程序由 glibc 加载器管理，已验证 pthread 每个线程获得独立副本。`-c` 目标文件输出 `.tdata`／`.tbss` 节、`STT_TLS` 符号和 `R_X86_64_TPOFF32` 重定位，带函数指针初值的 TLS 对象输出 `.rela.tdata`，并已验证与 GCC 的 PIE 和非 PIE 链接互操作。当前尚不支持块作用域 `_Thread_local`（留待存储类阶段）、超过 8 字节以及聚合体／复数／十进制类型的原子操作。
+- 支持 C23 原子操作与线程局部存储。`_Atomic` 可用作类型限定符或 `_Atomic(type)` 类型说明符；内置 `<stdatomic.h>` 提供锁自由宏、`memory_order`、`atomic_flag`、全部标准原子整数和指针类型别名（含 least／fast 别名）、`atomic_init`、载入、存储、交换、强弱比较交换、取加／取减、位运算和栅栏宏。x86-64 实现使用 `lock` 前缀、`xchg`、`lock cmpxchg` 和 `mfence`，支持 1／2／4／8 字节整数、布尔、对象指针以及 `float`／`double` 的载入、存储、交换和比较交换，比较交换失败时写回期望值；整数与指针支持取加和取减，整数支持位运算。显式内存序参数各求值一次，操作统一使用顺序一致语义。直接原子赋值使用 `xchg`，标量自增、自减和复合赋值使用比较交换重试，地址和右操作数只求值一次。支持对大小为 1、2、4、8 字节的聚合体以及 `float _Complex`、`_Decimal32`、`_Decimal64` 进行原子载入、存储、交换和比较交换。`_Thread_local` 与 `thread_local` 文件作用域变量使用 local-exec 访问：静态可执行文件把 TLS 模板追加到 RW 段并增加 `PT_TLS`，入口通过 `arch_prctl(ARCH_SET_FS)` 建立带自指针的最小 TCB；`-lc` 动态程序由 glibc 加载器管理，已验证 pthread 每个线程获得独立副本。`-c` 目标文件输出 `.tdata`／`.tbss` 节、`STT_TLS` 符号和 `R_X86_64_TPOFF32` 重定位，带函数指针初值的 TLS 对象输出 `.rela.tdata`，并已验证与 GCC 的 PIE 和非 PIE 链接互操作。尚不支持超过 8 字节或大小非二次幂的原子操作，以及复数和十进制浮点的原子算术。
 - 支持 UTF-8 源文件和 Unicode 字面量。标识符可包含原始 UTF-8 字符以及 `\uXXXX`、`\UXXXXXXXX`、`\u{...}`、`\U{...}` 通用字符名，并将 UCN 拼写与对应 UTF-8 拼写视为同一标识符，覆盖普通对象、函数、宏名、宏参数、结构体成员、标签和目标文件符号；目标文件符号名统一输出为 UTF-8。支持普通、`u8`、`u`、`U`、`L` 字符与字符串字面量、相邻字符串拼接、UTF-8 编码、UTF-16 代理对、UTF-32 与 Linux 32 位 `wchar_t` 编码、普通多字符常量、宽字符数组初始化，以及简单转义、八进制／十六进制转义和 C23 限定转义 `\x{...}`、`\o{...}`、`\u{...}`、`\U{...}`。预定义 `__STDC_UTF_8__`、`__STDC_UTF_16__`、`__STDC_UTF_32__` 和 `__STDC_ISO_10646__`。当前尚未实现 `\N{名称}` 命名通用字符转义，标识符按码点序列比较，使用 Unicode 15.1 XID_Start／XID_Continue 数据检查字符合法性，并拒绝非 NFC 拼写，包括规范顺序和 Hangul 组合检查。字符表及许可证随源码提供，普通构建不依赖系统 Unicode 数据。可用 `python3 tests/gen_unicode.py /path/to/UCD-15.1` 再生成表，用 `python3 tests/unicode.py build/stage3` 验证。
 - 复合字面量支持 `static`、`register`、`constexpr` 和 `thread_local`（块内需配合 `static`）。聚合体常量支持嵌套成员取值、位域、指定初始化和同类型常量复制。尚未完整检查联合体活动成员，数组下标表达式也未实现通用常量折叠。
 - 支持静态地址常量和文件作用域复合字面量。文件作用域指针初值可引用静态对象、数组元素、结构体成员、字符串字面量、函数、空指针、整数常量指针转换以及这些地址加减整数常量；支持显式指针转换、聚合体和数组中嵌套地址常量，并检查限定符丢弃和不兼容指针转换。文件作用域复合字面量分配静态数据存储并在初始化器中执行常量初始化，可用于 `sizeof` 和指针初值。自动推断长度的全局数组在初始化期间会移动嵌套字面量并同步更新重定位记录，以保持数组成员连续。可重定位目标文件对对象地址、节内偏移和函数地址发出 `R_X86_64_64` 重定位；静态、动态和 `-lc` 可执行文件分别解析实际地址。整数常量转换、浮点到整数常量转换（如 `(int)3.9`、`(unsigned char)300`）以及包含复合字面量的 `sizeof` 现在可在静态初始化和 `static_assert` 中折叠。
@@ -84,14 +84,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto`，去符号 | 256,536 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 391,462 |
-| AtomCC Stage 2，`-O0` | 651,839 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 91,152 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 392,262 |
+| AtomCC Stage 2，`-O0` | 652,223 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 91,436 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 89.0 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 89.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

@@ -3532,6 +3532,9 @@ int pthread_join(unsigned long, void **);
 _Thread_local int tv = 5;
 _Thread_local int results[4];
 atomic_int counter;
+atomic_int increments, additions, effects;
+_Atomic double total;
+int delta(void) { effects++; return 3; }
 void *worker(void *arg) {
     long id = (long)arg;
     if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0)
@@ -3542,6 +3545,9 @@ void *worker(void *arg) {
     int i = 0;
     while (i < 20000) {
         atomic_fetch_add(&counter, 1);
+        increments++;
+        additions += delta();
+        total += 0.5;
         i = i + 1;
     }
     if (tv != 10 + id || results[id] != 10 + id) return (void *)2;
@@ -3560,6 +3566,7 @@ int main(void) {
     }
     if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0) return 5;
     if (atomic_load(&counter) != 80000) return 6;
+    if (increments!=80000 || effects!=80000 || additions!=240000 || total!=40000) return 7;
     printf("ok %d\n", atomic_load(&counter));
     return 42;
 }
@@ -3570,6 +3577,81 @@ SRC
         grep -Fx 'ok 80000' "$work/tls-pthread-out" >/dev/null
     done
 fi
+cat > "$work/atomic-floating.c" <<'SRC'
+#include <stdatomic.h>
+#include <complex.h>
+int main(void) {
+ _Atomic(float complex) z=1.0f+2.0fi;
+ float complex a=atomic_exchange(&z,3.0f+4.0fi);
+ if (a!=1.0f+2.0fi || atomic_load(&z)!=3.0f+4.0fi) return 1;
+ _Atomic(_Decimal64) d=1.25dd;
+ _Decimal64 e=1.25dd;
+ if(!atomic_compare_exchange_strong(&d,&e,4.25dd) || d!=4.25dd) return 2;
+ return 42;
+}
+SRC
+cat > "$work/atomic-pair.c" <<'SRC'
+#include <stdatomic.h>
+struct Pair { int a,b; };
+static_assert(alignof(_Atomic(struct Pair))==8);
+_Atomic(struct Pair) pair = {1,2};
+struct Wide { long x,y; };
+_Atomic(struct Wide) wide;
+int orders;
+memory_order order(void) { orders++; return memory_order_seq_cst; }
+int main(void) {
+ if (!atomic_is_lock_free(&pair) || atomic_is_lock_free(&wide)) return 6;
+ struct Pair a = atomic_load_explicit(&pair,order());
+ struct Pair b = {40,2};
+ if (a.a!=1 || a.b!=2) return 1;
+ if (!atomic_compare_exchange_strong_explicit(&pair,&a,b,order(),order())) return 2;
+ if (atomic_compare_exchange_strong(&pair,&a,b) || a.a!=40) return 3;
+ b.a=12;
+ a=atomic_exchange(&pair,b);
+ if (a.a!=40 || a.b!=2) return 4;
+ struct Pair c = pair;
+ if (c.a!=12) return 5;
+ pair=a;
+ c=pair;
+ atomic_thread_fence(order());
+ if (orders!=4) return 7;
+ return c.a+c.b;
+}
+SRC
+cat > "$work/atomic-update.c" <<'SRC'
+#include <stdatomic.h>
+int main(void){
+ atomic_int n=8;
+ if (n++!=8 || ++n!=10 || (n*=3)!=30 || (n/=2)!=15 || (n%=4)!=3) return 1;
+ if ((n<<=2)!=12 || (n^=1)!=13 || (n>>=1)!=6 || (n=42)!=42) return 2;
+ _Atomic double d=1.5;
+ if ((d+=1.25)!=2.75 || d--!=2.75 || d!=1.75) return 3;
+ atomic_schar c=-5;
+ signed char e=-5;
+ if (!atomic_compare_exchange_strong(&c,&e,-4) || c++!=-4 || c!=-3) return 4;
+ atomic_short s=42;
+ short q=9;
+ if (atomic_compare_exchange_strong(&s,&q,1) || q!=42) return 5;
+ int a[4]; _Atomic(int *) p=a;
+ if (p++!=a || (p+=2)!=a+3 || --p!=a+2) return 6;
+ return n;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/atomic-update.c" -o "$work/atomic-update"
+    status_is 42 "$work/atomic-update"
+    "$compiler" "$mode" "$work/atomic-pair.c" -o "$work/atomic-pair"
+    status_is 42 "$work/atomic-pair"
+    "$compiler" "$mode" "$work/atomic-floating.c" -o "$work/atomic-floating"
+    status_is 42 "$work/atomic-floating"
+done
+echo '_Atomic(const int) a;' > "$work/broken.c"
+reject 'invalid atomic type' "$work/broken.c"
+echo '_Atomic(int[2]) a;' > "$work/broken.c"
+reject 'invalid atomic type' "$work/broken.c"
+echo '#include <stdatomic.h>
+int main(void){ const atomic_int x=0; atomic_store(&x,1); }' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
 echo 'int main(void){ _Atomic(void) x; return 0; }' > "$work/broken.c"
 reject 'invalid atomic type' "$work/broken.c"
 echo 'struct S { _Atomic int x : 3; };' > "$work/broken.c"
@@ -3578,7 +3660,7 @@ echo 'int main(void){ float x = 0; __atom_atomic_fetch_add(&x, 1.0f); return 0; 
 reject 'atomic fetch add requires an integer or pointer' "$work/broken.c"
 echo 'int main(void){ int *p = 0; __atom_atomic_fetch_and(&p, 1); return 0; }' > "$work/broken.c"
 reject 'atomic bitwise operation requires an integer' "$work/broken.c"
-echo 'struct S { int a; }; int main(void){ _Atomic struct S s; __atom_atomic_load(&s); return 0; }' > "$work/broken.c"
+echo 'struct S { long a, b, c; }; int main(void){ _Atomic struct S s; __atom_atomic_load(&s); return 0; }' > "$work/broken.c"
 reject 'unsupported atomic operand type' "$work/broken.c"
 echo 'int main(void){ __atom_atomic_load(5); return 0; }' > "$work/broken.c"
 reject 'atomic operation requires a pointer' "$work/broken.c"
