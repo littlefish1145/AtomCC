@@ -151,6 +151,26 @@ reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.
 echo 'union Payload { long wide; char number; }; union Payload echo_union(union Payload); int main(void){return 0;}' >"$work/type-conflict.c"
 reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.c"
 
+cat >"$work/visible-left.c" <<'SRC'
+int shared_value = 40;
+int shared_function(void) { return 2; }
+SRC
+echo 'int main(void){return shared_value;}' >"$work/visible-use.c"
+reject 'undeclared object' "$work/visible-left.c" "$work/visible-use.c"
+echo 'int main(void){return shared_function();}' >"$work/visible-use.c"
+reject 'undeclared object' "$work/visible-left.c" "$work/visible-use.c"
+cat >"$work/visible-use.c" <<'SRC'
+extern int shared_value;
+int shared_function(void);
+int main(void) { return shared_value + shared_function(); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/visible-left.c" "$work/visible-use.c" -o "$work/visible"
+    status_is 42 "$work/visible"
+    "$compiler" "$mode" "$work/visible-use.c" "$work/visible-left.c" -o "$work/visible"
+    status_is 42 "$work/visible"
+done
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

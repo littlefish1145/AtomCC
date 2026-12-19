@@ -37,6 +37,7 @@ long g_const[4096];
 long g_value[4096];
 char g_static[4096];
 int g_unit[4096];
+int g_visible_unit[4096];
 long input_unit;
 char g_inline[4096];
 char g_external_definition[4096];
@@ -173,7 +174,7 @@ long same(long p, long len, long q, long n) {
     return identifier_equal(p, len, q, n);
 }
 
-long global(long p, long n) {
+long link_global(long p, long n) {
     long fallback = 0;
     long i = globals;
     while (i) {
@@ -186,10 +187,22 @@ long global(long p, long n) {
     return fallback;
 }
 
+/* Source lookup sees declarations from the current input only.
+ * Link lookup can find an external symbol before this input redeclares it. */
+long global(long p, long n) {
+    long i = globals;
+    while (i) {
+        if (g_visible_unit[i] == input_unit && same(p, n, g_name[i], g_len[i])) return i;
+        i = i - 1;
+    }
+    return 0;
+}
+
 long new_global(long p, long n, long type) {
     if (globals >= 4095) fail("global symbol capacity exceeded");
     globals = globals + 1;
     g_unit[globals] = input_unit;
+    g_visible_unit[globals] = input_unit;
     g_name[globals] = p;
     g_len[globals] = n;
     g_type[globals] = type;
@@ -6439,7 +6452,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         signature = t - TY_FUNCTION;
         t = signature_result[signature];
     }
-    long g = global(pos, len);
+    long g = alias ? global(pos, len) : link_global(pos, len);
     if (g && (storage & ST_STATIC) && g_unit[g] != input_unit) g = 0;
     long previous = g != 0;
     if (!g) {
@@ -6448,6 +6461,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
+    g_visible_unit[g] = input_unit;
     if (previous && !alias && !signature) {
         t = composite_type(g_type[g], t);
         g_type[g] = t;
