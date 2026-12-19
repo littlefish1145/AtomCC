@@ -63,6 +63,8 @@ int member_name[16384];
 int member_len[16384];
 int member_type[16384];
 int member_offset[16384];
+char member_shift[16384];
+char member_bits[16384];
 int member_array[16384];
 int member_next[16384];
 int member_owner[16384];
@@ -77,6 +79,7 @@ long data_fix_count;
 int data_fix_site[4096];
 int data_fix_symbol[4096];
 long result;
+/* 0: value, 1: object, 2: constexpr, m + 2: bit-field in member m. */
 long lvalue;
 long const_address;
 long const_fix;
@@ -492,6 +495,7 @@ long type_specifier(void) {
             long mark[7];
             mark_output(mark);
             expression_list();
+            if (lvalue > 2) fail("typeof applied to bit-field");
             t = expression_type();
             array_size = 0;
             if (!variable_array(plain(t) % TY_POINTER)) discard_output(mark);
@@ -792,6 +796,52 @@ void load_type(long t) {
     if (bitint(t)) normalize_type(t);
 }
 
+void extract_field(long m) {
+    long right = 64 - member_bits[m];
+    long left = right - member_shift[m];
+    if (left) {
+        bytes(0xe0c148, 3);
+        byte(left);
+    }
+    if (right) {
+        bytes(unsigned_type(plain(member_type[m])) ? 0xe8c148 : 0xf8c148, 3);
+        byte(right);
+    }
+}
+
+void read_field(long m) {
+    load(width(member_type[m]), 1);
+    extract_field(m);
+}
+
+/* RCX points to the allocation unit. Merge only changed bits and leave
+ * the truncated assignment value in RAX. Preserve RDX for postfix ++. */
+void write_field(long m) {
+    long size = width(member_type[m]);
+    long shift = member_shift[m];
+    if (shift) {
+        bytes(0xe0c148, 3);
+        byte(shift);
+    }
+    bytes(0xc78948, 3);  /* rdi = shifted input */
+    bytes(0xc88948, 3);
+    load(size, 1);
+    bytes(0xc68948, 3);  /* rsi = original unit */
+    bytes(0xf83148, 3);
+    bytes(0xb849, 2);
+    bytes((~0ul >> (64 - member_bits[m])) << shift, 8);
+    bytes(0xc0214c, 3);  /* and rax, r8 */
+    bytes(0xf03148, 3);
+    store(size);
+    bytes(0xf88948, 3);
+    extract_field(m);
+}
+
+long field_promotion(long m, long t) {
+    if (m && !bitint(t) && member_bits[m] < 32) return TY_INT;
+    return t;
+}
+
 void rvalue(void) {
     result = plain(result);
     if (result == TY_VA) {
@@ -803,6 +853,10 @@ void rvalue(void) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
+    } else if (lvalue > 2) {
+        long m = lvalue - 2;
+        read_field(m);
+        result = field_promotion(m, result);
     } else if (lvalue && !aggregate(result)) {
         load_type(result);
     }
@@ -1329,7 +1383,8 @@ void primary(void) {
 void increment(long op, long post) {
     if (qualifiers(result) & 1) fail("modification of const object");
     result = plain(result);
-    if (lvalue != 1 || result == TY_NULL || aggregate(result))
+    long field = lvalue > 2 ? lvalue - 2 : 0;
+    if ((!field && lvalue != 1) || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
     if (floating(result)) {
         long t = result;
@@ -1353,7 +1408,8 @@ void increment(long op, long post) {
     if (!amount) fail("arithmetic on void pointer");
     if (op == DEC) amount = -amount;
     bytes(0xc18948, 3);
-    load_type(result);
+    if (field) read_field(field);
+    else load_type(result);
     if (post) bytes(0xc28948, 3);
     if (dynamic) {
         bytes(0xbe, 1); /* esi = 1 */
@@ -1370,7 +1426,8 @@ void increment(long op, long post) {
     if (scalar_base(result) == TY_BOOL) {
         boolean_value();
     } else normalize_type(result);
-    store(width(result));
+    if (field) write_field(field);
+    else store(width(result));
     if (post) bytes(0xd08948, 3);
     lvalue = 0;
 }
@@ -1420,6 +1477,7 @@ void offset_expression(void) {
         long m = lookup_member(t, start, length);
         if (!m) fail("unknown member");
         next();
+        if (member_bits[m]) fail("offsetof applied to bit-field");
         offset = offset + field_offset(t, m);
         t = member_type[m];
         long indexed = member_array[m];
@@ -1486,7 +1544,10 @@ void member_access(long arrow) {
     result = qualify(member_type[m], q);
     array_size = 0;
     lvalue = addressable;
-    if (member_array[m]) {
+    if (member_bits[m]) {
+        lvalue = m + 2;
+        if (!addressable) rvalue();
+    } else if (member_array[m]) {
         array_size = width(result) * member_array[m];
         result = result + TY_POINTER;
         lvalue = 0;
@@ -1606,6 +1667,7 @@ void unary_inner(void) {
             unary();
         }
         if (!size) {
+            if (lvalue > 2) fail("sizeof applied to bit-field");
             size = array_size;
             if (size < 0 && size >= -1048576) fail("sizeof of flexible array");
             if (!size) size = width(result);
@@ -1630,6 +1692,7 @@ void unary_inner(void) {
     }
     if (accept('&')) {
         unary();
+        if (lvalue > 2) fail("cannot take address of bit-field");
         if (array_size > 0 || array_size < -1048576) {
             result = expression_type();
             array_size = 0;
@@ -1762,23 +1825,25 @@ void expression_inner(long min) {
         next();
         long lhs = result;
         if (p == 1) {
-            if (lvalue != 1) fail("assignment requires a modifiable lvalue");
+            long field = lvalue > 2 ? lvalue - 2 : 0;
+            if (!field && lvalue != 1) fail("assignment requires a modifiable lvalue");
             if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
                 fail("modification of const object");
             lhs = plain(lhs);
-            long direct_store = optimize && op == '=' && address_end == pc && !aggregate(lhs);
+            long direct_store = !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
             long offset = address_offset;
             if (direct_store) erase_code(address_start);
             else push();
             if (op >= COMPOUND) {
                 if (aggregate(lhs)) fail("invalid aggregate compound assignment");
-                load_type(lhs);
+                if (field) read_field(field);
+                else load_type(lhs);
                 push();
                 expression(p);
                 rvalue();
                 if (!width(result)) fail("invalid compound assignment operand");
                 pop(0x59);
-                lower_binary(op - COMPOUND, lhs, result);
+                lower_binary(op - COMPOUND, field_promotion(field, lhs), result);
             } else {
                 expression(p);
             }
@@ -1790,7 +1855,8 @@ void expression_inner(long min) {
             } else {
                 convert(lhs);
                 if (!direct_store) pop(0x59);
-                store_at(width(lhs), direct_store, offset);
+                if (field) write_field(field);
+                else store_at(width(lhs), direct_store, offset);
             }
         } else if (op == '?') {
             rvalue();
@@ -2031,6 +2097,7 @@ long aggregate_specifier(long is_union) {
 
     long align = 1;
     long size = 0;
+    long cursor_bits = 0;
     long last = 0;
     while (token != '}') {
         attributes(0);
@@ -2044,11 +2111,39 @@ long aggregate_specifier(long is_union) {
             if (last && member_array[last] < 0) fail("flexible array must be last");
             long field = specifier;
             declarator_length = 0;
-            if (!unnamed) field = declarator(specifier, 1);
+            if (!unnamed && token != ':') field = declarator(specifier, 1);
             field = split_array(field);
             if (declarator_count < 0 || variable_array(plain(field) % TY_POINTER)) fail("variable length array member");
             attributes(0);
             long field_size = width(field);
+            long bits = 0;
+            long bit_start = 0;
+            if (accept(':')) {
+                long base = plain(field);
+                if (requested || declarator_count || !field_size || base >= TY_POINTER ||
+                    aggregate(base) || floating(base) || base == TY_NULL || base == TY_VA)
+                    fail("invalid bit-field type or alignment");
+                long name = declarator_name;
+                long len = declarator_length;
+                bits = integer_constant();
+                declarator_name = name;
+                declarator_length = len;
+                declarator_count = 0;
+                long max_bits = base == TY_BOOL ? 1 : precision(base);
+                if (bits < 0 || bits > max_bits || (!bits && len)) fail("invalid bit-field width");
+                /* SysV x86-64 packs into the current naturally aligned unit
+                 * when the entire field fits. Zero width starts a new unit. */
+                long unit = field_size * 8;
+                if (!is_union) {
+                    if (!bits || cursor_bits % unit + bits > unit)
+                        cursor_bits = (cursor_bits + unit - 1) & -unit;
+                    bit_start = cursor_bits;
+                    cursor_bits = cursor_bits + bits;
+                    size = (cursor_bits + 7) / 8;
+                } else if (size < (bits + 7) / 8) size = (bits + 7) / 8;
+                if (size > 1048576) fail("struct or union size exceeds capacity");
+                if (!len) continue;
+            }
             long item = element_type(field);
             if ((qualifiers(item) & 1) || (aggregate(plain(item)) && const_member[plain(item) - TY_AGGREGATE]))
                 const_member[index] = 1;
@@ -2079,12 +2174,17 @@ long aggregate_specifier(long is_union) {
             member_array[m] = count;
             if (count > 0) field_size = field_size * count;
             if (field_align > align) align = field_align;
-            if (is_union) {
+            if (bits) {
+                member_bits[m] = bits;
+                member_shift[m] = bit_start % (field_size * 8);
+                member_offset[m] = (bit_start / 8) & -field_size;
+            } else if (is_union) {
                 if (size < field_size) size = field_size;
             } else {
                 long offset = (size + field_align - 1) & -field_align;
                 member_offset[m] = offset;
                 size = offset + field_size;
+                cursor_bits = size * 8;
             }
             if (size > 1048576) fail("struct or union size exceeds capacity");
             if (last) member_next[last] = m;
@@ -2282,6 +2382,40 @@ void zero_object(long at, long size) {
     }
 }
 
+void initialize_field(long m, long at, long designated) {
+    if (designated) expect('=');
+    long braces = accept('{');
+    long empty = braces && token == '}';
+    long t = plain(member_type[m]);
+    if (at >= data_base) {
+        unsigned long value = empty ? 0 : integer_constant();
+        if (t == TY_BOOL) value = value != 0;
+        long i = 0;
+        while (i < member_bits[m]) {
+            long bit = member_shift[m] + i;
+            long pos = at - data_base + bit / 8;
+            long mask = 1 << (bit % 8);
+            data[pos] = (data[pos] & ~mask) | (value & 1 ? mask : 0);
+            value = value >> 1;
+            i = i + 1;
+        }
+    } else {
+        local_address(at);
+        push();
+        if (empty) immediate(0);
+        else {
+            expression(1);
+            convert(t);
+        }
+        pop(0x59);
+        write_field(m);
+    }
+    if (braces) {
+        if (!empty) accept(',');
+        expect('}');
+    }
+}
+
 void designated_initializer(long t, long count, long at) {
     if (!count && array_type(t)) {
         count = bound[t - TY_ARRAY];
@@ -2301,7 +2435,8 @@ void designated_initializer(long t, long count, long at) {
         if (!m) fail("unknown member");
         next();
         descend();
-        designated_initializer(member_type[m], member_array[m], at + field_offset(t, m));
+        if (member_bits[m]) initialize_field(m, at + field_offset(t, m), 1);
+        else designated_initializer(member_type[m], member_array[m], at + field_offset(t, m));
         ascend();
     } else {
         expect('=');
@@ -2339,7 +2474,8 @@ void initializer_list(long t, long count, long at) {
             long place = at + field_offset(t, members);
             long member = member_type[members];
             long elements = member_array[members];
-            if (designated) designated_initializer(member, elements, place);
+            if (member_bits[members]) initialize_field(members, place, designated);
+            else if (designated) designated_initializer(member, elements, place);
             else initializer(member, elements, place);
             members = next_field(t, members);
         } else {

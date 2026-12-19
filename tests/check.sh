@@ -1162,6 +1162,126 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/fields.h" <<'SRC'
+#ifndef FIELDS_H
+#define FIELDS_H
+struct Bits {
+    unsigned a:3;
+    signed b:5;
+    unsigned :2;
+    unsigned c:9;
+    bool flag:1;
+    unsigned :0;
+    unsigned d:20;
+    unsigned e:14;
+    char tail;
+};
+struct Bits change(struct Bits x);
+#endif
+SRC
+cat > "$work/fields-impl.c" <<'SRC'
+#include "fields.h"
+struct Bits change(struct Bits x) {
+    x.c += x.a;
+    x.b--;
+    x.e ^= 7;
+    return x;
+}
+SRC
+cat > "$work/fields-main.c" <<'SRC'
+#include "fields.h"
+#include <stddef.h>
+static_assert(sizeof(struct Bits) == 12);
+static_assert(offsetof(struct Bits, tail) == 10);
+struct Bits original = {5, -3, 300, true, 50000, 16, 42};
+struct Box { struct Bits inner; } box = {.inner.b=-5, .inner.flag=true};
+int main(void) {
+    struct Bits x = change(original);
+    if (x.a != 5 || x.b != -4 || x.c != 305 || x.e != 23) return 1;
+    if (!x.flag || x.d != 50000 || x.tail != 42) return 2;
+    if (box.inner.b != -5 || !box.inner.flag) return 3;
+    struct Bits y = {.b=-2,.a=7,.d=x.d,.tail=13};
+    if (y.a++ != 7 || y.a || y.b != -2) return 4;
+    if ((y.b = -13) != -13 || ++y.b != -12 || y.a) return 5;
+    y.c = x.c; y.d >>= 2;
+    if (y.b != -12 || y.c != 305 || y.d != 12500 || y.tail != 13) return 6;
+    union U { unsigned a:4; unsigned b:8; } u = {.b=0xab};
+    u.a = 4;
+    if (u.b != 0xa4) return 7;
+    return 42;
+}
+SRC
+cat "$work/fields-impl.c" "$work/fields-main.c" > "$work/fields.c"
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/fields.c" -o "$work/fields"
+    status_is 42 "$work/fields"
+    if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+        "$compiler" "$opt" -c "$work/fields-impl.c" -o "$work/fields-impl.o"
+        "$compiler" "$opt" -c "$work/fields-main.c" -o "$work/fields-main.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/fields-impl.c" "$work/fields-main.o" -o "$work/fields-atom"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/fields-main.c" "$work/fields-impl.o" -o "$work/fields-host"
+        status_is 42 "$work/fields-atom"
+        status_is 42 "$work/fields-host"
+    fi
+done
+
+if command -v "${REFERENCE_CC:-cc}" >/dev/null && command -v python3 >/dev/null; then
+    python3 tests/bitfields.py > "$work/probes.c"
+    cat > "$work/emit.c" <<'SRC'
+#include <stdio.h>
+void emit_bytes(void *p, long n) {
+    fwrite(&n, sizeof n, 1, stdout);
+    fwrite(p, 1, n, stdout);
+}
+SRC
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/probes.c" "$work/emit.c" -o "$work/probes-host"
+    "$compiler" -c "$work/probes.c" -o "$work/probes.o"
+    "${REFERENCE_CC:-cc}" "$work/probes.o" "$work/emit.c" -o "$work/probes-atom"
+    "$work/probes-host" > "$work/layout-host.bin"
+    "$work/probes-atom" > "$work/layout-atom.bin"
+    test -s "$work/layout-host.bin"
+    cmp "$work/layout-host.bin" "$work/layout-atom.bin"
+fi
+
+cat >"$work/bit-edges.c" <<'SRC'
+struct Wide { unsigned long low:1, high:63, all:64; };
+struct Wide wide = {.all=~0ul, .high=0x7ffffffffffffffful, .low=1};
+struct Outer { char c; struct { signed a:6; unsigned b:2; }; };
+int main(void) {
+    struct Wide *p = &wide;
+    if (p->all != ~0ul || p->high != (~0ul >> 1)) return 1;
+    p->high++; p->all--;
+    if (p->high || !p->low || p->all != ~1ul) return 2;
+    struct Outer s = {.c=40, .a={-32}, .b=3};
+    if (s.a++ != -32 || s.a != -31 || s.b != 3) return 3;
+    s.b = s.a = 2;
+    if (s.a != 2 || s.b != 2) return 4;
+    struct Mixed { char tag; unsigned x:7; signed y:9; char end; };
+    struct Mixed m = {10, 90, -4, 32};
+    m.x++; m.y *= 2;
+    if (m.x != 91 || m.y != -8 || m.end != 32) return 5;
+    return m.tag + m.end;
+}
+SRC
+"$compiler" "$work/bit-edges.c" -o "$work/bit-edges"
+status_is 42 "$work/bit-edges"
+for field in 'unsigned x:0' 'int x:-1' 'bool x:2' 'unsigned x:33' 'unsigned _BitInt(7) b:8'; do
+    echo "struct S { $field; };" > "$work/broken.c"
+    reject 'invalid bit-field width' "$work/broken.c"
+done
+for field in 'float x:1' 'int *p:1' 'int a[2]:1' 'alignas(4) int a:1'; do
+    echo "struct S { $field; };" > "$work/broken.c"
+    reject 'invalid bit-field type or alignment' "$work/broken.c"
+done
+echo 'struct S { unsigned x:3; } s; void f(void) { &s.x; }' > "$work/broken.c"
+reject 'cannot take address of bit-field' "$work/broken.c"
+echo 'struct S { unsigned x:3; } s; int f(void) { return sizeof s.x; }' > "$work/broken.c"
+reject 'sizeof applied to bit-field' "$work/broken.c"
+echo 'struct S { unsigned x:3; }; int f(void) { return __builtin_offsetof(struct S,x); }' > "$work/broken.c"
+reject 'offsetof applied to bit-field' "$work/broken.c"
+echo 'struct S { unsigned x:3; } s; typeof(s.x) bad;' > "$work/broken.c"
+reject 'typeof applied to bit-field' "$work/broken.c"
+
 cat > "$work/dyn-impl.c" <<'SRC'
 int sum(int, int, int [*][*]);
 int sum(int n, int m, int a[n][m]) {
