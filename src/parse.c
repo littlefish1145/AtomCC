@@ -3317,11 +3317,61 @@ void atomic_builtin(long op) {
     }
 }
 
+/* Use both floating units so scalar SSE and extended x87 agree. */
+void fenv_round(long set) {
+    expect('(');
+    long invalid = 0;
+    if (set) {
+        expression(1);
+        convert(TY_INT);
+        bytes(0xc189, 2);
+        byte(0x25);
+        bytes(0xfffff3ff, 4);
+        bytes(0xc085, 2);
+        invalid = jump(0x850f);
+    }
+    expect(')');
+    long slot = reserve_frame(TY_LONG, 0);
+    bytes(0xbdd9, 2); /* fnstcw [rbp+disp32] */
+    bytes(slot, 4);
+    frame_operand(0xb70f, 2, slot);
+    if (set) {
+        byte(0x25);
+        bytes(0xf3ff, 4);
+        bytes(0xc809, 2);
+        store_at(2, 1, slot);
+        bytes(0xadd9, 2); /* fldcw */
+        bytes(slot, 4);
+        bytes(0x9dae0f, 3); /* stmxcsr */
+        bytes(slot + 4, 4);
+        frame_operand(0x8b, 1, slot + 4);
+        byte(0x25);
+        bytes(0xffff9fff, 4);
+        bytes(0x03e1c1, 3);
+        bytes(0xc809, 2);
+        store_at(4, 1, slot + 4);
+        bytes(0x95ae0f, 3); /* ldmxcsr */
+        bytes(slot + 4, 4);
+        immediate(0);
+        long done = jump(0xe9);
+        patch(invalid, pc);
+        immediate(1);
+        patch(done, pc);
+    } else {
+        byte(0x25);
+        bytes(0xc00, 4);
+    }
+    result = TY_INT;
+    lvalue = array_size = 0;
+}
+
 void primary(void) {
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
-    if (keyword("__atom_atomic_load")) atomic_builtin(0);
+    if (keyword("__atom_fegetround")) fenv_round(0);
+    else if (keyword("__atom_fesetround")) fenv_round(1);
+    else if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);
     else if (keyword("__atom_atomic_exchange")) atomic_builtin(2);
     else if (keyword("__atom_atomic_fetch_add")) atomic_builtin(3);

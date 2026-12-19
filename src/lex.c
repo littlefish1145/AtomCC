@@ -491,6 +491,11 @@ char *builtin_header(char *name) {
         "typedef unsigned long size_t;typedef long ptrdiff_t;typedef int wchar_t;\n"
         "typedef __atom_max_align max_align_t;typedef typeof(nullptr) nullptr_t;\n"
         "@NULL nullptr\n@offsetof(t,m) __builtin_offsetof(t,m)\n#endif\n";
+    if (equal(name, "fenv.h")) return
+        "#ifndef __ATOM_FENV\n@__ATOM_FENV\n@__STDC_VERSION_FENV_H__ 202311L\n"
+        "@FE_TONEAREST 0\n@FE_DOWNWARD 1024\n@FE_UPWARD 2048\n@FE_TOWARDZERO 3072\n"
+        "int fegetround(void);int fesetround(int);\n"
+        "@fegetround() __atom_fegetround()\n@fesetround(r) __atom_fesetround(r)\n#endif\n";
     if (equal(name, "float.h")) return
         "#ifndef __ATOM_FLOAT\n@__ATOM_FLOAT\n@__STDC_VERSION_FLOAT_H__ 202311L\n"
         "@FLT_RADIX 2\n@FLT_ROUNDS 1\n@FLT_EVAL_METHOD 0\n@DECIMAL_DIG 21\n"

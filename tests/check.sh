@@ -633,6 +633,43 @@ for name in 'e\u0301' '\u0301name' '\u0661name' 'a\u200B'; do
     fi
 done
 
+cat >"$work/rounding.c" <<'SRC'
+#include <fenv.h>
+int main(void) {
+    volatile float f=1.0f, fh=0x1p-24f;
+    volatile double d=1.0, dh=0x1p-53;
+    volatile long double x=1.0L, xh=0x1p-64L;
+    int modes[4]={FE_TONEAREST,FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO};
+    int i=0;
+    while(i<4) {
+        int mode=modes[i++];
+        if(fesetround(mode) || fegetround()!=mode)return 1;
+        float fs=f+fh, fn=-f-fh;
+        double ds=d+dh, dn=-d-dh;
+        long double xs=x+xh, xn=-x-xh;
+        if(mode==FE_UPWARD) {
+            if(fs!=0x1.000002p0f || ds!=0x1.0000000000001p0 || xs!=0x1.0000000000000002p0L)return 2;
+        } else if(fs!=1.0f || ds!=1.0 || xs!=1.0L)return 3;
+        if(mode==FE_DOWNWARD) {
+            if(fn!=-0x1.000002p0f || dn!=-0x1.0000000000001p0 || xn!=-0x1.0000000000000002p0L)return 4;
+        } else if(fn!=-1.0f || dn!=-1.0 || xn!=-1.0L)return 5;
+        volatile long double negative=-1.75L;
+        if((int)negative!=-1 || fegetround()!=mode)return 6;
+        if(fesetround(123)==0 || fegetround()!=mode)return 7;
+    }
+    if(fesetround(FE_TONEAREST)!=0)return 8;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/rounding.c" -o "$work/rounding"
+    status_is 42 "$work/rounding"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x -frounding-math "$work/rounding.c" -lm -o "$work/rounding-reference"
+    status_is 42 "$work/rounding-reference"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
