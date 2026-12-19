@@ -44,7 +44,8 @@ build/stage3 -lc program.c -o program
 ## 当前支持范围
 
 - 有符号和无符号的 `char`、`short`、`int`、`long` 与 `long long`，以及 `void`、`bool`、`_Bool`、指针和固定大小的一维数组。已验证整数提升、混合有符号性转换、无符号比较与运算、`U`／`L`／`LL` 字面量后缀。支持标量声明、简单 `typedef`、块作用域、`sizeof`、复合赋值和逗号表达式。控制流支持循环、嵌套 `switch`、`case`、`default`、函数作用域标签和 `goto`。支持 C23 中声明前或块末尾的标签，以及直接位于同一 `switch` 的 `case` 或 `default` 前的 `[[fallthrough]];`。
-- 支持命名结构体和联合体、前置声明、自引用指针、嵌套成员、成员数组、`.`／`->`、聚合赋值及函数间的聚合指针。支持显式花括号列表、成员与数组下标指定、块作用域复合字面量。已用 GCC 对照聚合布局，并验证跨目标文件的结构体指针调用。支持由整数和指针组成的聚合体按值传参和返回，已验证 GCC 双向调用。位域、柔性数组成员、匿名成员和初始化器花括号省略仍待实现。
+- 支持在普通局部变量、全局对象和成员声明开头使用 `alignas` 或 `_Alignas`，接受类型名和整数常量表达式，最大对齐为 16 字节。尚不支持与 `auto` 推导组合。原生 ELF 和可重定位目标文件均保留数据对齐。
+- 支持命名结构体和联合体、前置声明、自引用指针、嵌套成员、成员数组、`.`／`->`、聚合赋值及函数间的聚合指针。支持显式花括号列表、成员与数组下标指定、块作用域复合字面量。已用 GCC 对照聚合布局，并验证跨目标文件的结构体指针调用。支持由整数和指针组成的聚合体按值传参和返回，已验证 GCC 双向调用。支持末尾柔性数组成员，禁止对其直接初始化或取 `sizeof`。位域、匿名成员和初始化器花括号省略仍待实现。
 - 支持普通枚举和 C23 固定底层类型枚举，包括命名和匿名枚举、固定底层类型的前置声明、作用域遮蔽、显式及递增枚举常量。枚举可用于数组长度、`switch`、指针和标量调用。可用 `alignof`／`_Alignof` 查询当前支持的完整对象类型。
 - 已实现受支持类型上的 `typeof` 和 `typeof_unqual`，部分整数常量表达式中的 `static_assert` 和 `_Static_assert`，以及 C23 的二进制字面量、数字分隔符、`true` 和 `false`。支持整数标量 `constexpr`、块作用域的 `auto` 推导、`nullptr` 和固定大小数组或标量的空初始化器 `{}`。
 - 支持双引号路径及展开为双引号路径的宏，可用于 `#include`、`#embed`、`__has_include` 和 `__has_embed`。嵌入支持 `limit`、`prefix`、`suffix`、`if_empty` 和三个标准状态宏。二进制资源按原始字节展开为十进制整数列表，受 1 MiB 共享源码缓冲区限制。尚不支持尖括号搜索和厂商扩展参数。
@@ -65,14 +66,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto`，去符号 | 63,568 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 99,732 |
-| AtomCC Stage 2，`-O0` | 189,128 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 23,972 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 99,432 |
+| AtomCC Stage 2，`-O0` | 193,568 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 24,400 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 47%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 23.4 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 49%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 23.8 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

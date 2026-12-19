@@ -47,8 +47,8 @@ void write_object(char *path) {
         section_size = section_size + 64;
     }
     long text_offset = 64;
-    long data_offset = (text_offset + text_size + 7) & -8;
-    long rela_offset = (data_offset + dc + 7) & -8;
+    long data_offset = (text_offset + text_size + 15) & -16;
+    long rela_offset = (data_offset + dc + 15) & -16;
     long data_rela_offset = rela_offset + fix_count * 24;
     long sym_offset = data_rela_offset + data_fix_count * 24;
     long symbols = 2;
@@ -121,10 +121,10 @@ void write_object(char *path) {
     long fd = create_output(path, temp);
     write_all(fd, code, 64);
     write_all(fd, code + 232, text_size);
-    long zero = 0;
-    write_all(fd, (char *)&zero, data_offset - text_offset - text_size);
+    long zero[2] = {0};
+    write_all(fd, (char *)zero, data_offset - text_offset - text_size);
     write_all(fd, data, dc);
-    write_all(fd, (char *)&zero, rela_offset - data_offset - dc);
+    write_all(fd, (char *)zero, rela_offset - data_offset - dc);
     write_all(fd, object_relas, fix_count * 24);
     i = 0;
     while (i < data_fix_count) {
@@ -138,7 +138,7 @@ void write_object(char *path) {
     write_all(fd, object_symbols, symbols * 24);
     write_all(fd, object_strings, object_string_size);
     write_all(fd, names, names_size);
-    write_all(fd, (char *)&zero, sections_offset - names_offset - names_size);
+    write_all(fd, (char *)zero, sections_offset - names_offset - names_size);
 
     i = 0;
     while (i < section_size) {
@@ -153,8 +153,8 @@ void write_object(char *path) {
     section(384, 37, 3, 0, str_offset, object_string_size);
     section(448, 45, 3, 0, names_offset, names_size);
     section(512, 55, 1, 0, sections_offset, 0);
-    put(code, 128 + 48, 8, 8);
-    put(code, 192 + 48, 8, 8);
+    put(code, 128 + 48, 16, 8);
+    put(code, 192 + 48, 16, 8);
     put(code, 256 + 40, 5, 4);
     put(code, 256 + 44, 1, 4);
     put(code, 256 + 48, 8, 8);

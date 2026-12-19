@@ -36,8 +36,12 @@ void lower_binary(long op, long lhs, long rhs) {
     if (pointer) {
         if (lhs >= TY_POINTER && rhs < TY_POINTER && (op == '+' || op == '-')) {
             if (!width(lhs - TY_POINTER)) fail("arithmetic on void pointer");
-            scale(0, width(lhs - TY_POINTER));
             result = lhs;
+            if (op == '+') {
+                indexed_address(width(lhs - TY_POINTER));
+                return;
+            }
+            scale(0, width(lhs - TY_POINTER));
         } else if (rhs >= TY_POINTER && lhs < TY_POINTER && op == '+') {
             if (!width(rhs - TY_POINTER)) fail("arithmetic on void pointer");
             scale(1, width(rhs - TY_POINTER));

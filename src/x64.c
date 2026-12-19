@@ -17,6 +17,7 @@ long constant_value;
 long last_return_end;
 long last_join;
 long pending_cc;
+long pending_sib;
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
 long branch_count;
@@ -29,7 +30,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = 0;
+    pending_cc = pending_sib = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -141,7 +142,14 @@ void load(long width, long uns) {
         fail("cannot read void");
         return;
     }
-    if (optimize && address_end == pc) {
+    if (pending_sib) {
+        /* Fold the address into the load before either register changes. */
+        long sib = pending_sib;
+        pc = pc - (sib == 1 ? 3 : 4);
+        bytes(opcode, n);
+        byte(4);
+        byte(sib);
+    } else if (optimize && address_end == pc) {
         pc = address_start;
         frame_operand(opcode, n, address_offset);
     } else {
@@ -207,7 +215,7 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = 0;
+        pending_cc = pending_sib = 0;
     }
     put(code, at, target - at - 4, 4);
 }
@@ -243,6 +251,20 @@ void scale(long reg, long amount) {
     } else if (amount > 1) {
         bytes(0xc06b48 + reg * 0x90000, 3);
         byte(amount);
+    }
+}
+
+/* RCX + RAX * stride. Use a single scaled address when possible. */
+void indexed_address(long stride) {
+    if (optimize && (stride == 2 || stride == 4 || stride == 8)) {
+        bytes(0x048d48, 3);
+        long sib = stride == 8 ? 193 : stride * 32 + 1;
+        byte(sib);
+        pending_sib = sib;
+    } else {
+        scale(0, stride);
+        bytes(0xc80148, 3);
+        if (optimize) pending_sib = 1;
     }
 }
 
@@ -293,6 +315,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = 0;
+    pending_cc = pending_sib = 0;
     constant_end = 0;
 }

@@ -986,4 +986,53 @@ reject 'cannot open embed input' "$work/broken.c"
 printf '#embed "raw" limit(-1)\n' > "$work/broken.c"
 reject 'invalid embed limit' "$work/broken.c"
 
+cat > "$work/layout.c" <<'SRC'
+struct Packet { char kind; alignas(8) int data[]; };
+struct Record { char a; _Alignas(16) char b; };
+static_assert(sizeof(struct Packet) == 8);
+static_assert(alignof(struct Packet) == 8);
+static_assert(sizeof(struct Record) == 32);
+static_assert(alignof(struct Record) == 16);
+char pad = 1;
+alignas(16) char g = 2;
+_Alignas(16) char bss_byte;
+alignas(struct Record) unsigned char storage[32];
+int main(void) {
+    char c = 3;
+    alignas(0) alignas(16) char local = 4;
+    struct Record r = {1,2};
+    struct Packet *p = (struct Packet *)storage;
+    p->kind = 2;
+    p->data[1] = 40;
+    if (((unsigned long)&local | (unsigned long)&g | (unsigned long)&bss_byte |
+         (unsigned long)&r.b | (unsigned long)storage) & 15) return 1;
+    if ((char *)p->data - (char *)p != 8 || (char *)&r.b - (char *)&r != 16) return 2;
+    if (g + c + local + r.b != 11) return 3;
+    return p->kind + p->data[1];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/layout.c" -o "$work/layout"
+    status_is 42 "$work/layout"
+done
+"$compiler" -c "$work/layout.c" -o "$work/layout.o"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" "$work/layout.o" -o "$work/layout"
+    status_is 42 "$work/layout"
+fi
+echo 'struct F { int a[]; };' > "$work/broken.c"
+reject 'invalid flexible array member' "$work/broken.c"
+echo 'struct F { int x; char a[]; int y; };' > "$work/broken.c"
+reject 'flexible array must be last' "$work/broken.c"
+echo 'struct F { int x; char a[]; } obj[2];' > "$work/broken.c"
+reject 'array of flexible structures' "$work/broken.c"
+echo 'struct F { int x; char a[]; } obj = {1,{2}};' > "$work/broken.c"
+reject 'cannot initialize flexible array' "$work/broken.c"
+echo 'struct F { int x; char a[]; } obj; int f(void){return sizeof(obj.a);}' > "$work/broken.c"
+reject 'sizeof of flexible array' "$work/broken.c"
+echo 'alignas(2) long x;' > "$work/broken.c"
+reject 'alignment weaker than natural alignment' "$work/broken.c"
+echo 'alignas(3) int x;' > "$work/broken.c"
+reject 'unsupported alignment' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

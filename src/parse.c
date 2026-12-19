@@ -50,6 +50,7 @@ char enum_defined[2048];
 long next_aggregate = TY_AGGREGATE;
 int aggregate_size[2048];
 char aggregate_align[2048];
+char flexible[2048];
 char aggregate_union[2048];
 char aggregate_started[2048];
 int aggregate_first[2048];
@@ -264,7 +265,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = 0;
+    pending_cc = pending_sib = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];
@@ -496,6 +497,31 @@ void convert_value(long to, long explicit_cast) {
 
 void convert(long to) {
     convert_value(to, 0);
+}
+
+long requested_alignment(void) {
+    long best = 0;
+    while (keyword("alignas") || keyword("_Alignas")) {
+        expect('(');
+        long n;
+        if (typename()) {
+            n = alignment(type());
+            if (!n) fail("incomplete alignment type");
+        } else n = integer_constant();
+        expect(')');
+        if (n < 0 || n > 16 || (n & (n - 1))) fail("unsupported alignment");
+        if (n > best) best = n;
+    }
+    return best;
+}
+
+long object_alignment(long t, long requested, long array) {
+    if (array && aggregate(t) && flexible[t - TY_AGGREGATE])
+        fail("array of flexible structures");
+    long natural = alignment(t);
+    if (!requested) return natural;
+    if (requested < natural) fail("alignment weaker than natural alignment");
+    return requested;
 }
 
 long extent(void) {
@@ -834,9 +860,8 @@ void postfix(void) {
         if (!width(result) || result >= TY_POINTER || aggregate(result) || result == TY_NULL)
             fail("subscript requires integer index");
         expect(']');
-        scale(0, width(t));
         pop(0x59);
-        bytes(0xc80148, 3);
+        indexed_address(width(t));
         result = t;
         lvalue = 1;
     }
@@ -906,6 +931,7 @@ void unary_inner(void) {
         }
         if (!size) {
             size = array_size;
+            if (size < 0) fail("sizeof of flexible array");
             if (!size) size = width(result);
             if (!size) fail("sizeof requires a complete object type");
         }
@@ -1261,12 +1287,17 @@ long aggregate_specifier(long is_union) {
     long last = 0;
     while (token != '}') {
         if (static_assertion()) continue;
+        long requested = requested_alignment();
         long specifier = type_specifier();
         do {
+            if (last && member_array[last] < 0) fail("flexible array must be last");
             long field = function_pointer_declarator(pointer_type(specifier), 1);
             declarator_identifier();
             long field_size = width(field);
-            long field_align = alignment(field);
+            if (aggregate(field) && flexible[field - TY_AGGREGATE]) {
+                if (!is_union) fail("nested flexible structure");
+                flexible[index] = 1;
+            }
             if (!field_size) fail("member requires a complete object type");
             if (lookup_member(t, declarator_name, declarator_length)) fail("duplicate member name");
             if (member_count >= 16383) fail("member capacity exceeded");
@@ -1275,9 +1306,18 @@ long aggregate_specifier(long is_union) {
             member_name[m] = declarator_name;
             member_len[m] = declarator_length;
             member_type[m] = field;
-            long count = extent();
+            long count = 0;
+            if (token == '[' && peek_token() == ']') {
+                if (is_union || !last) fail("invalid flexible array member");
+                next();
+                next();
+                flexible[index] = 1;
+                count = -1;
+                field_size = 0;
+            } else count = extent();
+            long field_align = object_alignment(field, requested, count);
             member_array[m] = count;
-            if (count) field_size = field_size * count;
+            if (count > 0) field_size = field_size * count;
             if (field_align > align) align = field_align;
             if (is_union) {
                 if (size < field_size) size = field_size;
@@ -1545,6 +1585,7 @@ void initializer_list(long t, long count, long at) {
 }
 
 void initializer(long t, long count, long at) {
+    if (count < 0) fail("cannot initialize flexible array");
     if (accept('{')) {
         long size = width(t);
         if (count) size = size * count;
@@ -1602,13 +1643,15 @@ void initializer(long t, long count, long at) {
 void statement(void);
 
 long declaration_start(void) {
-    return typename() || word("typedef") || word("constexpr") || word("auto");
+    return typename() || word("alignas") || word("_Alignas") || word("typedef") || word("constexpr") || word("auto");
 }
 
 void declaration(void) {
+    long requested = requested_alignment();
     long alias = keyword("typedef");
     long readonly = keyword("constexpr");
     long inferred = keyword("auto");
+    if (requested && (alias || inferred)) fail("invalid aligned declaration");
     long t = 0;
     long tag_decl = word("enum") || word("struct") || word("union");
     declarator_length = 0;
@@ -1648,7 +1691,10 @@ void declaration(void) {
         return;
     }
     long count = extent();
+    long align = object_alignment(t, requested, count);
     long i = add_local(p, n, t, count);
+    frame = (frame + align - 1) & -align;
+    l_offset[i] = -frame;
     if (readonly) {
         if (count) fail("constexpr arrays are not supported");
         expect('=');
@@ -2050,6 +2096,7 @@ void function(long g, long t, long previous) {
 void translation_unit(void) {
     while (token) {
         if (static_assertion()) continue;
+        long requested = requested_alignment();
         long alias = keyword("typedef");
         long readonly = keyword("constexpr");
         long tag_decl = word("enum") || word("struct") || word("union");
@@ -2058,6 +2105,7 @@ void translation_unit(void) {
         declarator_identifier();
         long pos = declarator_name;
         long len = declarator_length;
+        if (requested && (alias || function_type(t) || token == '(')) fail("invalid aligned declaration");
         if (alias && token == '(') t = prototype_signature(t);
         long signature = 0;
         if (!alias && function_type(t)) {
@@ -2088,6 +2136,7 @@ void translation_unit(void) {
         } else {
             if (previous || !width(t)) fail("invalid global declaration");
             long n = extent();
+            long align = object_alignment(t, requested, n);
             long size = width(t);
             long bytes_count = size;
             if (n) bytes_count = n * size;
@@ -2103,7 +2152,7 @@ void translation_unit(void) {
                 g_value[g] = init;
             } else if (accept('=')) {
                 if ((token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
-                    g_address[g] = allocate(bytes_count, alignment(t), 1);
+                    g_address[g] = allocate(bytes_count, align, 1);
                     initializer(t, n, g_address[g]);
                     expect(';');
                     continue;
@@ -2118,7 +2167,7 @@ void translation_unit(void) {
                     if (scalar_base(t) == TY_BOOL) init = init != 0;
                 }
             }
-            g_address[g] = allocate(bytes_count, alignment(t), init != 0);
+            g_address[g] = allocate(bytes_count, align, init != 0);
             if (init) put(data, g_address[g] - data_base, init, size);
             expect(';');
         }

@@ -101,9 +101,9 @@ void write_elf(char *path) {
         end = page(pc);
         // Match the file offset's page residue without giving the RW mapping
         // execute permission. The loader uses separate private mappings.
-        if (optimize && !libc_mode && dc && dc + (pc & 4095) <= bss_base - data_base) {
-            end = pc;
-            data_bias = pc & 4095;
+        if (optimize && !libc_mode && dc && dc + ((pc + 15) & 4080) <= bss_base - data_base) {
+            end = (pc + 15) & -16;
+            data_bias = end & 4095;
         }
     }
     i = 0;
