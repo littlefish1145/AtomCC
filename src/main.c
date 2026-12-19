@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
         }
         i = i + 1;
     }
-    if (!dump_tokens && (runtime_needed || decimal_runtime_needed))
+    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed))
         runtime_translation_unit(definitions, definitions_end);
     if (dump_tokens == 2) say(1, "\n");
     input_name = 0;

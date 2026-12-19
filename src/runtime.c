@@ -258,6 +258,97 @@ char runtime_source_4[] =
 "  z[0] = qr; z[1] = qi;\n"
 "}\n";
 
+char runtime_ckd_source[] =
+"int __atom_ckd_core(unsigned char *rp, unsigned long a, unsigned long b, unsigned int flags, int op) {\n"
+"  int asigned = (int)(flags & 1U);\n"
+"  int bsigned = (int)((flags >> 1) & 1U);\n"
+"  int runkind = (int)((flags >> 2) & 3U);\n"
+"  int bits = (int)((flags >> 4) & 127U);\n"
+"  unsigned long ahi = 0;\n"
+"  unsigned long bhi = 0;\n"
+"  unsigned long lo = 0;\n"
+"  unsigned long hi = 0;\n"
+"  if (asigned && (a >> 63)) ahi = 0xffffffffffffffffUL;\n"
+"  if (bsigned && (b >> 63)) bhi = 0xffffffffffffffffUL;\n"
+"  if (op == 0) {\n"
+"    lo = a + b;\n"
+"    unsigned long carry = lo < a ? 1UL : 0UL;\n"
+"    hi = ahi + bhi + carry;\n"
+"  } else if (op == 1) {\n"
+"    lo = a - b;\n"
+"    unsigned long borrow = a < b ? 1UL : 0UL;\n"
+"    hi = ahi - bhi - borrow;\n"
+"  } else {\n"
+"    int neg = 0;\n"
+"    unsigned long amag = a;\n"
+"    unsigned long bmag = b;\n"
+"    if (asigned && (a >> 63)) { amag = 0UL - a; neg = !neg; }\n"
+"    if (bsigned && (b >> 63)) { bmag = 0UL - b; neg = !neg; }\n"
+"    unsigned long a0 = amag & 0xffffffffUL;\n"
+"    unsigned long a1 = amag >> 32;\n"
+"    unsigned long b0 = bmag & 0xffffffffUL;\n"
+"    unsigned long b1 = bmag >> 32;\n"
+"    unsigned long p00 = a0 * b0;\n"
+"    unsigned long p01 = a0 * b1;\n"
+"    unsigned long p10 = a1 * b0;\n"
+"    unsigned long p11 = a1 * b1;\n"
+"    unsigned long middle = (p00 >> 32) + (p01 & 0xffffffffUL) + (p10 & 0xffffffffUL);\n"
+"    lo = (p00 & 0xffffffffUL) | (middle << 32);\n"
+"    hi = p11 + (p01 >> 32) + (p10 >> 32) + (middle >> 32);\n"
+"    if (neg) {\n"
+"      unsigned long oldlo = lo;\n"
+"      lo = 0UL - lo;\n"
+"      hi = 0UL - hi - (oldlo != 0 ? 1UL : 0UL);\n"
+"    }\n"
+"  }\n"
+"  int overflow = 0;\n"
+"  unsigned long out = lo;\n"
+"  if (runkind == 2) {\n"
+"    if (hi != 0 || lo > 1UL) overflow = 1;\n"
+"    out = (hi != 0 || lo != 0) ? 1UL : 0UL;\n"
+"  } else if (runkind == 1) {\n"
+"    if (hi != 0) overflow = 1;\n"
+"    else if (bits < 64) {\n"
+"      unsigned long limit = (1UL << bits) - 1UL;\n"
+"      if (lo > limit) overflow = 1;\n"
+"    }\n"
+"  } else {\n"
+"    long sv = (long)lo;\n"
+"    if (bits == 64) {\n"
+"      if (hi == 0) {\n"
+"        if (sv < 0) overflow = 1;\n"
+"      } else if (hi == 0xffffffffffffffffUL) {\n"
+"        if (sv >= 0) overflow = 1;\n"
+"      } else overflow = 1;\n"
+"    } else {\n"
+"      long minv = -(1L << (bits - 1));\n"
+"      long maxv = (1L << (bits - 1)) - 1L;\n"
+"      if (hi == 0) {\n"
+"        if (lo > (unsigned long)maxv) overflow = 1;\n"
+"      } else if (hi == 0xffffffffffffffffUL) {\n"
+"        if (sv >= 0 || sv < minv) overflow = 1;\n"
+"      } else overflow = 1;\n"
+"    }\n"
+"  }\n"
+"  int bytes = (bits + 7) / 8;\n"
+"  int i = 0;\n"
+"  while (i < bytes) {\n"
+"    rp[i] = (unsigned char)(out & 255UL);\n"
+"    out = out >> 8;\n"
+"    i = i + 1;\n"
+"  }\n"
+"  return overflow;\n"
+"}\n"
+"int __atom_ckd_add(unsigned char *rp, unsigned long a, unsigned long b, unsigned int flags) {\n"
+"  return __atom_ckd_core(rp, a, b, flags, 0);\n"
+"}\n"
+"int __atom_ckd_sub(unsigned char *rp, unsigned long a, unsigned long b, unsigned int flags) {\n"
+"  return __atom_ckd_core(rp, a, b, flags, 1);\n"
+"}\n"
+"int __atom_ckd_mul(unsigned char *rp, unsigned long a, unsigned long b, unsigned int flags) {\n"
+"  return __atom_ckd_core(rp, a, b, flags, 2);\n"
+"}\n";
+
 void append_runtime_source(char *text) {
     long n = slen(text);
     if (source_size + n + 1 >= 1048576) fail("source capacity exceeded");
@@ -312,6 +403,7 @@ void runtime_translation_unit(long definitions, long definitions_end) {
         append_runtime_source(runtime_source_3);
         append_runtime_source(runtime_source_4);
     }
+    if (ckd_runtime_needed) append_runtime_source(runtime_ckd_source);
     source[source_size] = 0;
     source_size = source_size + 1;
     cursor = start_pos;
@@ -359,12 +451,27 @@ void runtime_translation_unit(long definitions, long definitions_end) {
             id = id + 1;
         }
     }
+    if (ckd_runtime_needed) {
+        i = 1;
+        while (i <= globals) {
+            if (named(g_name[i], g_len[i], "__atom_ckd_add")) runtime_ckd_helpers[0] = i;
+            else if (named(g_name[i], g_len[i], "__atom_ckd_sub")) runtime_ckd_helpers[1] = i;
+            else if (named(g_name[i], g_len[i], "__atom_ckd_mul")) runtime_ckd_helpers[2] = i;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 3) {
+            if (!runtime_ckd_helpers[i]) fail("missing checked arithmetic helper");
+            i = i + 1;
+        }
+    }
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 10) {
             long k = fix_symbol[i];
             if (k < 100) fix_symbol[i] = runtime_helpers[k];
-            else fix_symbol[i] = runtime_dec_helpers[k - 100];
+            else if (k < 1000) fix_symbol[i] = runtime_dec_helpers[k - 100];
+            else fix_symbol[i] = runtime_ckd_helpers[k - 1000];
             fix_kind[i] = 4;
         }
         i = i + 1;

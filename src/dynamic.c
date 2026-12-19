@@ -64,8 +64,8 @@ void dynamic_metadata(void) {
     long hash = dyn_alloc((imports + 4) * 4, 4);
     put(data, hash, 1, 4);
     put(data, hash + 4, imports + 1, 4);
-    // Place names in one block, including the initial NUL and DT_NEEDED name.
-    long names_size = 11;
+    // Place names in one block, including the initial NUL and both DT_NEEDED names.
+    long names_size = 21;
     long i = 1;
     while (i <= imports) {
         long g = import_symbol[i];
@@ -75,7 +75,8 @@ void dynamic_metadata(void) {
     }
     long strings = dyn_alloc(names_size, 1);
     copy_to_data(strings+1, "libc.so.6", 9);
-    long next_name = 11;
+    copy_to_data(strings+11, "libm.so.6", 9);
+    long next_name = 21;
     i = 1;
     while (i <= imports) {
         long g = import_symbol[i];
@@ -108,6 +109,7 @@ void dynamic_metadata(void) {
     }
     dynamic_offset = (dc + 7) & -8;
     dynamic_tag(1, 1);
+    dynamic_tag(1, 11);
     dynamic_tag(4, data_base + hash);
     dynamic_tag(5, data_base + strings);
     dynamic_tag(6, data_base + symbols);

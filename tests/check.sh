@@ -3311,4 +3311,161 @@ reject 'function definition is not allowed here' "$work/broken.c"
 echo 'int f(void); static int f(void){return 0;} int main(void){return f();}' > "$work/broken.c"
 reject 'static declaration follows non-static declaration' "$work/broken.c"
 
+cat > "$work/freestanding.c" <<'SRC'
+#include <setjmp.h>
+#include <stdckdint.h>
+#include <stdbit.h>
+#include <stdalign.h>
+#include <stdnoreturn.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <limits.h>
+#include <stdarg.h>
+int g;
+static void jump_now(jmp_buf env, int v) { g = 99; longjmp(env, v); }
+noreturn void stop_here(void);
+int test_jmp(void) {
+    jmp_buf env;
+    volatile int x = 3;
+    int r = setjmp(env);
+    if (r == 0) {
+        x = 5;
+        jump_now(env, 9);
+    }
+    return r + x;
+}
+int check_name(void) { return __func__[0] == 'c' && __func__[6] == 'n'; }
+int main(void) {
+    if (test_jmp() != 14 || g != 99) return 1;
+    if (!check_name()) return 2;
+    unsigned char c = 0;
+    if (ckd_add(&c, 200, 100) != 1 || c != 44) return 3;
+    unsigned _BitInt(7) b = 0;
+    if (ckd_add(&b, 100, 20) || b != 120) return 4;
+    if (!ckd_add(&b, 100, 40) || b != 12) return 5;
+    unsigned int v = 0x1000;
+    if (stdc_leading_zeros(v) != 19 || stdc_bit_width(v) != 13) return 6;
+    if (stdc_leading_zeros((unsigned _BitInt(7))0) != 7) return 7;
+    if (stdc_first_leading_one(0x1000U) != 20 || stdc_count_ones(0xf0U) != 4) return 8;
+    if (!stdc_has_single_bit(8U) || stdc_has_single_bit(9U)) return 9;
+    if ((unsigned)stdc_bit_floor(0x1000U) != 0x1000U || (unsigned)stdc_bit_ceil(5U) != 8U) return 10;
+    alignas(16) int aligned = 4;
+    if (((unsigned long)&aligned & 15) != 0) return 11;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/freestanding.c" -o "$work/freestanding"
+    status_is 42 "$work/freestanding"
+done
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    cat > "$work/libc.c" <<'SRC'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+#include <errno.h>
+#include <assert.h>
+#include <inttypes.h>
+#include <stdint.h>
+#include <limits.h>
+#include <locale.h>
+#include <signal.h>
+#include <time.h>
+#include <fenv.h>
+#include <setjmp.h>
+#include <stdbit.h>
+#include <stdckdint.h>
+#include <tgmath.h>
+#include <complex.h>
+#include <threads.h>
+static int once_count;
+static void do_once(void) { once_count++; }
+static int worker_ret(void *arg) { return (int)(long)arg + 1; }
+static tss_t key;
+int main(void) {
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%d %s %.2f", 42, "ok", 1.5);
+    if (n != 10 || strcmp(buf, "42 ok 1.50") != 0) return 1;
+    char *p = malloc(16);
+    if (!p) return 2;
+    strcpy(p, "hello");
+    if (strlen(p) != 5 || p[1] != 'e') return 3;
+    free(p);
+    if (sqrt(4.0) != 2.0 || sqrt(16.0f) != 4.0f || pow(2.0, 3.0) != 8.0) return 4;
+    if (fabs(-2.5) != 2.5 || !isnan(NAN) || !isinf(INFINITY) || !isfinite(1.0)) return 5;
+    if (!isalpha('a') || tolower('B') != 'b') return 6;
+    errno = 0;
+    if (strtol("999999999999999999999999", (char **)0, 10) <= 0 || errno != ERANGE) return 7;
+    if (INT64_MAX != 9223372036854775807L || strcmp(PRId64, "ld") != 0) return 8;
+    assert(1 + 1 == 2);
+    if (!setlocale(LC_ALL, "C")) return 9;
+    struct lconv *lc = localeconv();
+    if (!lc || strcmp(lc->decimal_point, ".") != 0 || sizeof(struct lconv) != 96) return 10;
+    time_t now = time((time_t *)0);
+    if (now <= 0) return 11;
+    struct tm *tm = gmtime(&now);
+    if (!tm || tm->tm_year < 100 || sizeof(struct tm) != 56) return 12;
+    char tbuf[32];
+    if (strftime(tbuf, sizeof tbuf, "%Y", tm) < 4) return 13;
+    FILE *f = tmpfile();
+    if (!f) return 14;
+    if (fputs("abc", f) < 0) return 15;
+    rewind(f);
+    char line[8];
+    if (!fgets(line, sizeof line, f) || strcmp(line, "abc") != 0 || fclose(f) != 0) return 16;
+    void (*old)(int) = signal(SIGINT, SIG_IGN);
+    if (old == SIG_ERR) return 17;
+    signal(SIGINT, SIG_DFL);
+    if (fegetround() != FE_TONEAREST || fesetround(FE_DOWNWARD) != 0 || fegetround() != FE_DOWNWARD) return 18;
+    if (fesetround(FE_TONEAREST) != 0) return 19;
+    thrd_t th;
+    if (thrd_create(&th, worker_ret, (void *)41) != thrd_success) return 20;
+    int res = 0;
+    if (thrd_join(th, &res) != thrd_success || res != 42) return 21;
+    mtx_t m;
+    if (mtx_init(&m, mtx_plain) != thrd_success || mtx_lock(&m) != thrd_success ||
+        mtx_unlock(&m) != thrd_success) return 22;
+    mtx_destroy(&m);
+    once_flag once = ONCE_FLAG_INIT;
+    call_once(&once, do_once);
+    call_once(&once, do_once);
+    if (once_count != 1) return 23;
+    if (tss_create(&key, (tss_dtor_t)0) != thrd_success) return 24;
+    if (tss_set(key, (void *)0x1234) != thrd_success || tss_get(key) != (void *)0x1234) return 25;
+    tss_delete(key);
+    double complex zz = -9.0 + 0.0 * I;
+    if (cabs(sqrt(zz) - 3.0 * I) > 1e-12) return 26;
+    if (cabs(cexp(0.0 + 0.0 * I) - 1.0) > 1e-12) return 27;
+    if (cabs(csqrt(-4.0 + 0.0 * I) - 2.0 * I) > 1e-12) return 28;
+    jmp_buf jb;
+    int jr = setjmp(jb);
+    if (jr == 0) longjmp(jb, 7);
+    if (jr != 7) return 29;
+    unsigned char uc = 0;
+    if (ckd_add(&uc, 200, 100) != 1 || uc != 44) return 30;
+    if (stdc_leading_zeros(0U) != 32 || stdc_count_ones(0xf0U) != 4) return 31;
+    fprintf(stdout, "stdio ok\n");
+    fflush(stdout);
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -lc "$work/libc.c" -o "$work/libc-test"
+        status_is 42 "$work/libc-test" >"$work/libc-out"
+        grep -Fx 'stdio ok' "$work/libc-out" >/dev/null
+    done
+fi
+cat > "$work/broken.c" <<'SRC'
+#include <stdckdint.h>
+int main(void) { double d; return ckd_add(&d, 1, 2); }
+SRC
+reject 'unsupported checked arithmetic result type' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+#include <stdckdint.h>
+int main(void) { int r; return ckd_add(&r, 1.0, 2); }
+SRC
+reject 'unsupported checked arithmetic operand type' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

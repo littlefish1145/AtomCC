@@ -19,7 +19,9 @@ int g_signature[4096];
 long runtime_helpers[8];
 long runtime_needed;
 long runtime_dec_helpers[128];
+long runtime_ckd_helpers[3];
 long decimal_runtime_needed;
+long ckd_runtime_needed;
 char helper_global[4096];
 long signature_count;
 int signature_result[4096];
@@ -3120,6 +3122,160 @@ void atomic_builtin(long op) {
     }
 }
 
+void setjmp_builtin(long kind) {
+    if (!active_function) fail("setjmp/longjmp requires a function context");
+    if (kind == 0) {
+        expect('(');
+        expression(1);
+        rvalue();
+        expect(')');
+        bytes(0xc28948, 3); /* mov rdx, rax */
+        // mov [rdx+off], rbx/rbp/r12/r13/r14/r15
+        bytes(0x5a8948, 3); byte(0);
+        bytes(0x6a8948, 3); byte(8);
+        bytes(0x62894c, 3); byte(16);
+        bytes(0x6a894c, 3); byte(24);
+        bytes(0x72894c, 3); byte(32);
+        bytes(0x7a894c, 3); byte(40);
+        bytes(0x628948, 3); byte(48); /* mov [rdx+48], rsp */
+        bytes(0x0d8d48, 3);
+        long site = pc;
+        bytes(0, 4);
+        bytes(0x4a8948, 3); byte(56); /* mov [rdx+56], rcx */
+        bytes(0xc031, 2); /* xor eax, eax */
+        patch(site, pc);
+        result = TY_INT;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    expect('(');
+    expression(1);
+    rvalue();
+    long ptr_slot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr_slot);
+    expect(',');
+    expression(1);
+    rvalue();
+    convert(TY_LONG);
+    expect(')');
+    bytes(0xc08548, 3);
+    long nonzero = jump(0x850f);
+    byte(0xb8);
+    bytes(1, 4);
+    patch(nonzero, pc);
+    bytes(0xc28948, 3); /* mov rdx, rax */
+    frame_operand(0x8b48, 2, ptr_slot);
+    mov_rcx_rax();
+    bytes(0xd08948, 3); /* mov rax, rdx */
+    // mov rbx,[rcx+0]; mov rbp,[rcx+8]; mov r12..r15
+    bytes(0x598b48, 3); byte(0);
+    bytes(0x698b48, 3); byte(8);
+    bytes(0x618b4c, 3); byte(16);
+    bytes(0x698b4c, 3); byte(24);
+    bytes(0x718b4c, 3); byte(32);
+    bytes(0x798b4c, 3); byte(40);
+    bytes(0x618b48, 3); byte(48); /* mov rsp,[rcx+48] */
+    bytes(0x61ff, 2); byte(56);   /* jmp qword ptr [rcx+56] */
+    result = TY_VOID;
+    lvalue = 0;
+    array_size = 0;
+}
+
+void type_bits_builtin(void) {
+    expect('(');
+    long mark[7];
+    mark_output(mark);
+    expression(1);
+    rvalue();
+    long bits = precision(plain(result));
+    discard_output(mark);
+    expect(')');
+    immediate(bits);
+    result = TY_UINT;
+    lvalue = 0;
+    register_lvalue = 0;
+    array_size = 0;
+}
+
+void ckd_builtin(long op) {
+    expect('(');
+    expression(1);
+    rvalue();
+    long ptr = plain(result);
+    if (ptr < TY_POINTER) fail("checked arithmetic requires pointer result");
+    long rt = plain(element_type(ptr - TY_POINTER));
+    if (!width(rt) || rt >= TY_POINTER || floating(rt) || complex_type(rt) ||
+        decimal_type(rt) || aggregate(rt) || array_type(rt) || function_type(rt) ||
+        rt == TY_NULL || rt == TY_VA)
+        fail("unsupported checked arithmetic result type");
+    long ptr_slot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr_slot);
+    expect(',');
+    expression(1);
+    rvalue();
+    long at = plain(result);
+    if (!width(at) || at >= TY_POINTER || floating(at) || complex_type(at) ||
+        decimal_type(at) || aggregate(at) || array_type(at) || function_type(at) ||
+        at == TY_NULL || at == TY_VA)
+        fail("unsupported checked arithmetic operand type");
+    long asigned = scalar_base(at) == TY_BOOL ? 0 : (unsigned_type(at) ? 0 : 1);
+    long a_slot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, a_slot);
+    expect(',');
+    expression(1);
+    rvalue();
+    long bt = plain(result);
+    if (!width(bt) || bt >= TY_POINTER || floating(bt) || complex_type(bt) ||
+        decimal_type(bt) || aggregate(bt) || array_type(bt) || function_type(bt) ||
+        bt == TY_NULL || bt == TY_VA)
+        fail("unsupported checked arithmetic operand type");
+    long bsigned = scalar_base(bt) == TY_BOOL ? 0 : (unsigned_type(bt) ? 0 : 1);
+    long b_slot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, b_slot);
+    expect(')');
+    long runkind = scalar_base(rt) == TY_BOOL ? 2 : (unsigned_type(rt) ? 1 : 0);
+    long bits = precision(rt);
+    if (bits > 64) bits = 64;
+    if (bits < 1) bits = 1;
+    long flags = asigned | (bsigned << 1) | (runkind << 2) | (bits << 4);
+    frame_operand(0x8b48, 2, ptr_slot);
+    mov_rdi_rax();
+    frame_operand(0x8b48, 2, a_slot);
+    mov_rsi_rax();
+    frame_operand(0x8b48, 2, b_slot);
+    bytes(0xc28948, 3); /* mov rdx, rax */
+    byte(0xb9);
+    bytes(flags, 4);
+    ckd_runtime_needed = 1;
+    long pad = depth & 1;
+    if (pad) change_stack(8);
+    long site = jump(0xe8);
+    relocation(10, 1000 + op, site);
+    if (pad) change_stack(-8);
+    result = TY_BOOL;
+    lvalue = 0;
+    array_size = 0;
+}
+
+void func_name_expression(void) {
+    long g = active_function;
+    long offset = dc;
+    long i = 0;
+    while (i < g_len[g]) {
+        long p = allocate(1, 1, 1);
+        data[p - data_base] = source[g_name[g] + i];
+        i = i + 1;
+    }
+    long term = allocate(1, 1, 1);
+    data[term - data_base] = 0;
+    array_size = dc - offset;
+    long address = data_base + offset;
+    object_address(data_base - address - 1, address);
+    result = TY_CHAR + TY_POINTER;
+    lvalue = 0;
+}
+
 void primary(void) {
     lvalue = 0;
     register_lvalue = 0;
@@ -3134,6 +3290,13 @@ void primary(void) {
     else if (keyword("__atom_atomic_fetch_xor")) atomic_builtin(7);
     else if (keyword("__atom_atomic_cmpxchg")) atomic_builtin(8);
     else if (keyword("__atom_atomic_fence")) atomic_builtin(9);
+    else if (keyword("__atom_setjmp")) setjmp_builtin(0);
+    else if (keyword("__atom_longjmp")) setjmp_builtin(1);
+    else if (keyword("__atom_type_bits")) type_bits_builtin();
+    else if (keyword("__atom_ckd_add")) ckd_builtin(0);
+    else if (keyword("__atom_ckd_sub")) ckd_builtin(1);
+    else if (keyword("__atom_ckd_mul")) ckd_builtin(2);
+    else if (keyword("__func__") && active_function) func_name_expression();
     else if (keyword("__builtin_complex")) builtin_complex();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);

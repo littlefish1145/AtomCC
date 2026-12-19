@@ -56,8 +56,9 @@ build/stage3 -lc program.c -o program
 - 支持 UTF-8 源文件和 Unicode 字面量。标识符可包含原始 UTF-8 字符以及 `\uXXXX`、`\UXXXXXXXX`、`\u{...}`、`\U{...}` 通用字符名，并将 UCN 拼写与对应 UTF-8 拼写视为同一标识符，覆盖普通对象、函数、宏名、宏参数、结构体成员、标签和目标文件符号；目标文件符号名统一输出为 UTF-8。支持普通、`u8`、`u`、`U`、`L` 字符与字符串字面量、相邻字符串拼接、UTF-8 编码、UTF-16 代理对、UTF-32 与 Linux 32 位 `wchar_t` 编码、普通多字符常量、宽字符数组初始化，以及简单转义、八进制／十六进制转义和 C23 限定转义 `\x{...}`、`\o{...}`、`\u{...}`、`\U{...}`。预定义 `__STDC_UTF_8__`、`__STDC_UTF_16__`、`__STDC_UTF_32__` 和 `__STDC_ISO_10646__`。当前尚未实现 `\N{名称}` 命名通用字符转义，标识符按码点序列比较，未做 NFC 规范化。
 - 支持静态地址常量和文件作用域复合字面量。文件作用域指针初值可引用静态对象、数组元素、结构体成员、字符串字面量、函数、空指针、整数常量指针转换以及这些地址加减整数常量；支持显式指针转换、聚合体和数组中嵌套地址常量，并检查限定符丢弃和不兼容指针转换。文件作用域复合字面量分配静态数据存储并在初始化器中执行常量初始化，可用于 `sizeof` 和指针初值。自动推断长度的全局数组在初始化期间会移动嵌套字面量并同步更新重定位记录，以保持数组成员连续。可重定位目标文件对对象地址、节内偏移和函数地址发出 `R_X86_64_64` 重定位；静态、动态和 `-lc` 可执行文件分别解析实际地址。整数常量转换、浮点到整数常量转换（如 `(int)3.9`、`(unsigned char)300`）以及包含复合字面量的 `sizeof` 现在可在静态初始化和 `static_assert` 中折叠。
 - 支持存储类与链接语义。文件作用域声明支持 `static`、`extern`、`register`、`inline`、`_Noreturn` 及与类型限定符、对齐说明符的常见顺序组合；`static` 对象和函数具有内部链接，`-c` 目标文件将其输出为局部 `STT_OBJECT`／`STT_FUNC`／`STT_TLS` 符号，与外部同名全局符号互不冲突。支持暂定定义、重复兼容声明、`extern` 后定义及定义后声明，地址引用在最终链接阶段解析；块作用域支持 `extern` 对象和函数声明及原型、`register` 局部与形参（禁止对 `register` 对象取地址）、`static` 局部变量（使用唯一内部全局存储，支持数组推断、字符串和地址常量、聚合体及静态 `constexpr`），以及 `static`／`extern` 形式的 `_Thread_local`。`static constexpr` 全局对象具有可寻址静态存储。`-lc` 动态程序可将未定义的 `extern` 数据对象解析为 glibc 动态数据导入（例如 `optind`）。当前同一编译器调用的多个输入文件仍共享一个编译期符号表，多个独立静态翻译单元应分别用 `-c` 编译后交给外部链接器；`inline` 目前按普通函数定义处理，尚未实现 C23 对外部 `inline` 定义与内联调用的区分。
+- 补齐 C23 标准库头文件与运行库协作接口。编译器内置 `<stddef.h>`、`<stdarg.h>`、`<stdalign.h>`、`<stdbool.h>`、`<stdnoreturn.h>`、`<limits.h>`、`<float.h>`、`<stdint.h>`、`<stdbit.h>`、`<stdckdint.h>`、`<stdatomic.h>`、`<complex.h>`、`<uchar.h>`、`<wchar.h>`、`<wctype.h>` 和 `<iso646.h>`；其中 `<stdbit.h>` 提供端序宏和覆盖标准无符号整数与 `_BitInt` 位宽的通用位运算宏，`<stdckdint.h>` 的 `ckd_add`、`ckd_sub`、`ckd_mul` 通过按需编译的 128 位有符号中间值实现精确溢出检测并支持位精确整数；`<setjmp.h>` 的 `setjmp`／`longjmp` 由编译器生成保存和恢复 callee-saved 寄存器、栈指针与跳转地址的内联代码，无需 libc 即可在独立程序中使用（`sigsetjmp` 不保存信号掩码）。提供并声明链接 glibc 的 `<stdio.h>`、`<stdlib.h>`、`<string.h>`、`<math.h>`、`<ctype.h>`、`<errno.h>`、`<assert.h>`、`<inttypes.h>`、`<locale.h>`、`<signal.h>`、`<time.h>` 和 `<threads.h>`，以及依赖 libc／libm 的 `<fenv.h>` 和 `<tgmath.h>`；`-lc` 现在同时声明 `libm.so.6` 依赖，并支持动态导入 glibc 数据对象（如 `stdin`／`stdout`／`optind`）。`__func__` 在函数内生成静态函数名字符串；`locale.h` 的 `struct lconv`、`time.h` 的 `struct tm`／`timespec`、`threads.h` 的线程与同步对象大小对齐 glibc x86-64 ABI。可用 `tests/check.sh` 中的独立程序和 `-lc` 用例检查头文件、数学／复变函数、FENV、线程、宽字符、检查算术和位运算。当前浮点舍入模式可通过 `<fenv.h>` 在运行时设置并作用于硬件浮点运算，但编译期常量折叠和十进制算术引擎仍按默认舍入模式求值；区域化扩展接口和可选边界检查函数未全部声明。
 - 支持双引号路径及展开为双引号路径的宏，可用于 `#include`、`#embed`、`__has_include` 和 `__has_embed`。嵌入支持 `limit`、`prefix`、`suffix`、`if_empty` 和三个标准状态宏。二进制资源按原始字节展开为十进制整数列表，受 1 MiB 共享源码缓冲区限制。支持尖括号路径。双引号路径先搜索当前源文件所在目录，两种写法均按命令行顺序搜索 `-I目录` 或 `-I 目录` 指定的目录。未实现厂商扩展参数。
-- 内置 `<stddef.h>`、`<stdint.h>`、`<limits.h>`、`<float.h>`、`<stdbool.h>`、`<stdarg.h>`、`<complex.h>`、`<stdatomic.h>`、`<uchar.h>`、`<wchar.h>`、`<wctype.h>` 和 `<iso646.h>` 的常用定义，优先使用用户提供的头文件。`<uchar.h>` 提供 `char8_t`／`char16_t`／`char32_t`、`mbstate_t` 和转换函数声明；`<wchar.h>` 与 `<wctype.h>` 提供 Linux x86-64 兼容的 `wchar_t`／`wint_t`／`wctype_t`／`wctrans_t`、限制宏和常用宽字符、宽字符串、区域映射函数声明；`<iso646.h>` 提供替代运算符宏。`<float.h>` 包含 `DEC32_*`／`DEC64_*`／`DEC128_*` 十进制宏；`<complex.h>` 提供 `complex`、`I`、`CMPLX`／`CMPLXF`／`CMPLXL`，以及 `creal`／`cimag`／`conj` 系列；其余复变函数仅有声明，原生链接 libm 尚未实现。`offsetof` 支持嵌套成员、匿名成员和常量数组下标。不会自动搜索宿主系统头文件。
+- 所有内置头文件优先使用用户提供的头文件，不会自动搜索宿主系统头文件。`<uchar.h>` 提供 `char8_t`／`char16_t`／`char32_t`、`mbstate_t` 和转换函数声明；`<wchar.h>` 与 `<wctype.h>` 提供 Linux x86-64 兼容的 `wchar_t`／`wint_t`／`wctype_t`／`wctrans_t`、限制宏和常用宽字符、宽字符串、区域映射函数声明；`<iso646.h>` 提供替代运算符宏。`<float.h>` 包含 `DEC32_*`／`DEC64_*`／`DEC128_*` 十进制宏；`<complex.h>` 提供 `complex`、`I`、`CMPLX`／`CMPLXF`／`CMPLXL`、`creal`／`cimag`／`conj` 系列及复变函数声明，`-lc` 模式可动态链接 libm。`offsetof` 支持嵌套成员、匿名成员和常量数组下标。
 - `__has_c_attribute` 可探测 `fallthrough`、`maybe_unused`、`deprecated`、`nodiscard` 和 `noreturn`。支持属性列表和带命名空间的未知属性跳过。基础警告覆盖弃用的全局标识符、直接调用语句丢弃返回值和不返回函数中的显式返回。尚未覆盖所有属性位置、诊断及控制流分析。
 - 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。支持 `#warning`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，保留原始物理行号。续行后、识别指令前将注释处理为空白。重复定义宏时检查参数名、替换记号和记号间空白位置。条件表达式仅允许在未求值的子表达式中使用逗号运算符。支持 `__VA_OPT__` 与字符串化、双侧记号拼接组合，保留间接字符串化时的空白信息。重扫描支持跨替换列表边界的调用和预展开时被抑制的自引用。每个宏最多 127 个具名参数，每个输入文件共用 16,384 个参数槽。
 - 支持宏展开后的 `#line` 和动态 `__FILE__`、`__LINE__`。映射文件名不改变相对路径搜索。每次编译以同一 UTC 时间生成 `__DATE__` 和 `__TIME__`。预定义 `__STDC_VERSION__` 为 `202311L`，`__STDC_HOSTED__` 为 `0`，表示目标是独立环境的 C23，标准覆盖仍不完整。当前忽略 `#pragma` 和语法有效的 `_Pragma`，尚未实现标准浮点环境控制。
@@ -82,15 +83,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto`，去符号 | 227,864 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 351,390 |
-| AtomCC Stage 2，`-O0` | 594,511 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 80,328 |
+| AtomCC 宿主种子，`-Oz -flto`，去符号 | 259,512 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 384,791 |
+| AtomCC Stage 2，`-O0` | 631,957 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 87,412 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
-TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
+TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量、存储类／链接和标准库头文件支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 41%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 78.4 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 39%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 85.4 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz
@@ -103,7 +104,7 @@ tar -xJf build/atomcc-linux-x86_64.tar.xz
 | --- | --- |
 | 基础设施、最小编译器 | 词法输出、诊断、整数控制流、递归和原生 ELF 已验证 |
 | 基础类型、预处理器 | 已支持标量、指针、数组、简单类型别名、双引号包含及部分宏和条件预处理 |
-| ABI、链接与 C23 覆盖 | 已实现 ELF64 目标文件、原生 glibc 函数与数据链接、原子操作、线程局部存储、Unicode、静态地址常量，以及存储类和内部／外部链接，验证 GCC 标量、复数、十进制浮点、TLS、Unicode 符号、局部符号及地址重定位互操作 |
+| ABI、链接与 C23 覆盖 | 已实现 ELF64 目标文件、原生 glibc／libm 函数与数据链接、原子操作、线程局部存储、Unicode、静态地址常量、存储类和内部／外部链接，以及 C23 标准库头文件与运行库协作接口，验证 GCC 标量、复数、十进制浮点、TLS、Unicode 符号、局部符号及地址重定位互操作 |
 | IR、优化器 | 已实现流式二元表达式 IR、常量折叠、恒等式化简和后端分支松弛 |
 | 自举 | Stage 2、Stage 3 和在 `PATH` 无可用工具时生成的 Stage 4 逐字节一致 |
 | 真实项目验证 | 已有 GCC 对照、回归测试和宿主编译器 ASan / UBSan 检查，真实项目测试待实现 |
