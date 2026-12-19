@@ -520,6 +520,53 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/vamix"
 fi
 
+cat >"$work/x87agg-lib.c" <<'SRC'
+#include <stdarg.h>
+union Memory { long double real; long integer; };
+union Extended { long double a,b; };
+struct Zero { float x; int :0; };
+union Memory memory_step(union Memory v) { v.real+=1; return v; }
+union Extended extended_step(union Extended v) { v.a+=1; return v; }
+struct Zero zero_step(struct Zero v) { v.x+=1; return v; }
+long read_memory(int n,...) {
+    va_list ap; va_start(ap,n);
+    union Memory v=va_arg(ap,union Memory);
+    long tail=va_arg(ap,long);va_end(ap);
+    return (long)v.real+tail;
+}
+SRC
+cat >"$work/x87agg-main.c" <<'SRC'
+union Memory { long double real; long integer; };
+union Extended { long double a,b; };
+struct Zero { float x; int :0; };
+union Memory memory_step(union Memory);
+union Extended extended_step(union Extended);
+struct Zero zero_step(struct Zero);
+long read_memory(int,...);
+int main(void) {
+    union Memory v={.real=40}; v=memory_step(v);
+    if(v.real!=41)return 1;
+    if(read_memory(1,v,1L)!=42)return 2;
+    union Extended x={.a=41};x=extended_step(x);
+    if(x.a!=42)return 3;
+    struct Zero z={41};z=zero_step(z);
+    if(z.x!=42)return 4;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/x87agg-lib.c" "$work/x87agg-main.c" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/x87agg-lib.c" -o "$work/x87agg-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/x87agg-main.c" "$work/x87agg-lib.o" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+    "$compiler" -c "$work/x87agg-main.c" -o "$work/x87agg-main.o"
+    "${REFERENCE_CC:-cc}" "$work/x87agg-lib.c" "$work/x87agg-main.o" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

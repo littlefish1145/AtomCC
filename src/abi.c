@@ -26,6 +26,10 @@ long aggregate_chunk(long t, long offset, long chunk) {
         long m = aggregate_first[t - TY_AGGREGATE];
         long cls = 0;
         while (m) {
+            if (!member_len[m] && !member_bits[m] && !aggregate(plain(member_type[m]))) {
+                m = member_next[m];
+                continue;
+            }
             long count = member_array[m];
             if (!count) count = 1;
             long i = 0;
@@ -39,6 +43,7 @@ long aggregate_chunk(long t, long offset, long chunk) {
         return cls;
     }
     if (offset >= chunk + 8 || offset + width(t) <= chunk) return 0;
+    if (t == TY_EXT) return offset == chunk ? 4 : 8;
     if (t == TY_FLOAT || t == TY_DOUBLE || t == TY_CFLOAT || t == TY_CDOUBLE ||
         t == TY_DEC32 || t == TY_DEC64) return 2;
     return 1;
@@ -53,17 +58,11 @@ long fp_class(long t) {
         return 5;
     }
     if (floating(t)) return t == TY_EXT ? 2 : 1;
-    long original = t;
-    while (aggregate(t) && width(t) == 16) {
-        long m = aggregate_first[t - TY_AGGREGATE];
-        if (!m || member_next[m]) break;
-        t = plain(element_type(member_type[m]));
-        if (t == TY_EXT) return 2;
-    }
-    t = original;
     if (aggregate(t) && width(t) <= 16) {
         long a = aggregate_chunk(t, 0, 0);
         long b = width(t) > 8 ? aggregate_chunk(t, 0, 8) : 0;
+        if (a == 4 && b == 8) return 2;
+        if ((a | b) & 12) return 7;
         long mask = (a == 2) + 2 * (b == 2);
         if (mask) return 8 + mask;
     }
@@ -295,7 +294,7 @@ void call_signature(long symbol, long system_call, long signature) {
         fail("wrong number of arguments");
 
     long t = signature_result[signature];
-    long hidden = aggregate(t) && width(t) > 16;
+    long hidden = aggregate(t) && (width(t) > 16 || fp_class(t) == 7);
     long out = 0;
     long temporary = 0;
     if (aggregate(t) && fp_class(t) != 2) {
@@ -440,7 +439,7 @@ void save_parameters(long g) {
         args[i].bytes = (int)width(t);
         i = i + 1;
     }
-    long hidden = aggregate(return_type) && width(return_type) > 16;
+    long hidden = aggregate(return_type) && (width(return_type) > 16 || fp_class(return_type) == 7);
     long stack = place_arguments(args, argc, hidden, &va_gp);
     va_save = 0;
     if (signature_variadic[g_signature[g] - TY_FUNCTION]) {
@@ -541,7 +540,7 @@ void finish_return(void) {
             }
             j = j + 1;
         }
-    } else if (size > 16) {
+    } else if (size > 16 || fp_class(return_type) == 7) {
         abi_mem(0x8b, 1, 8, 0, return_slot);
         copy_object(size);
     } else if (direct_return_size(size)) {
@@ -702,7 +701,7 @@ void va_builtin(long op) {
                 if (done) patch(done, pc);
             } else {
                 bytes(0xc18948, 3);
-                if (size <= 16 && fp_class(t) != 2) {
+                if (size <= 16 && fp_class(t) != 2 && fp_class(t) != 7) {
                     if (floating(t)) {
                         bytes(0x04418b, 3);
                         byte(0x3d);

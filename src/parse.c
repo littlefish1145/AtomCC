@@ -6426,11 +6426,11 @@ long function(long g, long t, long signature) {
     long frame_site = pc;
     bytes(0, 4);
     return_slot = 0;
-    if (aggregate(t) && (!direct_return_size(width(t)) || fp_class(t) >= 8)) {
+    if (aggregate(t) && (!direct_return_size(width(t)) || fp_class(t) >= 7)) {
         long slots = 1;
         if (width(t) > 8 && width(t) <= 16) slots = 2;
         return_slot = reserve_frame(TY_LONG, slots);
-        if (width(t) > 16) save_return_pointer(return_slot);
+        if (width(t) > 16 || fp_class(t) == 7) save_return_pointer(return_slot);
     }
     save_parameters(g);
     if (bounds_end) {
