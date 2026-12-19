@@ -1739,5 +1739,7 @@ long attribute_kind(void) {
     if (named(p, n, "deprecated")) return 4;
     if (named(p, n, "nodiscard")) return 8;
     if (named(p, n, "noreturn") || named(p, n, "_Noreturn")) return 16;
+    if (named(p, n, "unsequenced")) return 64;
+    if (named(p, n, "reproducible")) return 128;
     return 0;
 }

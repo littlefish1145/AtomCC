@@ -1112,7 +1112,7 @@ void rvalue(void) {
         lvalue = 0;
     }
     if (function_type(result)) result = result + TY_POINTER;
-    if (lvalue == 2 && ((result != TY_EXT && !complex_type(result) && !decimal_type(result)) || constant_context)) {
+    if (lvalue == 2 && !aggregate(result) && ((result != TY_EXT && !complex_type(result) && !decimal_type(result)) || constant_context)) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
@@ -3410,6 +3410,55 @@ void fenv_environment(long op) {
     lvalue = array_size = 0;
 }
 
+void global_address(long g) {
+    if (g_tls[g] || g_tls_decl[g]) {
+        byte(0x64);
+        byte(0x48);
+        bytes(0x25048b, 3);
+        bytes(0, 4);
+        bytes(0x0548, 2);
+        long site = pc;
+        bytes(0, 4);
+        relocation(23, g, site);
+    } else object_address(g, g_address[g]);
+}
+
+unsigned long data_word(long at, long n) {
+    unsigned long v = 0;
+    while (n) {
+        n = n - 1;
+        v = (v << 8) | (data[at - data_base + n] & 255);
+    }
+    return v;
+}
+
+long object_value(long t, long at) {
+    if (aggregate(t)) return at;
+    if (complex_type(t)) {
+        long c = complex_part(t);
+        long re = object_value(c, at);
+        long im = object_value(c, at + width(c));
+        return complex_pack(t, ext_value(c, re), ext_value(c, im));
+    }
+    long n = width(t);
+    long v = data_word(at, n > 8 ? 8 : n);
+    if (decimal_type(t)) return decimal_const_store(n > 8 ? data_word(at + 8, 8) : 0, v);
+    if (t == TY_EXT) {
+        long e = ext_slot();
+        extended[e].words[0] = v;
+        extended[e].words[1] = data_word(at + 8, 2);
+        return e;
+    }
+    if (floating(t) || t >= TY_POINTER || t == TY_NULL) return v;
+    if (n > 8 || !n) fail("unsupported constexpr member type");
+    return narrow_bits(t, v);
+}
+
+void constant_object(long at) {
+    const_value = object_value(plain(result), at);
+    lvalue = 2;
+}
+
 void primary(void) {
     lvalue = 0;
     register_lvalue = 0;
@@ -3546,7 +3595,7 @@ void primary(void) {
             result = l_type[l];
             register_lvalue = l_register[l] ? 1 : 0;
             lvalue = !l_array[l];
-            if (l_const[l]) {
+            if (l_const[l] && (constant_context || !aggregate(plain(result)))) {
                 lvalue = 2;
                 const_value = l_value[l];
             }
@@ -3560,19 +3609,10 @@ void primary(void) {
         } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
             const_address = pc;
             const_fix = fix_count;
-            if (g_tls[g] || g_tls_decl[g]) {
-                byte(0x64);
-                byte(0x48);
-                bytes(0x25048b, 3);
-                bytes(0, 4);
-                bytes(0x0548, 2);
-                long site = pc;
-                bytes(0, 4);
-                relocation(23, g, site);
-            } else object_address(g, g_address[g]);
+            global_address(g);
             result = local_backing ? l_type[local_backing] : g_source_type[g];
             lvalue = g_kind[g] == GLOBAL_OBJECT;
-            if (g_const[g]) {
+            if (g_const[g] && (constant_context || !aggregate(plain(result)))) {
                 lvalue = 2;
                 const_value = g_value[g];
             }
@@ -3808,6 +3848,17 @@ void member_access(long arrow) {
     result = qualify(member_type[m], q);
     array_size = 0;
     lvalue = addressable;
+    if (addressable == 2 && !member_array[m]) {
+        constant_object(const_value + offset);
+        if (member_bits[m]) {
+            long shift = 64 - member_bits[m];
+            unsigned long v = (unsigned long)const_value << (shift - member_shift[m]);
+            if (unsigned_type(plain(result))) const_value = v >> shift;
+            else const_value = (long)v >> shift;
+            result = field_promotion(m, plain(result));
+        }
+        return;
+    }
     if (member_bits[m]) {
         lvalue = m + 2;
         if (!addressable) rvalue();
@@ -3871,46 +3922,99 @@ void unary(void);
 
 long infer_array(long t, long align, long l, long g);
 
-void compound_literal(long t, long count) {
-    if (count < -1) fail("variable length compound literal");
-    if (!active_function) {
-        long at;
-        if (count == -1) {
-            infer_no_equals = 1;
-            count = infer_array(t, alignment(t), 0, 0);
-            infer_no_equals = 0;
-            at = g_address[0];
-            g_kind[0] = 0;
-            g_address[0] = 0;
-            g_size[0] = 0;
-        } else {
-            long bytes = width(t);
-            if (count) bytes = bytes * count;
-            if (!bytes) fail("compound literal requires a complete type");
-            at = allocate(bytes, alignment(t), 1);
-            initializer(t, count, at);
-        }
-        object_address(data_base - at - 1, at);
-        result = t;
-        lvalue = 1;
-        array_size = 0;
-        if (count) {
-            array_size = count * width(t);
-            result = result + TY_POINTER;
-            lvalue = 0;
-        }
-        postfix();
-        return;
+#define CL_CONST 8
+#define CL_TLS 16
+
+long literal_storage(void) {
+    long flags = 0;
+    for (;;) {
+        long bit;
+        if (keyword("static")) bit = ST_STATIC;
+        else if (keyword("register")) bit = ST_REGISTER;
+        else if (keyword("thread_local") || keyword("_Thread_local")) bit = CL_TLS;
+        else if (keyword("constexpr")) bit = CL_CONST;
+        else break;
+        if (flags & bit) fail("duplicate compound literal storage class");
+        flags = flags | bit;
     }
+    if ((flags & ST_REGISTER) && (!active_function || (flags & (ST_STATIC | CL_TLS))))
+        fail("invalid register compound literal");
+    if ((flags & CL_TLS) && ((flags & CL_CONST) || (active_function && !(flags & ST_STATIC))))
+        fail("invalid thread_local compound literal");
+    return flags;
+}
+
+void init_destination(long at);
+void register_tls(long g, long bytes, long align);
+long constexpr_value(long t);
+long literal_count_bound;
+long constexpr_init;
+
+long literal_data(long t, long count, long flags, long align) {
+    if (count < -1) fail("variable length compound literal");
+    long saved = constexpr_init;
+    constexpr_init = flags & CL_CONST;
     long at;
     if (count == -1) {
-        count = infer_array(t, alignment(t), -1, 0);
-        at = -frame;
+        long old = infer_no_equals;
+        infer_no_equals = 1;
+        count = infer_array(t, align, 0, 0);
+        infer_no_equals = old;
+        at = g_address[0];
+        g_kind[0] = g_address[0] = g_size[0] = 0;
     } else {
-        at = reserve_frame(t, count);
+        long size = width(t);
+        if (count) size = size * count;
+        if (!size) fail("compound literal requires a complete type");
+        at = allocate(size, align, 1);
         initializer(t, count, at);
     }
-    local_address(at);
+    constexpr_init = saved;
+    literal_count_bound = count;
+    return at;
+}
+
+void compound_literal(long t, long count, long flags) {
+    if (count < -1) fail("variable length compound literal");
+    long at;
+    long automatic = active_function && !(flags & (ST_STATIC | CL_TLS));
+    long constant = flags & CL_CONST;
+    if (!automatic || constant) {
+        at = literal_data(t, count, flags, alignment(t));
+        count = literal_count_bound;
+        if (constant) {
+            if (qualifiers(element_type(t)) & 10) fail("invalid constexpr declaration");
+            t = qualify(t, 1);
+        }
+        const_address = pc;
+        const_fix = fix_count;
+        if (flags & CL_TLS) {
+            long pos = append_internal_name();
+            long g = new_global(pos, synthetic_length, t);
+            g_kind[g] = count ? GLOBAL_ARRAY : GLOBAL_OBJECT;
+            g_address[g] = at;
+            g_static[g] = g_allocated[g] = g_initialized[g] = 1;
+            g_size[g] = width(t) * (count ? count : 1);
+            register_tls(g, g_size[g], alignment(t));
+            global_address(g);
+        } else object_address(data_base - at - 1, at);
+        if (automatic && !constant_context) {
+            long dest = reserve_frame(t, count);
+            init_destination(dest);
+            copy_object(width(t) * (count ? count : 1));
+            local_address(dest);
+        }
+    } else {
+        if (count == -1) {
+            count = infer_array(t, alignment(t), -1, 0);
+            at = -frame;
+        } else {
+            at = reserve_frame(t, count);
+            initializer(t, count, at);
+        }
+        local_address(at);
+    }
+    register_lvalue = flags & ST_REGISTER;
     result = t;
     lvalue = 1;
     array_size = 0;
@@ -3918,7 +4022,7 @@ void compound_literal(long t, long count) {
         array_size = count * width(t);
         result = result + TY_POINTER;
         lvalue = 0;
-    }
+    } else if (constant && constant_context) constant_object(at);
     postfix();
 }
 
@@ -3939,11 +4043,13 @@ void unary_inner(void) {
         mark_output(mark);
         long size = 0;
         if (accept('(')) {
-            if (typename()) {
+            long storage = literal_storage();
+            if (storage || typename()) {
                 long t = type();
                 t = split_array(t);
                 long count = declarator_count;
                 expect(')');
+                if (storage && token != '{') fail("expected compound literal initializer");
                 if (count == -1 && token != '{') fail("sizeof requires a complete object type");
                 if (count < -1) {
                     if (token == '{') fail("variable length compound literal");
@@ -3954,7 +4060,7 @@ void unary_inner(void) {
                 }
                 if (token == '{') {
                     long old_frame = frame;
-                    compound_literal(t, count);
+                    compound_literal(t, count, storage);
                     frame = old_frame;
                 } else {
                     size = width(t);
@@ -4213,13 +4319,15 @@ void unary_inner(void) {
         return;
     }
     if (accept('(')) {
-        if (typename()) {
+        long storage = literal_storage();
+        if (storage || typename()) {
             long t = type();
             t = split_array(t);
             long count = declarator_count;
             expect(')');
+            if (storage && token != '{') fail("expected compound literal initializer");
             if (token == '{') {
-                compound_literal(t, count);
+                compound_literal(t, count, storage);
                 return;
             }
             if (count) fail("cast to array type");
@@ -4786,29 +4894,19 @@ void sa_cast(void) {
     }
     if (token == '(') {
         next();
-        if (typename()) {
+        long storage = literal_storage();
+        if (storage || typename()) {
             long t = type();
             t = split_array(t);
             long count = declarator_count;
             expect(')');
+            if (storage && token != '{') fail("expected compound literal initializer");
             if (token == '{') {
-                if (count < -1) fail("variable length compound literal");
-                long at;
-                if (count == -1) {
-                    infer_no_equals = 1;
-                    count = infer_array(t, alignment(t), 0, 0);
-                    infer_no_equals = 0;
-                    at = g_address[0];
-                    g_kind[0] = 0;
-                    g_address[0] = 0;
-                    g_size[0] = 0;
-                } else {
-                    long bytes = width(t);
-                    if (count) bytes = bytes * count;
-                    if (!bytes) fail("compound literal requires a complete type");
-                    at = allocate(bytes, alignment(t), 1);
-                    initializer(t, count, at);
-                }
+                if ((storage & CL_TLS) || (active_function && !(storage & ST_STATIC)))
+                    fail("literal address is not a static constant");
+                long at = literal_data(t, count, storage, alignment(t));
+                count = literal_count_bound;
+                if (storage & CL_CONST) t = qualify(t, 1);
                 sa_symbol = -1;
                 sa_addend = at - data_base;
                 sa_type = count ? array_of(t, count) : t;
@@ -5429,6 +5527,13 @@ void initialize_field(long m, long at, long ready) {
     long t = plain(member_type[m]);
     if (at >= data_base) {
         unsigned long value = empty ? 0 : integer_constant();
+        if (constexpr_init && !empty) {
+            long shift = 64 - member_bits[m];
+            unsigned long high = value << shift;
+            if (!integer_fits(value, result, t) ||
+                (unsigned_type(t) ? (high >> shift) != value : ((long)high >> shift) != (long)value))
+                fail("constexpr initializer is out of range");
+        }
         if (t == TY_BOOL) value = value != 0;
         long i = 0;
         while (i < member_bits[m]) {
@@ -5654,10 +5759,29 @@ void initializer(long t, long count, long at) {
     }
     if (count) fail("array initializer requires braces");
     if (at >= data_base) {
-        if (aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
+        if (aggregate(t)) {
+            long mark[7];
+            mark_output(mark);
+            long saved = constant_context;
+            constant_context = 1;
+            expression(1);
+            constant_context = saved;
+            if (lvalue != 2 || !compatible_type(plain(result), t))
+                fail("static aggregate initializer requires braces");
+            long i = 0;
+            while (i < width(t)) {
+                data[at - data_base + i] = data[const_value - data_base + i];
+                i = i + 1;
+            }
+            discard_output(mark);
+            return;
+        }
+        if (t == TY_VA) fail("static aggregate initializer requires braces");
         if (t >= TY_POINTER || t == TY_NULL) {
             clear_data_fixes(at, 8);
+            long before = data_fix_count;
             static_pointer_initializer(t, at);
+            if (constexpr_init && (before != data_fix_count || data_word(at, 8))) fail("constexpr pointer must be null");
             return;
         }
         long callback = function_type(t - TY_POINTER);
@@ -5677,7 +5801,7 @@ void initializer(long t, long count, long at) {
         long value = 0;
         if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
             if (t == TY_NULL) fail("expected nullptr_t value");
-            value = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
+            value = constexpr_init ? constexpr_value(t) : scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
         }
         if (callback && value) fail("expected a function address or null pointer");
         if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
@@ -5909,8 +6033,23 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         return;
     }
     long count = declarator_count;
+    if (readonly && count >= -1) {
+        expect('=');
+        long at = literal_data(t, count, CL_CONST, alignment(t));
+        count = literal_count_bound;
+        long align = object_alignment(t, requested, count);
+        long i = add_local(p, n, t, count);
+        frame = (frame + align - 1) & -align;
+        l_offset[i] = -frame;
+        l_const[i] = !count;
+        if (!count) l_value[i] = object_value(plain(t), at);
+        l_register[i] = storage & ST_REGISTER;
+        object_address(data_base - at - 1, at);
+        init_destination(-frame);
+        copy_object(width(t) * (count ? count : 1));
+        return;
+    }
     if (count == -1) {
-        if (readonly) fail("constexpr arrays are not supported");
         infer_array(t, object_alignment(t, requested, 1), add_local(p, n, t, -3), 0);
         return;
     }
@@ -5924,34 +6063,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     if (storage & ST_REGISTER) l_register[i] = 1;
     frame = (frame + align - 1) & -align;
     l_offset[i] = -frame;
-    if (readonly) {
-        if (count) fail("constexpr arrays are not supported");
-        expect('=');
-        long value = constexpr_value(t);
-        if (plain(t) == TY_EXT) {
-            long address = allocate(16, 16, 1);
-            ext_write(address, value);
-            object_address(data_base - address - 1, address);
-            init_store(TY_EXT, l_offset[i]);
-        } else if (complex_type(plain(t))) {
-            long ct = plain(t);
-            long address = allocate(width(ct), alignment(ct), 1);
-            complex_write(address, ct, value);
-            object_address(data_base - address - 1, address);
-            init_store(ct, l_offset[i]);
-        } else if (decimal_type(plain(t))) {
-            long dt = plain(t);
-            long address = allocate(width(dt), alignment(dt), 1);
-            decimal_write(address, dt, value);
-            object_address(data_base - address - 1, address);
-            init_store(dt, l_offset[i]);
-        } else {
-            immediate(value);
-            store_at(width(t), 1, l_offset[i]);
-        }
-        l_const[i] = 1;
-        l_value[i] = value;
-    } else if (accept('=')) {
+    if (accept('=')) {
         initializer(t, count, l_offset[i]);
     }
 }
@@ -6073,7 +6185,14 @@ void declaration(long flags) {
         long extra = attributes(0);
         if ((flags & 48) && (alias || !function_type(t)))
             fail("function specifier requires a function declaration");
+        if (((flags | extra) & 192) && !function_type(t) && !function_type(plain(t) - TY_POINTER))
+            fail("function attribute requires a function type");
         if (!alias) t = split_array(t);
+        if (readonly && t) {
+            if (function_type(t) || (qualifiers(element_type(t)) & 10) || (storage & ST_EXTERN))
+                fail("invalid constexpr declaration");
+            t = qualify(t, 1);
+        }
         if (inferred && (t || !first)) fail("invalid auto declarator");
         if (active_function)
             local_declarator(t, requested, alias, readonly, inferred, storage, tls, flags | extra);
@@ -6703,8 +6822,21 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         bytes_count = g_size[g];
         n = bytes_count / size;
     }
+    if (readonly) {
+        if (g_initialized[g]) fail("duplicate global definition");
+        expect('=');
+        g_address[g] = literal_data(t, n, CL_CONST, align);
+        n = literal_count_bound;
+        g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
+        g_declared_count[g] = n;
+        g_size[g] = n ? size * n : size;
+        g_const[g] = !n;
+        if (!n) g_value[g] = object_value(t, g_address[g]);
+        g_initialized[g] = g_allocated[g] = 1;
+        g_tentative[g] = 0;
+        return 0;
+    }
     if (n == -1) {
-        if (readonly) fail("constexpr arrays are not supported");
         if (token != '=') {
             g_kind[g] = GLOBAL_ARRAY;
             if (!(storage & ST_EXTERN)) {
@@ -6731,27 +6863,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
     if (n >= 0) g_size[g] = bytes_count;
     if ((storage & ST_EXTERN) && !has_init) return 0;
-    if (readonly) {
-        if (n) fail("constexpr arrays are not supported");
-        if (!has_init) fail("expected '=' in constexpr declaration");
-        if (g_initialized[g]) fail("duplicate global definition");
-        long value = constexpr_value(t);
-        long at = allocate(bytes_count, align, 1);
-        g_address[g] = at;
-        g_allocated[g] = 1;
-        if (t == TY_EXT) ext_write(at, value);
-        else if (complex_type(t)) complex_write(at, t, value);
-        else if (decimal_type(t)) decimal_write(at, t, value);
-        else put(data, at - data_base, value, size);
-        g_const[g] = 1;
-        g_value[g] = value;
-        g_initialized[g] = 1;
-        g_tentative[g] = 0;
-        return 0;
-    }
     if (has_init) {
         if (g_initialized[g]) fail("duplicate global definition");
-        if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
+        if (aggregate(t) || t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
             (token == '{' && peek_token() != '}') || t >= TY_POINTER || t == TY_NULL) {
             long at = allocate(bytes_count, align, 1);
             g_address[g] = at;

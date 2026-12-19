@@ -3906,7 +3906,7 @@ int const static c = 5;
 static int sx = 5;
 static int sarr[3] = {1, 2, 3};
 static constexpr int sc = 6;
-int *pc = &sc;
+const int *pc = &sc;
 static _Thread_local int tlsx = 4;
 int tent;
 int tent;
@@ -4059,5 +4059,64 @@ echo 'int main(void){ int f(void) { return 1; } return 0; }' > "$work/broken.c"
 reject 'function definition is not allowed here' "$work/broken.c"
 echo 'int f(void); static int f(void){return 0;} int main(void){return f();}' > "$work/broken.c"
 reject 'static declaration follows non-static declaration' "$work/broken.c"
+
+cat > "$work/literals.c" <<'SRC'
+#if !__has_c_attribute(unsequenced) || !__has_c_attribute(__reproducible__)
+#error missing function attribute
+#endif
+int foo(int a) [[unsequenced]] { return a+1; }
+int bar(int a) [[reproducible]] { return a+1; }
+int *addr(void) { return &(static thread_local int){40}; }
+struct Bits { unsigned x:3; signed y:4; };
+constexpr struct Bits bits = {5,-3};
+static_assert(bits.x==5 && bits.y==-3);
+union U { int n; double d; };
+constexpr union U u = {.d=1.5};
+static_assert(u.d==1.5);
+struct P { int x; double y; };
+struct A { struct P p; long z; };
+constexpr struct A a = {{-4, 2.5}, 6};
+constexpr struct A c = a;
+static_assert(c.p.x==-4);
+constexpr int *nullp = nullptr;
+static_assert(a.p.x == -4 && a.p.y == 2.5 && a.z == 6);
+constexpr int nums[] = { 2, 3, 4 };
+static_assert(sizeof(nums)==12);
+static_assert((constexpr struct P){7, 1}.x==7);
+static_assert((constexpr int){3}==3);
+int *next(void) { return &(static int){40}; }
+int main(void) {
+ int *q=addr(); *q=foo(*q); if (bar(*addr())!=42 || nullp) return 2;
+ constexpr struct A b = {{2,4},6};
+ constexpr int n[] = {1,3};
+ static_assert(b.p.x == 2);
+ int *p = next();
+ (*p)++;
+ if (next()!=p || *next()!=41 || b.p.y!=4 || nums[1]!=3 || n[1]!=3) return 1;
+ return *p + (register int){1};
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/literals.c" -o "$work/literals"
+    status_is 42 "$work/literals"
+done
+echo 'constexpr int n = 1; int *p = &n;' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo 'constexpr int a[]={1}; int main(void){a[0]=5;}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
+echo 'int main(void){return *&(register int){1};}' > "$work/broken.c"
+reject 'cannot take address of register object' "$work/broken.c"
+echo 'int main(void){return (static register int){1};}' > "$work/broken.c"
+reject 'invalid register compound literal' "$work/broken.c"
+echo 'int main(void){return (static int)1;}' > "$work/broken.c"
+reject 'expected compound literal initializer' "$work/broken.c"
+echo 'constexpr struct X{unsigned x:3;} x={8};' > "$work/broken.c"
+reject 'constexpr initializer is out of range' "$work/broken.c"
+echo 'int x; constexpr struct X{int *p;} a={&x};' > "$work/broken.c"
+reject 'constexpr pointer must be null' "$work/broken.c"
+echo 'int x [[reproducible]];' > "$work/broken.c"
+reject 'function attribute requires a function type' "$work/broken.c"
+echo 'int f(void) [[unsequenced(1)]];' > "$work/broken.c"
+reject 'invalid attribute argument' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"
