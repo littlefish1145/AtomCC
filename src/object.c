@@ -38,6 +38,13 @@ void section(long at, long name, long kind, long flags, long offset, long size) 
 
 void write_object(char *path) {
     long text_size = pc - 232;
+    long reloc_count = 0;
+    long fi = 0;
+    while (fi < fix_count) {
+        long fs = fix_symbol[fi];
+        if (!(fix_kind[fi] == 4 && fs > 0 && helper_global[fs])) reloc_count = reloc_count + 1;
+        fi = fi + 1;
+    }
     long data_rela_name = sizeof("\0.text\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack");
     long names_size = data_rela_name;
     long section_size = 576;
@@ -49,14 +56,14 @@ void write_object(char *path) {
     long text_offset = 64;
     long data_offset = (text_offset + text_size + 15) & -16;
     long rela_offset = (data_offset + dc + 15) & -16;
-    long data_rela_offset = rela_offset + fix_count * 24;
+    long data_rela_offset = rela_offset + reloc_count * 24;
     long sym_offset = data_rela_offset + data_fix_count * 24;
     long symbols = 2;
 
     elf_symbol(1, 0, 3, 2, 0, 0);
     long g = 1;
     while (g <= globals) {
-        if (g_const[g]) {
+        if (g_const[g] && !helper_global[g]) {
             long index = 2;
             long value = g_address[g] - data_base;
             if (g_address[g] >= bss_base) {
@@ -72,7 +79,7 @@ void write_object(char *path) {
     long first_global = symbols;
     g = 1;
     while (g <= globals) {
-        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g]) {
+        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !helper_global[g]) {
             long index = 0;
             long value = 0;
             long info = 17;
@@ -96,15 +103,22 @@ void write_object(char *path) {
         g = g + 1;
     }
     long i = 0;
+    long rel = 0;
     while (i < fix_count) {
         g = fix_symbol[i];
+        if (fix_kind[i] == 4 && g > 0 && helper_global[g]) {
+            patch(fix_site[i], g_address[g]);
+            i = i + 1;
+            continue;
+        }
         long index = 1;
         long addend = -4;
         if (g < 0) addend = -g - 5;
         else index = object_index[g];
-        put(object_relas, i * 24, fix_site[i] - 232, 8);
-        put(object_relas, i * 24 + 8, (index << 32) + fix_kind[i], 8);
-        put(object_relas, i * 24 + 16, addend, 8);
+        put(object_relas, rel * 24, fix_site[i] - 232, 8);
+        put(object_relas, rel * 24 + 8, (index << 32) + fix_kind[i], 8);
+        put(object_relas, rel * 24 + 16, addend, 8);
+        rel = rel + 1;
         i = i + 1;
     }
     long str_offset = sym_offset + symbols * 24;
@@ -125,7 +139,7 @@ void write_object(char *path) {
     write_all(fd, (char *)zero, data_offset - text_offset - text_size);
     write_all(fd, data, dc);
     write_all(fd, (char *)zero, rela_offset - data_offset - dc);
-    write_all(fd, object_relas, fix_count * 24);
+    write_all(fd, object_relas, reloc_count * 24);
     i = 0;
     while (i < data_fix_count) {
         char record[24];
@@ -148,7 +162,7 @@ void write_object(char *path) {
     section(64, 1, 1, 6, text_offset, text_size);
     section(128, 7, 1, 3, data_offset, dc);
     section(192, 13, 8, 3, rela_offset, bss);
-    section(256, 18, 4, 64, rela_offset, fix_count * 24);
+    section(256, 18, 4, 64, rela_offset, reloc_count * 24);
     section(320, 29, 2, 0, sym_offset, symbols * 24);
     section(384, 37, 3, 0, str_offset, object_string_size);
     section(448, 45, 3, 0, names_offset, names_size);

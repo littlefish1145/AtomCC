@@ -11,6 +11,9 @@ long g_name[4096];
 long g_len[4096];
 long g_type[4096];
 int g_signature[4096];
+long runtime_helpers[8];
+long runtime_needed;
+char helper_global[4096];
 long signature_count;
 int signature_result[4096];
 char signature_arity[4096];
@@ -248,6 +251,9 @@ long width(long type) {
     type = plain(type);
     if (array_type(type)) return array_bytes[type - TY_ARRAY];
     if (type == TY_EXT) return 16;
+    if (type == TY_CFLOAT) return 8;
+    if (type == TY_CDOUBLE) return 16;
+    if (type == TY_CEXT) return 32;
     if (floating(type)) return type == TY_FLOAT ? 4 : 8;
     if (type == TY_VA) return 24;
     if (bitint(type)) {
@@ -312,6 +318,9 @@ long precision(long t) {
 long alignment(long type) {
     type = plain(element_type(type));
     if (type == TY_VA) return 8;
+    if (type == TY_CFLOAT) return 4;
+    if (type == TY_CDOUBLE) return 8;
+    if (type == TY_CEXT) return 16;
     if (aggregate(type)) return aggregate_align[type - TY_AGGREGATE];
     return width(type);
 }
@@ -426,7 +435,7 @@ long alias_type(void) {
 
 long typename(void) {
     return qualifier() || integer_specifier() || word("float") || word("double") || word("void") ||
-           word("bool") || word("_Bool") || word("typeof") || word("typeof_unqual") ||
+           word("bool") || word("_Bool") || word("_Complex") || word("typeof") || word("typeof_unqual") ||
            word("enum") || word("struct") || word("union") || alias_type();
 }
 
@@ -434,6 +443,8 @@ void expression(long min);
 void expression_list(void);
 void descend(void);
 void ascend(void);
+void change_stack(long amount);
+void relocation(long kind, long symbol, long site);
 long enum_specifier(void);
 long aggregate_specifier(long is_union);
 void initializer(long t, long count, long at);
@@ -478,6 +489,20 @@ long expression_type(void) {
 long type_specifier(void) {
     long t;
     long q = read_qualifiers();
+    if (keyword("_Complex")) {
+        q = q | read_qualifiers();
+        long real = TY_DOUBLE;
+        if (keyword("float")) real = TY_FLOAT;
+        else if (keyword("double")) real = TY_DOUBLE;
+        else if (keyword("long")) {
+            q = q | read_qualifiers();
+            if (!keyword("double")) fail("expected double after long");
+            real = TY_EXT;
+        }
+        q = q | read_qualifiers();
+        if (keyword("_Complex")) fail("duplicate _Complex");
+        return qualify(complex_of(real), q | read_qualifiers());
+    }
     if (integer_specifier()) t = integer_specifiers(&q);
     else if (keyword("float")) t = TY_FLOAT;
     else if (keyword("double")) {
@@ -513,6 +538,16 @@ long type_specifier(void) {
         if (!t) fail("expected a supported type");
         next();
     }
+    if (floating(t)) {
+        long had_complex = 0;
+        for (;;) {
+            q = q | read_qualifiers();
+            if (!keyword("_Complex")) break;
+            if (had_complex) fail("duplicate _Complex");
+            had_complex = 1;
+            t = complex_of(t);
+        }
+    } else if (word("_Complex")) fail("invalid _Complex type");
     return qualify(t, q | read_qualifiers());
 }
 
@@ -793,7 +828,7 @@ long narrow_bits(long t, long value) {
 }
 
 void normalize_type(long t) {
-    if (floating(t)) return;
+    if (floating(t) || complex_type(t)) return;
     if (bitint(t) && precision(t) != width(t) * 8) {
         long shift = 64 - precision(t);
         bytes(0xe0c148, 3);
@@ -804,7 +839,7 @@ void normalize_type(long t) {
 }
 
 void load_type(long t) {
-    if (plain(t) == TY_EXT) return;
+    if (plain(t) == TY_EXT || complex_type(plain(t))) return;
     load(width(t), unsigned_type(t) || t == TY_FLOAT);
     if (bitint(t)) normalize_type(t);
 }
@@ -862,7 +897,7 @@ void rvalue(void) {
         lvalue = 0;
     }
     if (function_type(result)) result = result + TY_POINTER;
-    if (lvalue == 2 && (result != TY_EXT || constant_context)) {
+    if (lvalue == 2 && ((result != TY_EXT && !complex_type(result)) || constant_context)) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
@@ -1050,6 +1085,425 @@ long ext_cast(long from, long to, long n) {
     return u.bits;
 }
 
+/* Complex constant facts store each component at its target precision. */
+long double complex_re[8192];
+long double complex_im[8192];
+long complex_count;
+
+long complex_pack(long t, long double re, long double im) {
+    if (complex_count == 8191) fail("complex constant capacity exceeded");
+    complex_count = complex_count + 1;
+    long i = complex_count;
+    t = plain(t);
+    if (t == TY_CFLOAT) {
+        float r = (float)re;
+        float m = (float)im;
+        complex_re[i] = r;
+        complex_im[i] = m;
+    } else if (t == TY_CDOUBLE) {
+        double r = (double)re;
+        double m = (double)im;
+        complex_re[i] = r;
+        complex_im[i] = m;
+    } else {
+        complex_re[i] = re;
+        complex_im[i] = im;
+    }
+    return i;
+}
+
+long double complex_real(long t, long i) {
+    if (i < 1 || i > complex_count) fail("invalid complex constant");
+    if (t == TY_CFLOAT) return (float)complex_re[i];
+    if (t == TY_CDOUBLE) return (double)complex_re[i];
+    return complex_re[i];
+}
+
+long double complex_imag(long t, long i) {
+    if (i < 1 || i > complex_count) fail("invalid complex constant");
+    if (t == TY_CFLOAT) return (float)complex_im[i];
+    if (t == TY_CDOUBLE) return (double)complex_im[i];
+    return complex_im[i];
+}
+
+long complex_truth_const(long t, long i) {
+    if (complex_real(t, i) != 0) return 1;
+    if (complex_imag(t, i) != 0) return 1;
+    return 0;
+}
+
+void complex_validate_operand(long t) {
+    t = plain(t);
+    if (!width(t) || aggregate(t) || t >= TY_POINTER || t == TY_NULL || t == TY_VA)
+        fail("invalid complex operand");
+}
+
+long complex_common_part(long a, long b) {
+    long x = complex_type(a) ? complex_part(a) : floating(a) ? a : 0;
+    long y = complex_type(b) ? complex_part(b) : floating(b) ? b : 0;
+    if (x == TY_EXT || y == TY_EXT) return TY_EXT;
+    if (x == TY_DOUBLE || y == TY_DOUBLE) return TY_DOUBLE;
+    return TY_FLOAT;
+}
+
+long double complex_operand_real(long t, long n) {
+    if (complex_type(t)) return complex_real(t, n);
+    return ext_value(t, n);
+}
+
+long double complex_operand_imag(long t, long n) {
+    if (complex_type(t)) return complex_imag(t, n);
+    return 0.0L;
+}
+
+long complex_cast_const(long from, long to, long n) {
+    from = plain(from);
+    to = plain(to);
+    if (complex_type(to)) {
+        if (complex_type(from))
+            return complex_pack(to, complex_real(from, n), complex_imag(from, n));
+        return complex_pack(to, ext_value(from, n), 0.0L);
+    }
+    if (complex_type(from)) {
+        if (to == TY_BOOL) return complex_truth_const(from, n);
+        return ext_cast(TY_EXT, to, ext_pack(complex_real(from, n)));
+    }
+    fail("invalid complex conversion");
+    return 0;
+}
+
+int fold_isnan_f(float x) { union { float f; unsigned int u; } v; v.f = x; return (v.u & 0x7fffffffU) > 0x7f800000U; }
+int fold_isinf_f(float x) { union { float f; unsigned int u; } v; v.f = x; return (v.u & 0x7fffffffU) == 0x7f800000U; }
+int fold_isfinite_f(float x) { union { float f; unsigned int u; } v; v.f = x; return (v.u & 0x7fffffffU) < 0x7f800000U; }
+float fold_inf_f(void) { union { float f; unsigned int u; } v; v.u = 0x7f800000U; return v.f; }
+float fold_copysign_f(float m, float s) { union { float f; unsigned int u; } a; union { float f; unsigned int u; } b; a.f = m; b.f = s; a.u = (a.u & 0x7fffffffU) | (b.u & 0x80000000U); return a.f; }
+float fold_abs_f(float x) { union { float f; unsigned int u; } v; v.f = x; v.u = v.u & 0x7fffffffU; return v.f; }
+float fold_mono_f(float x) { if (fold_isinf_f(x)) return fold_copysign_f(1.0F, x); return fold_copysign_f(0.0F, x); }
+float fold_pow2_f(int k) { union { float f; unsigned int u; } v; v.u = ((unsigned int)(k + 127)) << 23; return v.f; }
+int fold_ilogb_f(float x) { union { float f; unsigned int u; } v; v.f = x; int e = (int)((v.u >> 23) & 255U); if (!e) return -126; e = e - 127; if (e > 126) e = 126; return e; }
+int fold_isnan_d(double x) { union { double f; unsigned long u; } v; v.f = x; return (v.u & 0x7fffffffffffffffUL) > 0x7ff0000000000000UL; }
+int fold_isinf_d(double x) { union { double f; unsigned long u; } v; v.f = x; return (v.u & 0x7fffffffffffffffUL) == 0x7ff0000000000000UL; }
+int fold_isfinite_d(double x) { union { double f; unsigned long u; } v; v.f = x; return (v.u & 0x7fffffffffffffffUL) < 0x7ff0000000000000UL; }
+double fold_inf_d(void) { union { double f; unsigned long u; } v; v.u = 0x7ff0000000000000UL; return v.f; }
+double fold_copysign_d(double m, double s) { union { double f; unsigned long u; } a; union { double f; unsigned long u; } b; a.f = m; b.f = s; a.u = (a.u & 0x7fffffffffffffffUL) | (b.u & 0x8000000000000000UL); return a.f; }
+double fold_abs_d(double x) { union { double f; unsigned long u; } v; v.f = x; v.u = v.u & 0x7fffffffffffffffUL; return v.f; }
+double fold_mono_d(double x) { if (fold_isinf_d(x)) return fold_copysign_d(1.0, x); return fold_copysign_d(0.0, x); }
+double fold_pow2_d(int k) { union { double f; unsigned long u; } v; v.u = ((unsigned long)(k + 1023)) << 52; return v.f; }
+int fold_ilogb_d(double x) { union { double f; unsigned long u; } v; v.f = x; int e = (int)((v.u >> 52) & 2047UL); if (!e) return -1022; e = e - 1023; if (e > 1022) e = 1022; return e; }
+int fold_isnan_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; return (v.w[1] & 0x7fffUL) == 0x7fffUL && v.w[0] != 0x8000000000000000UL; }
+int fold_isinf_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; return (v.w[1] & 0x7fffUL) == 0x7fffUL && v.w[0] == 0x8000000000000000UL; }
+int fold_isfinite_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; return (v.w[1] & 0x7fffUL) != 0x7fffUL; }
+long double fold_inf_l(void) { union { long double f; unsigned long w[2]; } v; v.w[0] = 0x8000000000000000UL; v.w[1] = 0x7fffUL; return v.f; }
+long double fold_copysign_l(long double m, long double s) { union { long double f; unsigned long w[2]; } a; union { long double f; unsigned long w[2]; } b; a.f = m; b.f = s; a.w[1] = (a.w[1] & 0x7fffUL) | (b.w[1] & 0x8000UL); return a.f; }
+long double fold_abs_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; v.w[1] = v.w[1] & 0x7fffUL; return v.f; }
+long double fold_mono_l(long double x) { if (fold_isinf_l(x)) return fold_copysign_l(1.0L, x); return fold_copysign_l(0.0L, x); }
+long double fold_pow2_l(int k) { union { long double f; unsigned long w[2]; } v; v.w[0] = 0x8000000000000000UL; v.w[1] = (unsigned long)(k + 16383); return v.f; }
+int fold_ilogb_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; int e = (int)(v.w[1] & 0x7fffUL); if (!e) return -16382; e = e - 16383; if (e > 16382) e = 16382; return e; }
+void fold_mul_f(float ar, float ai, float br, float bi, float *pr, float *pi) {
+    float ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
+    float x = ac - bd, y = ad + bc;
+    int recalc = 0;
+    if (fold_isnan_f(x) && fold_isnan_f(y)) {
+        if (fold_isinf_f(ar) || fold_isinf_f(ai)) {
+            ar = fold_mono_f(ar); ai = fold_mono_f(ai);
+            if (fold_isnan_f(br)) br = fold_copysign_f(0.0F, br);
+            if (fold_isnan_f(bi)) bi = fold_copysign_f(0.0F, bi);
+            recalc = 1;
+        }
+        if (fold_isinf_f(br) || fold_isinf_f(bi)) {
+            br = fold_mono_f(br); bi = fold_mono_f(bi);
+            if (fold_isnan_f(ar)) ar = fold_copysign_f(0.0F, ar);
+            if (fold_isnan_f(ai)) ai = fold_copysign_f(0.0F, ai);
+            recalc = 1;
+        }
+        if (!recalc && (fold_isinf_f(ac) || fold_isinf_f(bd) || fold_isinf_f(ad) || fold_isinf_f(bc))) {
+            if (fold_isnan_f(ar)) ar = fold_copysign_f(0.0F, ar);
+            if (fold_isnan_f(ai)) ai = fold_copysign_f(0.0F, ai);
+            if (fold_isnan_f(br)) br = fold_copysign_f(0.0F, br);
+            if (fold_isnan_f(bi)) bi = fold_copysign_f(0.0F, bi);
+            recalc = 1;
+        }
+        if (recalc) {
+            float infv = fold_inf_f();
+            x = infv * (ar * br - ai * bi);
+            y = infv * (ar * bi + ai * br);
+        }
+    }
+    *pr = x; *pi = y;
+}
+void fold_mul_d(double ar, double ai, double br, double bi, double *pr, double *pi) {
+    double ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
+    double x = ac - bd, y = ad + bc;
+    int recalc = 0;
+    if (fold_isnan_d(x) && fold_isnan_d(y)) {
+        if (fold_isinf_d(ar) || fold_isinf_d(ai)) {
+            ar = fold_mono_d(ar); ai = fold_mono_d(ai);
+            if (fold_isnan_d(br)) br = fold_copysign_d(0.0, br);
+            if (fold_isnan_d(bi)) bi = fold_copysign_d(0.0, bi);
+            recalc = 1;
+        }
+        if (fold_isinf_d(br) || fold_isinf_d(bi)) {
+            br = fold_mono_d(br); bi = fold_mono_d(bi);
+            if (fold_isnan_d(ar)) ar = fold_copysign_d(0.0, ar);
+            if (fold_isnan_d(ai)) ai = fold_copysign_d(0.0, ai);
+            recalc = 1;
+        }
+        if (!recalc && (fold_isinf_d(ac) || fold_isinf_d(bd) || fold_isinf_d(ad) || fold_isinf_d(bc))) {
+            if (fold_isnan_d(ar)) ar = fold_copysign_d(0.0, ar);
+            if (fold_isnan_d(ai)) ai = fold_copysign_d(0.0, ai);
+            if (fold_isnan_d(br)) br = fold_copysign_d(0.0, br);
+            if (fold_isnan_d(bi)) bi = fold_copysign_d(0.0, bi);
+            recalc = 1;
+        }
+        if (recalc) {
+            double infv = fold_inf_d();
+            x = infv * (ar * br - ai * bi);
+            y = infv * (ar * bi + ai * br);
+        }
+    }
+    *pr = x; *pi = y;
+}
+void fold_mul_l(long double ar, long double ai, long double br, long double bi, long double *pr, long double *pi) {
+    long double ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
+    long double x = ac - bd, y = ad + bc;
+    int recalc = 0;
+    if (fold_isnan_l(x) && fold_isnan_l(y)) {
+        if (fold_isinf_l(ar) || fold_isinf_l(ai)) {
+            ar = fold_mono_l(ar); ai = fold_mono_l(ai);
+            if (fold_isnan_l(br)) br = fold_copysign_l(0.0L, br);
+            if (fold_isnan_l(bi)) bi = fold_copysign_l(0.0L, bi);
+            recalc = 1;
+        }
+        if (fold_isinf_l(br) || fold_isinf_l(bi)) {
+            br = fold_mono_l(br); bi = fold_mono_l(bi);
+            if (fold_isnan_l(ar)) ar = fold_copysign_l(0.0L, ar);
+            if (fold_isnan_l(ai)) ai = fold_copysign_l(0.0L, ai);
+            recalc = 1;
+        }
+        if (!recalc && (fold_isinf_l(ac) || fold_isinf_l(bd) || fold_isinf_l(ad) || fold_isinf_l(bc))) {
+            if (fold_isnan_l(ar)) ar = fold_copysign_l(0.0L, ar);
+            if (fold_isnan_l(ai)) ai = fold_copysign_l(0.0L, ai);
+            if (fold_isnan_l(br)) br = fold_copysign_l(0.0L, br);
+            if (fold_isnan_l(bi)) bi = fold_copysign_l(0.0L, bi);
+            recalc = 1;
+        }
+        if (recalc) {
+            long double infv = fold_inf_l();
+            x = infv * (ar * br - ai * bi);
+            y = infv * (ar * bi + ai * br);
+        }
+    }
+    *pr = x; *pi = y;
+}
+void fold_div_f(float ar, float ai, float br, float bi, float *pr, float *pi) {
+    double da = ar, db = ai, dcc = br, dd = bi;
+    double den = (dcc * dcc) + (dd * dd);
+    float qr = (float)(((da * dcc) + (db * dd)) / den);
+    float qi = (float)(((db * dcc) - (da * dd)) / den);
+    if (fold_isnan_f(qr) && fold_isnan_f(qi)) {
+        if (br == 0.0F && bi == 0.0F && (!fold_isnan_f(ar) || !fold_isnan_f(ai))) {
+            float sb = fold_copysign_f(fold_inf_f(), br);
+            qr = sb * ar; qi = sb * ai;
+        } else if ((fold_isinf_f(ar) || fold_isinf_f(ai)) && fold_isfinite_f(br) && fold_isfinite_f(bi)) {
+            float ma = fold_mono_f(ar), mb = fold_mono_f(ai), infv = fold_inf_f();
+            qr = infv * (ma * br + mb * bi);
+            qi = infv * (mb * br - ma * bi);
+        } else if ((fold_isinf_f(br) || fold_isinf_f(bi)) && fold_isfinite_f(ar) && fold_isfinite_f(ai)) {
+            float cb = fold_mono_f(br), db2 = fold_mono_f(bi);
+            qr = 0.0F * (ar * cb + ai * db2);
+            qi = 0.0F * (ai * cb - ar * db2);
+        }
+    }
+    *pr = qr; *pi = qi;
+}
+void fold_div_d(double ar, double ai, double br, double bi, double *pr, double *pi) {
+    double den, ratio, qr, qi;
+    double rb = 0x1.fffffffffffffp1022;
+    double rmin = 0x1p-1022;
+    double rmin2 = 0x1p-52;
+    double rmins = 0x1p52;
+    double rmax2 = 0x1.fffffffffffffp970;
+    if (fold_abs_d(br) < fold_abs_d(bi)) {
+        if (fold_abs_d(bi) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
+        if (fold_abs_d(bi) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        else if (((fold_abs_d(ar) < rmin) && (fold_abs_d(ai) < rmax2) && (fold_abs_d(bi) < rmax2)) || ((fold_abs_d(ai) < rmin) && (fold_abs_d(ar) < rmax2) && (fold_abs_d(bi) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        ratio = br / bi;
+        den = (br * ratio) + bi;
+        if (fold_abs_d(ratio) > rmin) {
+            qr = ((ar * ratio) + ai) / den;
+            qi = ((ai * ratio) - ar) / den;
+        } else {
+            qr = ((br * (ar / bi)) + ai) / den;
+            qi = ((br * (ai / bi)) - ar) / den;
+        }
+    } else {
+        if (fold_abs_d(br) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
+        if (fold_abs_d(br) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        else if (((fold_abs_d(ar) < rmin) && (fold_abs_d(ai) < rmax2) && (fold_abs_d(br) < rmax2)) || ((fold_abs_d(ai) < rmin) && (fold_abs_d(ar) < rmax2) && (fold_abs_d(br) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        ratio = bi / br;
+        den = (bi * ratio) + br;
+        if (fold_abs_d(ratio) > rmin) {
+            qr = ((ai * ratio) + ar) / den;
+            qi = (ai - (ar * ratio)) / den;
+        } else {
+            qr = (ar + (bi * (ai / br))) / den;
+            qi = (ai - (bi * (ar / br))) / den;
+        }
+    }
+    if (fold_isnan_d(qr) && fold_isnan_d(qi)) {
+        if (br == 0.0 && bi == 0.0 && (!fold_isnan_d(ar) || !fold_isnan_d(ai))) {
+            double sb = fold_copysign_d(fold_inf_d(), br);
+            qr = sb * ar; qi = sb * ai;
+        } else if ((fold_isinf_d(ar) || fold_isinf_d(ai)) && fold_isfinite_d(br) && fold_isfinite_d(bi)) {
+            double ma = fold_mono_d(ar), mb = fold_mono_d(ai), infv = fold_inf_d();
+            qr = infv * (ma * br + mb * bi);
+            qi = infv * (mb * br - ma * bi);
+        } else if ((fold_isinf_d(br) || fold_isinf_d(bi)) && fold_isfinite_d(ar) && fold_isfinite_d(ai)) {
+            double cb = fold_mono_d(br), db2 = fold_mono_d(bi);
+            qr = 0.0 * (ar * cb + ai * db2);
+            qi = 0.0 * (ai * cb - ar * db2);
+        }
+    }
+    *pr = qr; *pi = qi;
+}
+void fold_div_l(long double ar, long double ai, long double br, long double bi, long double *pr, long double *pi) {
+    long double den, ratio, qr, qi;
+    long double rb = 0x1.fffffffffffffffep16382L;
+    long double rmin = 0x1p-16382L;
+    long double rmin2 = 0x1p-63L;
+    long double rmins = 0x1p63L;
+    long double rmax2 = 0x1.fffffffffffffffep16319L;
+    if (fold_abs_l(br) < fold_abs_l(bi)) {
+        if (fold_abs_l(bi) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
+        if (fold_abs_l(bi) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        else if (((fold_abs_l(ar) < rmin) && (fold_abs_l(ai) < rmax2) && (fold_abs_l(bi) < rmax2)) || ((fold_abs_l(ai) < rmin) && (fold_abs_l(ar) < rmax2) && (fold_abs_l(bi) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        ratio = br / bi;
+        den = (br * ratio) + bi;
+        if (fold_abs_l(ratio) > rmin) {
+            qr = ((ar * ratio) + ai) / den;
+            qi = ((ai * ratio) - ar) / den;
+        } else {
+            qr = ((br * (ar / bi)) + ai) / den;
+            qi = ((br * (ai / bi)) - ar) / den;
+        }
+    } else {
+        if (fold_abs_l(br) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
+        if (fold_abs_l(br) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        else if (((fold_abs_l(ar) < rmin) && (fold_abs_l(ai) < rmax2) && (fold_abs_l(br) < rmax2)) || ((fold_abs_l(ai) < rmin) && (fold_abs_l(ar) < rmax2) && (fold_abs_l(br) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
+        ratio = bi / br;
+        den = (bi * ratio) + br;
+        if (fold_abs_l(ratio) > rmin) {
+            qr = ((ai * ratio) + ar) / den;
+            qi = (ai - (ar * ratio)) / den;
+        } else {
+            qr = (ar + (bi * (ai / br))) / den;
+            qi = (ai - (bi * (ar / br))) / den;
+        }
+    }
+    if (fold_isnan_l(qr) && fold_isnan_l(qi)) {
+        if (br == 0.0L && bi == 0.0L && (!fold_isnan_l(ar) || !fold_isnan_l(ai))) {
+            long double sb = fold_copysign_l(fold_inf_l(), br);
+            qr = sb * ar; qi = sb * ai;
+        } else if ((fold_isinf_l(ar) || fold_isinf_l(ai)) && fold_isfinite_l(br) && fold_isfinite_l(bi)) {
+            long double ma = fold_mono_l(ar), mb = fold_mono_l(ai), infv = fold_inf_l();
+            qr = infv * (ma * br + mb * bi);
+            qi = infv * (mb * br - ma * bi);
+        } else if ((fold_isinf_l(br) || fold_isinf_l(bi)) && fold_isfinite_l(ar) && fold_isfinite_l(ai)) {
+            long double cb = fold_mono_l(br), db2 = fold_mono_l(bi);
+            qr = 0.0L * (ar * cb + ai * db2);
+            qi = 0.0L * (ai * cb - ar * db2);
+        }
+    }
+    *pr = qr; *pi = qi;
+}
+long complex_fold_binary(long op, long at, long av, long bt, long bv, long *out_type) {
+    complex_validate_operand(at);
+    complex_validate_operand(bt);
+    if (op != '+' && op != '-' && op != '*' && op != '/' && op != EQ && op != NE)
+        fail("invalid complex operator");
+    long t = complex_common_part(at, bt);
+    long c = complex_of(t);
+    if (op == EQ || op == NE) *out_type = TY_INT;
+    else *out_type = c;
+    long double ar0 = complex_operand_real(at, av);
+    long double ai0 = complex_operand_imag(at, av);
+    long double br0 = complex_operand_real(bt, bv);
+    long double bi0 = complex_operand_imag(bt, bv);
+    if (t == TY_FLOAT) {
+        float ar = (float)ar0;
+        float ai = (float)ai0;
+        float br = (float)br0;
+        float bi = (float)bi0;
+        if (op == EQ) return ar == br && ai == bi;
+        if (op == NE) return ar != br || ai != bi;
+        if (op == '+') return complex_pack(c, ar + br, ai + bi);
+        if (op == '-') return complex_pack(c, ar - br, ai - bi);
+        float rr, ri;
+        if (op == '*') fold_mul_f(ar, ai, br, bi, &rr, &ri);
+        else fold_div_f(ar, ai, br, bi, &rr, &ri);
+        return complex_pack(c, rr, ri);
+    }
+    if (t == TY_DOUBLE) {
+        double ar = (double)ar0;
+        double ai = (double)ai0;
+        double br = (double)br0;
+        double bi = (double)bi0;
+        if (op == EQ) return ar == br && ai == bi;
+        if (op == NE) return ar != br || ai != bi;
+        if (op == '+') return complex_pack(c, ar + br, ai + bi);
+        if (op == '-') return complex_pack(c, ar - br, ai - bi);
+        double rr, ri;
+        if (op == '*') fold_mul_d(ar, ai, br, bi, &rr, &ri);
+        else fold_div_d(ar, ai, br, bi, &rr, &ri);
+        return complex_pack(c, rr, ri);
+    }
+    if (op == EQ) return ar0 == br0 && ai0 == bi0;
+    if (op == NE) return ar0 != br0 || ai0 != bi0;
+    if (op == '+') return complex_pack(c, ar0 + br0, ai0 + bi0);
+    if (op == '-') return complex_pack(c, ar0 - br0, ai0 - bi0);
+    long double rr, ri;
+    if (op == '*') fold_mul_l(ar0, ai0, br0, bi0, &rr, &ri);
+    else fold_div_l(ar0, ai0, br0, bi0, &rr, &ri);
+    return complex_pack(c, rr, ri);
+}
+
+void complex_write(long at, long t, long i) {
+    long n = width(t);
+    long k = 0;
+    while (k < n) {
+        data[at - data_base + k] = 0;
+        k = k + 1;
+    }
+    long c = complex_part(t);
+    long double re = complex_real(t, i);
+    long double im = complex_imag(t, i);
+    if (c == TY_FLOAT) {
+        union RealBits a, b;
+        a.bits = 0;
+        b.bits = 0;
+        a.f = (float)re;
+        b.f = (float)im;
+        put(data, at - data_base, a.bits, 4);
+        put(data, at - data_base + 4, b.bits, 4);
+    } else if (c == TY_DOUBLE) {
+        union RealBits a, b;
+        a.bits = 0;
+        b.bits = 0;
+        a.d = (double)re;
+        b.d = (double)im;
+        put(data, at - data_base, a.bits, 8);
+        put(data, at - data_base + 8, b.bits, 8);
+    } else {
+        union Extended a, b;
+        a.value = re;
+        b.value = im;
+        put(data, at - data_base, a.words[0], 8);
+        put(data, at - data_base + 8, a.words[1], 2);
+        put(data, at - data_base + 16, b.words[0], 8);
+        put(data, at - data_base + 24, b.words[1], 2);
+    }
+}
+
 /* For unsigned results above INT64_MAX, remove 2^63 before truncation
  * and restore the high bit afterwards. */
 void ext_truncate(long t) {
@@ -1197,9 +1651,224 @@ void fp_binary(long op, long lhs, long rhs) {
     fp_compare(op);
 }
 
+void x87_fstp_frame(long offset) {
+    byte(0xdb);
+    if (optimize && offset >= -128 && offset <= 127) {
+        byte(0x7d);
+        byte(offset);
+    } else {
+        byte(0xbd);
+        bytes(offset, 4);
+    }
+}
+
+void mov_rcx_rax(void) {
+    bytes(0xc18948, 3);
+}
+
+void mov_rax_rcx(void) {
+    bytes(0xc88948, 3);
+}
+
+/* Copy [RAX] to [rbp + offset], leaving the destination address in RAX. */
+void copy_rax_to_frame(long size, long offset) {
+    byte(0x50);
+    local_address(offset);
+    mov_rcx_rax();
+    byte(0x58);
+    copy_object(size);
+}
+
+/* RAX holds the address of a complex object; leave component value in RAX. */
+void load_complex_part(long t, long part) {
+    long c = complex_part(t);
+    long off = part * width(c);
+    if (off) {
+        bytes(0x0548, 2);
+        bytes(off, 4);
+    }
+    if (c != TY_EXT) load(width(c), c == TY_FLOAT);
+}
+
+void load_complex_slot(long t, long slot, long part) {
+    frame_operand(0x8b48, 2, slot);
+    load_complex_part(t, part);
+}
+
+/* Store the scalar component value in RAX into a frame complex object. */
+void store_complex_part(long t, long part, long dest) {
+    long c = complex_part(t);
+    long off = dest + part * width(c);
+    if (c == TY_EXT) copy_rax_to_frame(10, off);
+    else store_at(width(c), 1, off);
+}
+
+void save_scalar(long t, long slot) {
+    if (t == TY_EXT) copy_rax_to_frame(10, slot);
+    else store_at(width(t), 1, slot);
+}
+
+void load_scalar(long t, long slot) {
+    if (t == TY_EXT) local_address(slot);
+    else frame_operand(0x8b48, 2, slot);
+}
+
+void scalar_slots_binary(long op, long t, long a, long b) {
+    load_scalar(t, a);
+    mov_rcx_rax();
+    load_scalar(t, b);
+    fp_binary(op, t, t);
+}
+
+/* Source address in RAX; produce a 0/1 truth value in RAX. */
+void complex_truth_runtime(long t) {
+    long c = complex_part(t);
+    long ptr = reserve_frame(TY_LONG, 0);
+    long tmp = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    load_complex_part(t, 0);
+    fp_truth(c);
+    store_at(8, 1, tmp);
+    frame_operand(0x8b48, 2, ptr);
+    load_complex_part(t, 1);
+    fp_truth(c);
+    mov_rcx_rax();
+    frame_operand(0x8b48, 2, tmp);
+    bytes(0xc80948, 3);
+    boolean_value();
+}
+
+/* Convert a scalar or complex value in RAX into a complex value in RAX. */
+void complex_convert_runtime(long from, long to_cx) {
+    if (from == to_cx) return;
+    from = plain(from);
+    to_cx = plain(to_cx);
+    long comp = complex_part(to_cx);
+    if (complex_type(from)) {
+        long dest = reserve_frame(to_cx, 0);
+        long srcslot = reserve_frame(TY_LONG, 0);
+        store_at(8, 1, srcslot);
+        long fc = complex_part(from);
+        long part = 0;
+        while (part < 2) {
+            frame_operand(0x8b48, 2, srcslot);
+            load_complex_part(from, part);
+            if (fc != comp) fp_convert(fc, comp);
+            store_complex_part(to_cx, part, dest);
+            part = part + 1;
+        }
+        local_address(dest);
+        return;
+    }
+    if (!width(from) || aggregate(from) || from >= TY_POINTER ||
+        from == TY_NULL || from == TY_VA)
+        fail("invalid complex conversion");
+    long dest = reserve_frame(to_cx, 0);
+    if (from != comp) fp_convert(from, comp);
+    store_complex_part(to_cx, 0, dest);
+    long off = dest + width(comp);
+    bytes(0xc031, 2);
+    if (comp == TY_FLOAT) store_at(4, 1, off);
+    else if (comp == TY_DOUBLE) store_at(8, 1, off);
+    else {
+        store_at(8, 1, off);
+        store_at(8, 1, off + 8);
+    }
+    local_address(dest);
+}
+
+/* Convert a complex value address in RAX to the scalar type TO. */
+void real_from_complex_runtime(long from_cx, long to) {
+    if (to == TY_BOOL) {
+        complex_truth_runtime(from_cx);
+        return;
+    }
+    long c = complex_part(from_cx);
+    load_complex_part(from_cx, 0);
+    if (c != to) fp_convert(c, to);
+    normalize_type(to);
+}
+
+void complex_prepare_operands(long lhs, long rhs, long c, long *lslot_out, long *rslot_out) {
+    byte(0x51); /* push rcx, lhs value */
+    if (rhs != c) complex_convert_runtime(rhs, c);
+    long rslot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, rslot);
+    byte(0x59); /* pop rcx, lhs value */
+    mov_rax_rcx();
+    if (lhs != c) complex_convert_runtime(lhs, c);
+    long lslot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, lslot);
+    *lslot_out = lslot;
+    *rslot_out = rslot;
+}
+
+/* Lower runtime complex arithmetic with lhs in RCX and rhs in RAX. */
+void complex_binary(long op, long lhs, long rhs) {
+    complex_validate_operand(lhs);
+    complex_validate_operand(rhs);
+    if (op != '+' && op != '-' && op != '*' && op != '/' && op != EQ && op != NE)
+        fail("invalid complex operator");
+    long t = complex_common_part(lhs, rhs);
+    long c = complex_of(t);
+    long lslot = 0;
+    long rslot = 0;
+    complex_prepare_operands(lhs, rhs, c, &lslot, &rslot);
+    if (op == EQ || op == NE) {
+        long slot = reserve_frame(TY_LONG, 0);
+        load_complex_slot(c, lslot, 0);
+        mov_rcx_rax();
+        load_complex_slot(c, rslot, 0);
+        fp_binary(op, t, t);
+        store_at(8, 1, slot);
+        load_complex_slot(c, lslot, 1);
+        mov_rcx_rax();
+        load_complex_slot(c, rslot, 1);
+        fp_binary(op, t, t);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, slot);
+        if (op == EQ) bytes(0xc82148, 3);
+        else bytes(0xc80948, 3);
+        result = TY_INT;
+        return;
+    }
+    if (op == '+' || op == '-') {
+        long dest = reserve_frame(c, 0);
+        long part = 0;
+        while (part < 2) {
+            load_complex_slot(c, lslot, part);
+            mov_rcx_rax();
+            load_complex_slot(c, rslot, part);
+            fp_binary(op, t, t);
+            store_complex_part(c, part, dest);
+            part = part + 1;
+        }
+        local_address(dest);
+        result = c;
+        return;
+    }
+    long kind = op == '*' ? (t == TY_FLOAT ? 0 : t == TY_DOUBLE ? 1 : 2)
+                          : (t == TY_FLOAT ? 3 : t == TY_DOUBLE ? 4 : 5);
+    runtime_needed = 1;
+    long dest = reserve_frame(c, 0);
+    long pad = depth & 1;
+    if (pad) change_stack(8);
+    frame_operand(0x8b48, 2, lslot);
+    bytes(0xc78948, 3);
+    frame_operand(0x8b48, 2, rslot);
+    bytes(0xc68948, 3);
+    local_address(dest);
+    bytes(0xc28948, 3);
+    long call_site = jump(0xe8);
+    relocation(10, kind, call_site);
+    if (pad) change_stack(-8);
+    local_address(dest);
+    result = c;
+}
+
 long null_constant(void) {
     return result == TY_NULL || (result < TY_POINTER && !floating(result) &&
-        width(result) && constant_end == pc && !constant_value);
+        !complex_type(result) && width(result) && constant_end == pc && !constant_value);
 }
 
 long pointer_common(long a, long b) {
@@ -1218,6 +1887,23 @@ long pointer_common(long a, long b) {
 void convert_value(long to, long explicit_cast) {
     rvalue();
     to = plain(to);
+    if (complex_type(to) || complex_type(result)) {
+        long from = plain(result);
+        if (to == TY_VOID || !width(to) || !width(from) || aggregate(to) || aggregate(from) ||
+            to >= TY_POINTER || from >= TY_POINTER || to == TY_NULL || from == TY_NULL ||
+            to == TY_VA || from == TY_VA)
+            fail("invalid complex conversion");
+        if (constant_context && constant_end == pc && from != to) {
+            long value = complex_cast_const(from, to, constant_value);
+            erase_code(constant_start);
+            immediate(value);
+        } else if (from != to) {
+            if (complex_type(to)) complex_convert_runtime(from, to);
+            else real_from_complex_runtime(from, to);
+        }
+        result = to;
+        return;
+    }
     assignable(to, result);
     if (!explicit_cast && to >= TY_POINTER && result >= TY_POINTER &&
         (qualifiers(element_type(result - TY_POINTER)) & ~qualifiers(element_type(to - TY_POINTER))))
@@ -1291,7 +1977,7 @@ long array_bound(long dynamic) {
         mark_output(mark);
         expression(1);
         rvalue();
-        if (!width(result) || floating(result) || aggregate(result) ||
+        if (!width(result) || floating(result) || complex_type(result) || aggregate(result) ||
             result >= TY_POINTER || result == TY_NULL) fail("array bound requires an integer");
         if (constant_end != pc || constant_start != mark[0]) {
             long slot = reserve_frame(TY_LONG, 0);
@@ -1485,10 +2171,131 @@ long string_data(void) {
 void offset_expression(void);
 void va_builtin(long op);
 
+void builtin_complex(void) {
+    expect('(');
+    expression(1);
+    rvalue();
+    long t1 = result;
+    long v1 = constant_value;
+    long s1 = constant_start;
+    long c1 = constant_end == pc;
+    push();
+    expect(',');
+    long mark2 = pc;
+    expression(1);
+    rvalue();
+    long t2 = result;
+    long v2 = constant_value;
+    long c2 = constant_end == pc && constant_start == mark2;
+    if (!floating(t1) || !floating(t2))
+        fail("__builtin_complex requires real floating operands");
+    long t = t1 == TY_EXT || t2 == TY_EXT ? TY_EXT :
+             t1 == TY_DOUBLE || t2 == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+    long c = complex_of(t);
+    if (constant_context && c1 && c2) {
+        long double x = ext_value(t1, v1);
+        long double y = ext_value(t2, v2);
+        long value = complex_pack(c, x, y);
+        depth = depth - 1;
+        erase_code(s1);
+        immediate(value);
+        expect(')');
+        result = c;
+        return;
+    }
+    pop(0x59);
+    long second = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, second);
+    mov_rax_rcx();
+    if (t1 != t) fp_convert(t1, t);
+    long dest = reserve_frame(c, 0);
+    store_complex_part(c, 0, dest);
+    frame_operand(0x8b48, 2, second);
+    if (t2 != t) fp_convert(t2, t);
+    store_complex_part(c, 1, dest);
+    local_address(dest);
+    expect(')');
+    result = c;
+}
+
+void cx_part_builtin(long part) {
+    expect('(');
+    expression(1);
+    rvalue();
+    long t = plain(result);
+    if (!complex_type(t)) fail("expected complex operand");
+    long out = complex_part(t);
+    if (constant_context && constant_end == pc) {
+        long double v = part ? complex_imag(t, constant_value) : complex_real(t, constant_value);
+        long value;
+        if (out == TY_FLOAT) value = fp_pack(TY_FLOAT, (float)v);
+        else if (out == TY_DOUBLE) value = fp_pack(TY_DOUBLE, (double)v);
+        else value = ext_pack(v);
+        erase_code(constant_start);
+        immediate(value);
+        expect(')');
+        result = out;
+        lvalue = 0;
+        return;
+    }
+    load_complex_part(t, part);
+    expect(')');
+    result = out;
+    lvalue = 0;
+}
+
+void cx_conj_builtin(void) {
+    expect('(');
+    expression(1);
+    rvalue();
+    long t = plain(result);
+    if (!complex_type(t)) fail("expected complex operand");
+    if (constant_context && constant_end == pc) {
+        long value = complex_pack(t, complex_real(t, constant_value), -complex_imag(t, constant_value));
+        erase_code(constant_start);
+        immediate(value);
+        expect(')');
+        result = t;
+        lvalue = 0;
+        return;
+    }
+    long src = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, src);
+    long dest = reserve_frame(t, 0);
+    long c = complex_part(t);
+    frame_operand(0x8b48, 2, src);
+    load_complex_part(t, 0);
+    store_complex_part(t, 0, dest);
+    frame_operand(0x8b48, 2, src);
+    load_complex_part(t, 1);
+    if (c == TY_FLOAT) {
+        bytes(0xf8ba0f, 3);
+        byte(31);
+    } else if (c == TY_DOUBLE) {
+        byte(0x48);
+        bytes(0xf8ba0f, 3);
+        byte(63);
+    } else {
+        ext_load(TY_EXT, 0);
+        bytes(0xe0d9, 2);
+        ext_spill();
+    }
+    store_complex_part(t, 1, dest);
+    local_address(dest);
+    expect(')');
+    result = t;
+    lvalue = 0;
+    array_size = 0;
+}
+
 void primary(void) {
     lvalue = 0;
     array_size = 0;
-    if (keyword("__builtin_offsetof")) offset_expression();
+    if (keyword("__builtin_complex")) builtin_complex();
+    else if (keyword("__atom_cx_real")) cx_part_builtin(0);
+    else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
+    else if (keyword("__atom_cx_conj")) cx_conj_builtin();
+    else if (keyword("__builtin_offsetof")) offset_expression();
     else if (keyword("__builtin_va_start")) va_builtin(0);
     else if (keyword("__builtin_va_arg")) va_builtin(1);
     else if (keyword("__builtin_va_copy")) va_builtin(2);
@@ -1502,7 +2309,36 @@ void primary(void) {
         result = TY_BOOL;
     } else if (token == NUM) {
         result = literal_type;
-        if (result == TY_EXT && !constant_context) {
+        if (complex_type(result)) {
+            long ct = result;
+            long comp = complex_part(ct);
+            if (constant_context) {
+                long double imag;
+                if (comp == TY_EXT) {
+                    long e = ext_slot();
+                    extended[e].words[0] = number;
+                    extended[e].words[1] = ext_sign_exp;
+                    imag = extended[e].value;
+                } else imag = fp_value(comp, number);
+                immediate(complex_pack(ct, 0.0L, imag));
+            } else {
+                long address = allocate(width(ct), alignment(ct), 1);
+                long k = 0;
+                while (k < width(ct)) {
+                    data[address - data_base + k] = 0;
+                    k = k + 1;
+                }
+                if (comp == TY_EXT) {
+                    put(data, address - data_base + 16, number, 8);
+                    put(data, address - data_base + 24, ext_sign_exp, 2);
+                } else if (comp == TY_FLOAT) {
+                    put(data, address - data_base + 4, number, 4);
+                } else {
+                    put(data, address - data_base + 8, number, 8);
+                }
+                object_address(data_base - address - 1, address);
+            }
+        } else if (result == TY_EXT && !constant_context) {
             long address = allocate(16, 16, 1);
             put(data, address - data_base, number, 8);
             put(data, address - data_base + 8, ext_sign_exp, 2);
@@ -1589,6 +2425,29 @@ void increment(long op, long post) {
     long field = lvalue > 2 ? lvalue - 2 : 0;
     if ((!field && lvalue != 1) || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
+    if (complex_type(result)) {
+        long t = result;
+        long obj = reserve_frame(TY_LONG, 0);
+        store_at(8, 1, obj);
+        long old = 0;
+        if (post) {
+            old = reserve_frame(t, 0);
+            copy_rax_to_frame(width(t), old);
+        }
+        frame_operand(0x8b48, 2, obj);
+        mov_rcx_rax();
+        immediate(1);
+        complex_binary(op == INC ? '+' : '-', t, TY_INT);
+        byte(0x50);
+        frame_operand(0x8b48, 2, obj);
+        mov_rcx_rax();
+        byte(0x58);
+        copy_object(width(t));
+        if (post) local_address(old);
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
     if (floating(result)) {
         long t = result;
         bytes(0xc18948, 3);
@@ -1802,7 +2661,8 @@ void postfix(void) {
         push();
         expression_list();
         rvalue();
-        if (!width(result) || floating(result) || result >= TY_POINTER || aggregate(result) || result == TY_NULL)
+        if (!width(result) || floating(result) || complex_type(result) || result >= TY_POINTER ||
+            aggregate(result) || result == TY_NULL)
             fail("subscript requires integer index");
         expect(']');
         pop(0x59);
@@ -1940,6 +2800,69 @@ void unary_inner(void) {
         rvalue();
         if (!width(result) || aggregate(result) || ((result >= TY_POINTER || result == TY_NULL) && op != '!'))
             fail("invalid unary operand");
+        if (complex_type(result)) {
+            long t = result;
+            if (constant_context && constant_end == pc) {
+                long idx = constant_value;
+                if (op == '!') {
+                    long truth = !complex_truth_const(t, idx);
+                    erase_code(constant_start);
+                    immediate(truth);
+                    result = TY_INT;
+                    return;
+                }
+                if (op == '+') return;
+                long double re = complex_real(t, idx);
+                long double im = complex_imag(t, idx);
+                if (op == '-') {
+                    re = -re;
+                    im = -im;
+                } else im = -im;
+                idx = complex_pack(t, re, im);
+                erase_code(constant_start);
+                immediate(idx);
+                result = t;
+                return;
+            }
+            if (op == '!') {
+                complex_truth_runtime(t);
+                bytes(0xc08548, 3);
+                condition(0x94);
+                result = TY_INT;
+                return;
+            }
+            if (op == '+') return;
+            long src = reserve_frame(TY_LONG, 0);
+            store_at(8, 1, src);
+            long dest = reserve_frame(t, 0);
+            long c = complex_part(t);
+            long part = 0;
+            while (part < 2) {
+                frame_operand(0x8b48, 2, src);
+                load_complex_part(t, part);
+                if (!(op == '~' && part == 0)) {
+                    if (c == TY_FLOAT) {
+                        bytes(0xf8ba0f, 3);
+                        byte(31);
+                    } else if (c == TY_DOUBLE) {
+                        byte(0x48);
+                        bytes(0xf8ba0f, 3);
+                        byte(63);
+                    } else {
+                        ext_load(TY_EXT, 0);
+                        bytes(0xe0d9, 2);
+                        ext_spill();
+                    }
+                }
+                store_complex_part(t, part, dest);
+                part = part + 1;
+            }
+            local_address(dest);
+            result = t;
+            lvalue = 0;
+            array_size = 0;
+            return;
+        }
         if (floating(result)) {
             if (op == '~') fail("invalid floating operator");
             if (op == '-' && result == TY_EXT) {
@@ -2072,7 +2995,8 @@ void expression_inner(long min) {
             if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
                 fail("modification of const object");
             lhs = plain(lhs);
-            long direct_store = lhs != TY_EXT && !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
+            long direct_store = lhs != TY_EXT && !complex_type(lhs) && !field && optimize &&
+                                op == '=' && address_end == pc && !aggregate(lhs);
             long offset = address_offset;
             if (direct_store) erase_code(address_start);
             else push();
@@ -2099,6 +3023,7 @@ void expression_inner(long min) {
                 if (!direct_store) pop(0x59);
                 if (field) write_field(field);
                 else if (lhs == TY_EXT) copy_object(10);
+                else if (complex_type(lhs)) copy_object(width(lhs));
                 else store_at(width(lhs), direct_store, offset);
             }
         } else if (op == '?') {
@@ -2106,6 +3031,7 @@ void expression_inner(long min) {
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
             if (floating(lhs)) fp_truth(lhs);
+            else if (complex_type(lhs)) complex_truth_runtime(lhs);
             long otherwise = branch(0);
             expression_list();
             rvalue();
@@ -2126,7 +3052,20 @@ void expression_inner(long min) {
                 result = pointer_common(on_true, result);
             } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
                        result != TY_NULL && width(on_true) && width(result)) {
-                if (floating(on_true) || floating(result)) {
+                if (complex_type(on_true) || complex_type(result)) {
+                    if (aggregate(on_true) || aggregate(result) || !width(on_true) || !width(result))
+                        fail("incompatible conditional operands");
+                    long t = complex_common_part(on_true, result);
+                    long common = complex_of(t);
+                    if (result != common) complex_convert_runtime(result, common);
+                    if (on_true != common) {
+                        long skip = jump(0xe9);
+                        patch(end, pc);
+                        complex_convert_runtime(on_true, common);
+                        end = skip;
+                    }
+                    result = common;
+                } else if (floating(on_true) || floating(result)) {
                     long common = on_true == TY_DOUBLE || result == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
                     if (on_true == TY_EXT || result == TY_EXT) common = TY_EXT;
                     fp_convert(result, common);
@@ -2148,10 +3087,18 @@ void expression_inner(long min) {
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
             if (op == AND || op == OR) {
-                if (floating(lhs)) fp_truth(lhs);
-                long known = (constant_context || optimize) && constant_end == pc && lhs < TY_POINTER;
+                long known = (constant_context || optimize) && constant_end == pc &&
+                             lhs < TY_POINTER && !floating(lhs);
+                long lhs_truth = 0;
                 long begin = constant_start;
-                long skip = (constant_value != 0) == (op == OR);
+                if (known) {
+                    if (complex_type(lhs)) lhs_truth = !complex_truth_const(lhs, constant_value);
+                    else lhs_truth = constant_value != 0;
+                } else {
+                    if (floating(lhs)) fp_truth(lhs);
+                    else if (complex_type(lhs)) complex_truth_runtime(lhs);
+                }
+                long skip = (lhs_truth != 0) == (op == OR);
                 long mark[7];
                 long short_path = 0;
                 if (known) {
@@ -2162,8 +3109,15 @@ void expression_inner(long min) {
                 rvalue();
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
                 if (floating(result)) fp_truth(result);
-                if (known && (skip || (constant_end == pc && constant_start == begin && result < TY_POINTER))) {
-                    long truth = skip ? op == OR : constant_value != 0;
+                else if (complex_type(result)) complex_truth_runtime(result);
+                long right_const = constant_end == pc && constant_start == begin && result < TY_POINTER;
+                long right_truth = 0;
+                if (right_const) {
+                    if (complex_type(result)) right_truth = !complex_truth_const(result, constant_value);
+                    else right_truth = constant_value != 0;
+                }
+                if (known && (skip || right_const)) {
+                    long truth = skip ? op == OR : right_truth;
                     discard_output(mark);
                     immediate(truth);
                 } else {
@@ -2235,12 +3189,13 @@ long scalar_constant(long target) {
     long saved = constant_context;
     constant_context = 1;
     expression(1);
-    if (floating(target)) convert(target);
+    if (floating(target) || complex_type(target)) convert(target);
     else rvalue();
     constant_context = saved;
     if (!width(result) || result >= TY_POINTER || aggregate(result) ||
-        result == TY_NULL || (!target && floating(result)) || constant_end != pc ||
-        constant_start != mark[0]) fail("expected a supported integer constant expression");
+        result == TY_NULL || (!target && (floating(result) || complex_type(result))) ||
+        constant_end != pc || constant_start != mark[0])
+        fail("expected a supported integer constant expression");
     long value = constant_value;
     discard_output(mark);
     return value;
@@ -2273,8 +3228,11 @@ long constexpr_value(long t) {
     t = plain(t);
     if (t == TY_VA || t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
         fail("constexpr requires a supported integer type");
-    if (empty_initializer()) return 0;
-    if (floating(t)) return scalar_constant(t);
+    if (empty_initializer()) {
+        if (complex_type(t)) return complex_pack(t, 0.0L, 0.0L);
+        return 0;
+    }
+    if (floating(t) || complex_type(t)) return scalar_constant(t);
     long value = integer_constant();
     if (!integer_fits(value, result, t)) fail("constexpr initializer is out of range");
     return value;
@@ -2366,7 +3324,7 @@ long aggregate_specifier(long is_union) {
             if (accept(':')) {
                 long base = plain(field);
                 if (requested || declarator_count || !field_size || base >= TY_POINTER ||
-                    aggregate(base) || floating(base) || base == TY_NULL || base == TY_VA)
+                    aggregate(base) || floating(base) || complex_type(base) || base == TY_NULL || base == TY_VA)
                     fail("invalid bit-field type or alignment");
                 long name = declarator_name;
                 long len = declarator_length;
@@ -2635,6 +3593,9 @@ void init_store(long t, long at) {
     if (t == TY_EXT) {
         init_destination(at);
         copy_object(10);
+    } else if (complex_type(t)) {
+        init_destination(at);
+        copy_object(width(t));
     } else if (at < 0) store_at(width(t), 1, at);
     else {
         init_destination(at);
@@ -2862,14 +3823,15 @@ void initializer(long t, long count, long at) {
         long value = 0;
         if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
             if (t == TY_NULL) fail("expected nullptr_t value");
-            value = scalar_constant(floating(t) ? t : 0);
+            value = scalar_constant(floating(t) || complex_type(t) ? t : 0);
         }
         if (callback && value) fail("expected a function address or null pointer");
         if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
         if (scalar_base(t) == TY_BOOL) value = value != 0;
         if (t == TY_EXT) {
             ext_write(at, value);
-        } else put(data, at - data_base, value, width(t));
+        } else if (complex_type(t)) complex_write(at, t, value);
+        else put(data, at - data_base, value, width(t));
         return;
     }
     if (aggregate(t)) {
@@ -3061,6 +4023,12 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
             ext_write(address, value);
             object_address(data_base - address - 1, address);
             init_store(TY_EXT, l_offset[i]);
+        } else if (complex_type(plain(t))) {
+            long ct = plain(t);
+            long address = allocate(width(ct), alignment(ct), 1);
+            complex_write(address, ct, value);
+            object_address(data_base - address - 1, address);
+            init_store(ct, l_offset[i]);
         } else {
             immediate(value);
             store_at(width(t), 1, l_offset[i]);
@@ -3213,6 +4181,7 @@ void test(void) {
     rvalue();
     if (!width(result) || aggregate(result)) fail("invalid condition");
     if (floating(result)) fp_truth(result);
+    else if (complex_type(result)) complex_truth_runtime(result);
 }
 
 void loop_body(long target) {
@@ -3238,7 +4207,8 @@ void patch_breaks(long base) {
 void switch_statement(void) {
     expect('(');
     test();
-    if (floating(result) || result >= TY_POINTER || result == TY_NULL) fail("switch requires an integer");
+    if (floating(result) || complex_type(result) || result >= TY_POINTER || result == TY_NULL)
+        fail("switch requires an integer");
     long t = promote(result);
     expect(')');
     long dispatch = jump(0xe9);
@@ -3307,7 +4277,30 @@ void statement_inner(void) {
             else if (aggregate(return_type)) finish_return();
             else {
                 convert(return_type);
-                if (return_type == TY_EXT) ext_load(return_type, 0);
+                if (complex_type(return_type)) {
+                    if (return_type == TY_CFLOAT) {
+                        load(8, 0);
+                        fp_bits(TY_DOUBLE, 0, 0xc0);
+                    } else if (return_type == TY_CDOUBLE) {
+                        long ptr = reserve_frame(TY_LONG, 0);
+                        store_at(8, 1, ptr);
+                        frame_operand(0x8b48, 2, ptr);
+                        load(8, 0);
+                        fp_bits(TY_DOUBLE, 0, 0xc0);
+                        frame_operand(0x8b48, 2, ptr);
+                        bytes(0x0548, 2);
+                        bytes(8, 4);
+                        load(8, 0);
+                        fp_bits(TY_DOUBLE, 0, 0xc8);
+                    } else {
+                        bytes(0x28db, 2);
+                        bytes(0x0548, 2);
+                        bytes(16, 4);
+                        bytes(0x28db, 2);
+                        bytes(0xc9d9, 2);
+                    }
+                }
+                else if (return_type == TY_EXT) ext_load(return_type, 0);
                 else if (floating(return_type)) fp_bits(return_type, 0, 0xc0);
             }
         } else if (return_type != TY_VOID) {
@@ -3596,7 +4589,8 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             g_const[g] = 1;
             g_value[g] = init;
         } else if (accept('=')) {
-            if (t == TY_EXT || (n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+            if (t == TY_EXT || complex_type(t) || (n && token == STR) ||
+                (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
                 g_address[g] = allocate(bytes_count, align, 1);
                 initializer(t, n, g_address[g]);
                 return 0;
@@ -3606,7 +4600,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
                 else {
                     if (t == TY_NULL) fail("expected nullptr_t value");
-                    init = scalar_constant(floating(t) ? t : 0);
+                    init = scalar_constant(floating(t) || complex_type(t) ? t : 0);
                     if (t >= TY_POINTER && init) fail("invalid implicit pointer conversion");
                 }
                 if (scalar_base(t) == TY_BOOL) init = init != 0;
@@ -3614,6 +4608,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         }
         g_address[g] = allocate(bytes_count, align, init != 0);
         if (init && t == TY_EXT) ext_write(g_address[g], init);
+        else if (init && complex_type(t)) complex_write(g_address[g], t, init);
         else if (init) put(data, g_address[g] - data_base, init, size);
     }
     return 0;

@@ -18,6 +18,10 @@ void comparison(long op, long uns) {
 
 void lower_binary(long op, long lhs, long rhs) {
     if (aggregate(lhs) || aggregate(rhs)) fail("invalid aggregate operand");
+    if (complex_type(lhs) || complex_type(rhs)) {
+        complex_binary(op, lhs, rhs);
+        return;
+    }
     if (floating(lhs) || floating(rhs)) {
         fp_binary(op, lhs, rhs);
         return;
@@ -225,6 +229,22 @@ void binary_ir(struct BinaryIR *inst) {
     long a = inst->left_value;
     long b = inst->right_value;
     long flags = inst->flags;
+    if (complex_type(lhs) || complex_type(rhs)) {
+        if (flags == 3 && constant_context) {
+            long out_type = 0;
+            long value = complex_fold_binary(op, lhs, a, rhs, b, &out_type);
+            ir_record(inst, "constant");
+            depth = depth - 1;
+            erase_code(inst->left_start);
+            immediate(value);
+            result = out_type;
+            return;
+        }
+        ir_record(inst, "complex");
+        pop(0x59);
+        complex_binary(op, lhs, rhs);
+        return;
+    }
     if (floating(lhs) || floating(rhs)) {
         if (flags == 3 && constant_context) {
             long value;

@@ -2201,4 +2201,219 @@ reject 'hexadecimal float requires an exponent' "$work/broken.c"
 echo 'double x=1e+;' > "$work/broken.c"
 reject 'missing floating exponent' "$work/broken.c"
 
+cat > "$work/complex.c" <<'SRC'
+#include <complex.h>
+_Static_assert(sizeof(float complex) == 8 && _Alignof(float complex) == 4, "cf");
+_Static_assert(sizeof(complex double) == 16 && _Alignof(complex double) == 8, "cd");
+_Static_assert(sizeof(long double _Complex) == 32 && _Alignof(long double _Complex) == 16, "cl");
+_Static_assert(_Generic(1.0i, double _Complex: 1, default: 0) == 1, "g1");
+_Static_assert(_Generic(1.0fi, float _Complex: 1, default: 0) == 1, "g2");
+_Static_assert(_Generic(1.0Li, long double _Complex: 1, default: 0) == 1, "g3");
+_Static_assert(_Generic(1.0FJ, float _Complex: 1, default: 0) == 1, "g4");
+#ifdef __STDC_NO_COMPLEX__
+#error complex support must be advertised
+#endif
+#ifndef __STDC_IEC_60559_COMPLEX__
+#error IEC 60559 complex macro missing
+#endif
+constexpr double complex cg = 1.5 + 2.5 * I;
+constexpr float complex cfg = 1.5f + 2.5fi;
+constexpr long double complex clg = 1.5L + 2.5Li;
+static_assert(creal(cg) == 1.5 && cimag(cg) == 2.5, "cg");
+static_assert(crealf(cfg) == 1.5f && cimagf(cfg) == 2.5f, "cfg");
+static_assert(creall(clg) == 1.5L && cimagl(clg) == 2.5L, "clg");
+constexpr double complex zbig = 1e308 + 1e308i;
+constexpr double complex qbig = zbig / zbig;
+static_assert(creal(qbig) == 1.0 && cimag(qbig) == 0.0, "qbig");
+constexpr long double complex lbig = 1e4000L + 1e4000Li;
+constexpr long double complex lq = lbig / lbig;
+static_assert(creall(lq) == 1.0L && cimagl(lq) == 0.0L, "lq");
+constexpr double complex infz = __builtin_complex(1.0 / 0.0, 1.0 / 0.0);
+constexpr double complex infp = infz / 1.0i;
+static_assert(creal(infp) > 0 && cimag(infp) < 0, "infp");
+
+double complex ga = 2.0 + 3.0i;
+float complex gfa = 1.0f + 2.0fi;
+long double complex gla = 1.0L + 2.0Li;
+double complex garr[2] = {1.0 + 2.0i, {3.0 + 4.0i}};
+struct Wrap { char c; double complex z; short s; };
+struct Wrap gw = {'x', 2.0 + 4.0i, 9};
+struct Big { char c; long double complex z; };
+_Static_assert(sizeof(struct Big) == 48 && _Alignof(struct Big) == 16, "big");
+double complex twice(double complex z) { return z * 2.0; }
+double complex choose(int n) { return n ? 1.0 + 2.0i : 3.0 + 4.0i; }
+double complex apply(double complex (*f)(double complex), double complex z) { return f(z); }
+
+int main(void) {
+    float complex f1 = 1.0f + 2.0fi, f2 = 3.0f + 4.0fi;
+    if (f1 + f2 != 4.0f + 6.0fi || f1 * f2 != -5.0f + 10.0fi) return 1;
+    if (f1 / f2 != 0.44f + 0.08fi) return 2;
+    double complex z = 1.0 + 2.0i;
+    double complex w = CMPLX(3.0, 4.0);
+    if (creal(z) != 1 || cimag(z) != 2 || creal(w) != 3 || cimag(w) != 4) return 3;
+    if (z == w || !(z != w) || z + w != 4.0 + 6.0i || z - w != -2.0 - 2.0i) return 4;
+    if (z * w != -5.0 + 10.0i || z / w != 0.44 + 0.08i) return 5;
+    if (conj(z) != 1.0 - 2.0i || -z != -1.0 - 2.0i || ~z != 1.0 - 2.0i) return 6;
+    if (!z || !(z && w) || (0.0 + 0.0i || w) != 1 || (z && 0.0) != 0) return 7;
+    if (f1 + z != 2.0f + 4.0fi) return 8;
+    z += w; if (z != 4.0 + 6.0i) return 9;
+    z -= w; if (z != 1.0 + 2.0i) return 10;
+    z *= w; if (z != -5.0 + 10.0i) return 11;
+    z /= w; if (creal(z) != 1.0 || cimag(z) != 2.0) return 12;
+    if (z++ != 1.0 + 2.0i || z != 2.0 + 2.0i || ++z != 3.0 + 2.0i) return 13;
+    if (z-- != 3.0 + 2.0i || --z != 1.0 + 2.0i) return 14;
+    double complex t = z ? z : w;
+    if (t != z || (0 ? z : w) != w || (0 ? 5.0 : z) != z || (1 ? 5.0 : z) != 5.0) return 15;
+    if ((double complex)3 != 3.0 || (double)(2.5f + 0.0fi) != 2.5) return 16;
+    if ((int)z != 1 || (double)z != 1.0 || (_Bool)z != 1 || (_Bool)(0.0 + 0.0i) != 0) return 17;
+    if ((float complex)z != 1.0f + 2.0fi) return 18;
+    long double complex lz = 1.0L + 2.0Li;
+    if (creall(lz) != 1.0L || cimagl(lz) != 2.0L) return 19;
+    if (lz + 1.0L != 2.0L + 2.0Li || lz * lz != -3.0L + 4.0Li) return 20;
+    if (lz / lz != 1.0L || lz++ != 1.0L + 2.0Li || lz != 2.0L + 2.0Li) return 21;
+    if (conjl(lz) != 2.0L - 2.0Li || (double complex)lz != 2.0 + 2.0i) return 22;
+    if (z != 1.0 + 2.0i || ga != 2.0 + 3.0i || gfa != 1.0f + 2.0fi || gla != 1.0L + 2.0Li) return 23;
+    if (cg != 1.5 + 2.5i || cfg != 1.5f + 2.5fi || clg != 1.5L + 2.5Li) return 24;
+    if (garr[0] != 1.0 + 2.0i || garr[1] != 3.0 + 4.0i) return 25;
+    if (gw.c != 'x' || gw.z != 2.0 + 4.0i || gw.s != 9) return 26;
+    if (apply(twice, 3.0 + 4.0i) != 6.0 + 8.0i || choose(1) != 1.0 + 2.0i || choose(0) != 3.0 + 4.0i) return 27;
+    double complex *pz = &z;
+    *pz += 1.0;
+    if (z != 2.0 + 2.0i) return 28;
+    double x = 2.0, y = 3.0;
+    if (__builtin_complex(x, y) != 2.0 + 3.0i || CMPLXF(x, y) != 2.0f + 3.0fi) return 29;
+    if (CMPLXL(x, y) != 2.0L + 3.0Li || creal(I) != 0 || cimag(I) != 1) return 30;
+    auto az = w;
+    typeof(w) tz = 2.0 + 2.0i;
+    if (az != w || tz != 2.0 + 2.0i) return 31;
+    volatile double zero = 0.0;
+    double inf = 1.0 / zero;
+    double complex big = __builtin_complex(inf, inf);
+    double complex bm = big * (1.0 + 1.0i);
+    if (creal(bm) == creal(bm) || cimag(bm) != inf) return 32;
+    double complex bigz = 1e308 + 1e308i;
+    if (bigz / bigz != 1.0) return 33;
+    if ((1.0 + 2.0i) / 0.0 != __builtin_complex(1.0 / zero, 2.0 / zero)) return 34;
+    volatile long double lzero = 0.0L;
+    long double complex lbigz = 1e4000L + 1e4000Li;
+    if (lbigz / lbigz != 1.0L) return 35;
+    double nan = zero / zero;
+    if (__builtin_complex(nan, 1.0) == __builtin_complex(nan, 1.0)) return 36;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/complex.c" -o "$work/complex"
+    status_is 42 "$work/complex"
+done
+
+cat > "$work/cxabi-lib.c" <<'SRC'
+#include <stdarg.h>
+float _Complex fadd(float _Complex a, float _Complex b) { return a + b; }
+double _Complex dmul(double _Complex a, double _Complex b) { return a * b; }
+long double _Complex lsum(long double _Complex a, long double _Complex b) { return a + b; }
+double _Complex mix(double x, int n, float _Complex y, double _Complex z) {
+    return x + n + y + z;
+}
+double _Complex vget(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double _Complex z = va_arg(ap, double _Complex);
+    double _Complex w = va_arg(ap, double _Complex);
+    va_end(ap);
+    return z + w;
+}
+long double _Complex lvget(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    long double _Complex z = va_arg(ap, long double _Complex);
+    va_end(ap);
+    return z;
+}
+double _Complex many_xmm(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double s = 0;
+    int i = 0;
+    while (i < 7) {
+        s = s + va_arg(ap, double);
+        i = i + 1;
+    }
+    double _Complex z = va_arg(ap, double _Complex);
+    double last = va_arg(ap, double);
+    va_end(ap);
+    return z + s + last;
+}
+double _Complex many_long(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    long s = 0;
+    int i = 0;
+    while (i < 7) {
+        s = s + va_arg(ap, long);
+        i = i + 1;
+    }
+    long double _Complex z = va_arg(ap, long double _Complex);
+    long double _Complex w = va_arg(ap, long double _Complex);
+    va_end(ap);
+    return (double _Complex)(z + w) + (double)s;
+}
+SRC
+cat > "$work/cxabi-main.c" <<'SRC'
+float _Complex fadd(float _Complex, float _Complex);
+double _Complex dmul(double _Complex, double _Complex);
+long double _Complex lsum(long double _Complex, long double _Complex);
+double _Complex mix(double, int, float _Complex, double _Complex);
+double _Complex vget(int, ...);
+long double _Complex lvget(int, ...);
+double _Complex many_xmm(int, ...);
+double _Complex many_long(int, ...);
+int main(void) {
+    float _Complex fa = 1.0f + 2.0fi, fb = 3.0f + 4.0fi;
+    if (fadd(fa, fb) != 4.0f + 6.0fi) return 1;
+    double _Complex da = 1.0 + 2.0i, db = 3.0 + 4.0i;
+    if (dmul(da, db) != -5.0 + 10.0i) return 2;
+    long double _Complex la = 1.5L + 2.5Li, lb = 3.0L + 4.0Li;
+    if (lsum(la, lb) != 4.5L + 6.5Li) return 3;
+    if (mix(10.0, 20, 1.0f + 2.0fi, 3.0 + 4.0i) != 34.0 + 6.0i) return 4;
+    if (vget(0, da, db) != 4.0 + 6.0i) return 5;
+    if (lvget(0, la) != la) return 6;
+    if (many_xmm(0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 10.0 + 20.0i, 100.0) != 138.0 + 20.0i) return 7;
+    if (many_long(0, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 1.5L + 2.5Li, 3.0L + 4.0Li) != 32.5 + 6.5i) return 8;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/cxabi-lib.c" "$work/cxabi-main.c" -o "$work/cxabi"
+    status_is 42 "$work/cxabi"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/cxabi-lib.c" -o "$work/cxabi-lib.o"
+        "${REFERENCE_CC:-cc}" "$work/cxabi-main.c" "$work/cxabi-lib.o" -o "$work/cxabi"
+        status_is 42 "$work/cxabi"
+        "$compiler" "$mode" -c "$work/cxabi-main.c" -o "$work/cxabi-main.o"
+        "${REFERENCE_CC:-cc}" "$work/cxabi-lib.c" "$work/cxabi-main.o" -o "$work/cxabi"
+        status_is 42 "$work/cxabi"
+    done
+fi
+echo 'int main(void){ double _Complex z = 1.0; return z < 2.0; }' > "$work/broken.c"
+reject 'invalid complex operator' "$work/broken.c"
+echo 'int main(void){ double _Complex z = 1.0; return z % 2; }' > "$work/broken.c"
+reject 'invalid complex operator' "$work/broken.c"
+echo 'int main(void){ double x = 1.0; double _Complex z = 1.0; return z & x; }' > "$work/broken.c"
+reject 'invalid complex operator' "$work/broken.c"
+echo 'struct S { double _Complex z : 1; };' > "$work/broken.c"
+reject 'invalid bit-field type or alignment' "$work/broken.c"
+echo 'int _Complex x;' > "$work/broken.c"
+reject 'invalid _Complex type' "$work/broken.c"
+echo 'int main(void){ double _Complex z = (double _Complex)(void *)0; return 0; }' > "$work/broken.c"
+reject 'invalid complex conversion' "$work/broken.c"
+echo 'int main(void){ double _Complex z = 1.0; switch (z) { default: return 0; } }' > "$work/broken.c"
+reject 'switch requires an integer' "$work/broken.c"
+echo 'int main(void){ double _Complex z = 1.0; return z[0]; }' > "$work/broken.c"
+reject 'subscript requires a pointer' "$work/broken.c"
+echo 'int f(void){ double _Complex z = 1.0; return z +; }' > "$work/broken.c"
+reject 'expected an expression' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

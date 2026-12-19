@@ -849,7 +849,8 @@ void two_digits(long n, long pad) {
 /* Generate the date and time once per compiler invocation, in UTC. */
 long predefined_text(void) {
     header_text("#define __STDC__ 1\n#define __STDC_VERSION__ 202311L\n#define __STDC_HOSTED__ 0\n"
-        "#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n"
+        "#define __STDC_IEC_60559_COMPLEX__ 201404L\n"
+        "#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_THREADS__ 1\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     long now = syscall(201, 0, 0, 0);

@@ -207,6 +207,67 @@ char *builtin_header(char *name) {
         "@LDBL_EPSILON 0x1p-63L\n@LDBL_MIN 0x1p-16382L\n"
         "@LDBL_TRUE_MIN 0x1p-16445L\n@LDBL_MAX 0x1.fffffffffffffffep16383L\n"
         "#endif\n";
+    if (equal(name, "complex.h")) return
+        "#ifndef __ATOM_COMPLEX\n@__ATOM_COMPLEX\n@__STDC_VERSION_COMPLEX_H__ 202311L\n"
+        "@complex _Complex\n"
+        "@_Complex_I (__builtin_complex(0.0f, 1.0f))\n"
+        "@I _Complex_I\n"
+        "@CMPLX(x,y) __builtin_complex((double)(x), (double)(y))\n"
+        "@CMPLXF(x,y) __builtin_complex((float)(x), (float)(y))\n"
+        "@CMPLXL(x,y) __builtin_complex((long double)(x), (long double)(y))\n"
+        "double (creal)(double _Complex);float (crealf)(float _Complex);"
+        "long double (creall)(long double _Complex);\n"
+        "double (cimag)(double _Complex);float (cimagf)(float _Complex);"
+        "long double (cimagl)(long double _Complex);\n"
+        "double _Complex (conj)(double _Complex);float _Complex (conjf)(float _Complex);"
+        "long double _Complex (conjl)(long double _Complex);\n"
+        "@creal(z) __atom_cx_real((double _Complex)(z))\n"
+        "@crealf(z) __atom_cx_real((float _Complex)(z))\n"
+        "@creall(z) __atom_cx_real((long double _Complex)(z))\n"
+        "@cimag(z) __atom_cx_imag((double _Complex)(z))\n"
+        "@cimagf(z) __atom_cx_imag((float _Complex)(z))\n"
+        "@cimagl(z) __atom_cx_imag((long double _Complex)(z))\n"
+        "@conj(z) __atom_cx_conj((double _Complex)(z))\n"
+        "@conjf(z) __atom_cx_conj((float _Complex)(z))\n"
+        "@conjl(z) __atom_cx_conj((long double _Complex)(z))\n"
+        "double cabs(double _Complex);float cabsf(float _Complex);long double cabsl(long double _Complex);\n"
+        "double carg(double _Complex);float cargf(float _Complex);long double cargl(long double _Complex);\n"
+        "double _Complex cproj(double _Complex);float _Complex cprojf(float _Complex);"
+        "long double _Complex cprojl(long double _Complex);\n"
+        "double _Complex cacos(double _Complex);float _Complex cacosf(float _Complex);"
+        "long double _Complex cacosl(long double _Complex);\n"
+        "double _Complex casin(double _Complex);float _Complex casinf(float _Complex);"
+        "long double _Complex casinl(long double _Complex);\n"
+        "double _Complex catan(double _Complex);float _Complex catanf(float _Complex);"
+        "long double _Complex catanl(long double _Complex);\n"
+        "double _Complex ccos(double _Complex);float _Complex ccosf(float _Complex);"
+        "long double _Complex ccosl(long double _Complex);\n"
+        "double _Complex csin(double _Complex);float _Complex csinf(float _Complex);"
+        "long double _Complex csinl(long double _Complex);\n"
+        "double _Complex ctan(double _Complex);float _Complex ctanf(float _Complex);"
+        "long double _Complex ctanl(long double _Complex);\n"
+        "double _Complex cacosh(double _Complex);float _Complex cacoshf(float _Complex);"
+        "long double _Complex cacoshl(long double _Complex);\n"
+        "double _Complex casinh(double _Complex);float _Complex casinhf(float _Complex);"
+        "long double _Complex casinhl(long double _Complex);\n"
+        "double _Complex catanh(double _Complex);float _Complex catanhf(float _Complex);"
+        "long double _Complex catanhl(long double _Complex);\n"
+        "double _Complex ccosh(double _Complex);float _Complex ccoshf(float _Complex);"
+        "long double _Complex ccoshl(long double _Complex);\n"
+        "double _Complex csinh(double _Complex);float _Complex csinhf(float _Complex);"
+        "long double _Complex csinhl(long double _Complex);\n"
+        "double _Complex ctanh(double _Complex);float _Complex ctanhf(float _Complex);"
+        "long double _Complex ctanhl(long double _Complex);\n"
+        "double _Complex cexp(double _Complex);float _Complex cexpf(float _Complex);"
+        "long double _Complex cexpl(long double _Complex);\n"
+        "double _Complex clog(double _Complex);float _Complex clogf(float _Complex);"
+        "long double _Complex clogl(long double _Complex);\n"
+        "double _Complex cpow(double _Complex,double _Complex);"
+        "float _Complex cpowf(float _Complex,float _Complex);"
+        "long double _Complex cpowl(long double _Complex,long double _Complex);\n"
+        "double _Complex csqrt(double _Complex);float _Complex csqrtf(float _Complex);"
+        "long double _Complex csqrtl(long double _Complex);\n"
+        "#endif\n";
     if (equal(name, "limits.h")) return
         "#ifndef __ATOM_LIMITS\n@__ATOM_LIMITS\n@__STDC_VERSION_LIMITS_H__ 202311L\n"
         "@CHAR_BIT 8\n@MB_LEN_MAX 16\n@BITINT_MAXWIDTH __BITINT_MAXWIDTH__\n"
@@ -554,6 +615,22 @@ long floating(long t) {
     return t == TY_FLOAT || t == TY_DOUBLE || t == TY_EXT;
 }
 
+long complex_type(long t) {
+    return t >= TY_CFLOAT && t <= TY_CEXT;
+}
+
+long complex_part(long t) {
+    if (t == TY_CFLOAT) return TY_FLOAT;
+    if (t == TY_CDOUBLE) return TY_DOUBLE;
+    return TY_EXT;
+}
+
+long complex_of(long t) {
+    if (t == TY_FLOAT) return TY_CFLOAT;
+    if (t == TY_DOUBLE) return TY_CDOUBLE;
+    return TY_CEXT;
+}
+
 /* Normalize the input digits by exact binary shifts in their original radix.
  * Keep a guard digit and the remaining tail for round-to-nearest-even. */
 long real_token(void) {
@@ -596,21 +673,32 @@ long real_token(void) {
         }
         if (neg) exponent = -exponent;
     } else if (hex) fail("hexadecimal float requires an exponent");
-    long single = (source[p] | 32) == 'f';
-    long extended = (source[p] | 32) == 'l';
-    if (single || extended) p = p + 1;
-    if (alpha(source[p]) || digit(source[p]) < 10 || source[p] == 39)
-        fail("unsupported floating suffix");
-    cursor = p;
-    literal_type = single ? TY_FLOAT : TY_DOUBLE;
-    long bits = single ? 23 : 52;
-    long bias = single ? 127 : 1023;
-    if (extended) {
-        literal_type = TY_EXT;
-        bits = 63;
-        bias = 16383;
-        ext_sign_exp = 0;
+    long single = 0;
+    long extended = 0;
+    long imaginary = 0;
+    while (alpha(source[p])) {
+        long suffix = source[p] | 32;
+        if (suffix == 'f') {
+            if (single || extended) fail("unsupported floating suffix");
+            single = 1;
+        } else if (suffix == 'l') {
+            if (single || extended) fail("unsupported floating suffix");
+            extended = 1;
+        } else if (suffix == 'i' || suffix == 'j') {
+            if (imaginary) fail("unsupported floating suffix");
+            imaginary = 1;
+        } else fail("unsupported floating suffix");
+        p = p + 1;
+        if (source[p] == 39 || digit(source[p]) < 10)
+            fail("unsupported floating suffix");
     }
+    if (digit(source[p]) < 10 || source[p] == 39) fail("unsupported floating suffix");
+    cursor = p;
+    long bits = single ? 23 : extended ? 63 : 52;
+    long bias = single ? 127 : extended ? 16383 : 1023;
+    if (extended) ext_sign_exp = 0;
+    literal_type = imaginary ? (single ? TY_CFLOAT : extended ? TY_CEXT : TY_CDOUBLE)
+                             : (single ? TY_FLOAT : extended ? TY_EXT : TY_DOUBLE);
     number = 0;
     while (first < end && !d[first]) first = first + 1;
     if (first == end) return NUM;
@@ -682,10 +770,12 @@ long real_token(void) {
         if (exponent > bias) fail("floating constant out of range");
         number = mantissa;
         ext_sign_exp = (mantissa >> 63) ? exponent + bias : 0;
+        literal_type = imaginary ? TY_CEXT : TY_EXT;
         return NUM;
     }
     if (exponent == bias && mantissa == (2ul << bits)) fail("floating constant out of range");
     number = ((exponent + bias - 1) << bits) + mantissa;
+    literal_type = imaginary ? (single ? TY_CFLOAT : TY_CDOUBLE) : (single ? TY_FLOAT : TY_DOUBLE);
     return NUM;
 }
 

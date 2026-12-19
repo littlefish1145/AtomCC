@@ -4,7 +4,7 @@ XZ ?= xz
 CFLAGS ?= -Oz -flto -Wall -Wextra -Wpedantic
 SIZEFLAGS = -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections
 HEADERS = src/atom.h
-SOURCES = src/core.c src/lex.c src/pp.c src/x64.c src/parse.c src/abi.c src/ir.c src/opt.c src/dynamic.c src/elf.c src/object.c src/main.c
+SOURCES = src/core.c src/lex.c src/pp.c src/x64.c src/parse.c src/abi.c src/ir.c src/opt.c src/dynamic.c src/elf.c src/object.c src/runtime.c src/main.c
 
 .PHONY: all test sanitize bootstrap size dist clean
 all: build/atomcc

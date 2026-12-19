@@ -35,7 +35,10 @@
 #define TY_FLOAT 146
 #define TY_DOUBLE 147
 #define TY_EXT 148
-#define TY_ENUM 149
+#define TY_CFLOAT 149
+#define TY_CDOUBLE 150
+#define TY_CEXT 151
+#define TY_ENUM 152
 #define TY_AGGREGATE 2048
 #define TY_FUNCTION 4096
 #define TY_ARRAY 8192

@@ -6,9 +6,15 @@ struct Argument {
     int words, staged, reg, stack, align, fp;
 };
 
-/* A single-member wrapper retains the X87/X87UP classification. */
+/* Classes: 0 integer, 1 SSE, 2 x87, 3 SSE complex float,
+ * 4 two-register SSE complex double, 5 memory/return-ST complex long double. */
 long fp_class(long t) {
     t = plain(t);
+    if (complex_type(t)) {
+        if (t == TY_CFLOAT) return 3;
+        if (t == TY_CDOUBLE) return 4;
+        return 5;
+    }
     if (floating(t)) return t == TY_EXT ? 2 : 1;
     while (aggregate(t) && width(t) == 16) {
         long m = aggregate_first[t - TY_AGGREGATE];
@@ -96,9 +102,12 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long i = 0;
     while (i < argc) {
         long words = args[i].words;
-        if (args[i].fp == 1 && xmm_count < 8) {
+        if ((args[i].fp == 1 || args[i].fp == 3) && xmm_count < 8) {
             args[i].reg = 6 + xmm_count;
             xmm_count = xmm_count + 1;
+        } else if (args[i].fp == 4 && xmm_count + 2 <= 8) {
+            args[i].reg = 6 + xmm_count;
+            xmm_count = xmm_count + 2;
         } else if (!args[i].fp && words <= 2 && reg + words <= 6) {
             args[i].reg = reg;
             reg = reg + words;
@@ -195,7 +204,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 }
             }
             long words = 1;
-            if (aggregate(t) || t == TY_EXT) {
+            if (aggregate(t) || t == TY_EXT || complex_type(t)) {
                 has_aggregate = 1;
                 words = arg_words(t);
                 stage_object(width(t), words);
@@ -265,8 +274,10 @@ void call_signature(long symbol, long system_call, long signature) {
         while (i < argc) {
             long from = (out + staged - args[i].staged) * 8;
             long slot = args[i].reg;
-            if (slot >= 6) xmm_mem(slot - 6, TY_DOUBLE, 1, from);
-            else if (slot >= 0) {
+            if (slot >= 6) {
+                xmm_mem(slot - 6, TY_DOUBLE, 1, from);
+                if (args[i].fp == 4) xmm_mem(slot - 5, TY_DOUBLE, 1, from + 8);
+            } else if (slot >= 0) {
                 abi_mem(0x8b, arg_reg(slot), 8, 1, from);
                 if (args[i].words == 2) abi_mem(0x8b, arg_reg(slot + 1), 8, 1, from + 8);
             }
@@ -283,7 +294,26 @@ void call_signature(long symbol, long system_call, long signature) {
     change_stack(-(out + staged + indirect) * 8);
     depth = depth - staged - indirect;
     result = t;
-    if (fp_class(t) == 2) ext_spill();
+    if (complex_type(t)) {
+        if (t == TY_CFLOAT) {
+            long tmp = reserve_frame(t, 0);
+            fp_bits(TY_DOUBLE, 1, 0xc0);
+            store_at(8, 1, tmp);
+            local_address(tmp);
+        } else if (t == TY_CDOUBLE) {
+            long tmp = reserve_frame(t, 0);
+            fp_bits(TY_DOUBLE, 1, 0xc0);
+            store_at(8, 1, tmp);
+            fp_bits(TY_DOUBLE, 1, 0xc8);
+            store_at(8, 1, tmp + 8);
+            local_address(tmp);
+        } else {
+            long tmp = reserve_frame(t, 0);
+            x87_fstp_frame(tmp);
+            x87_fstp_frame(tmp + 16);
+            local_address(tmp);
+        }
+    } else if (fp_class(t) == 2) ext_spill();
     else if (aggregate(t)) {
         if (!hidden) {
             abi_mem(0x89, 0, 8, 0, temporary);
@@ -343,7 +373,14 @@ void save_parameters(long g) {
         long slot = args[i].reg;
         long t = plain(l_type[i + 1]);
         long offset = l_offset[i + 1];
-        if (slot >= 6) xmm_mem(slot - 6, t, 0, offset);
+        if (slot >= 6) {
+            long cls = args[i].fp;
+            if (cls == 4) {
+                xmm_mem(slot - 6, TY_DOUBLE, 0, offset);
+                xmm_mem(slot - 5, TY_DOUBLE, 0, offset + 8);
+            } else if (cls == 3) xmm_mem(slot - 6, TY_DOUBLE, 0, offset);
+            else xmm_mem(slot - 6, t, 0, offset);
+        }
         else if (slot >= 0) {
             long size = width(t);
             if (aggregate(t)) size = 8;
@@ -360,7 +397,7 @@ void save_parameters(long g) {
             long from = 16 + args[i].stack * 8;
             long t = plain(l_type[i + 1]);
             long offset = l_offset[i + 1];
-            if (aggregate(t) || t == TY_EXT) {
+            if (aggregate(t) || t == TY_EXT || complex_type(t)) {
                 abi_mem(0x8d, 6, 8, 0, from);
                 abi_mem(0x8d, 7, 8, 0, offset);
                 byte(0xb9);
@@ -427,41 +464,83 @@ void va_builtin(long op) {
             pop(0x59);
             copy_object(24);
         } else {
-            t = type();
+            t = plain(type());
             if (!width(t) || t == TY_VA) fail("invalid va_arg type");
             long size = arg_words(t) * 8;
             long done = 0;
-            bytes(0xc18948, 3);
-            if (size <= 16 && fp_class(t) != 2) {
-                if (floating(t)) {
+            if (complex_type(t)) {
+                long cls = fp_class(t);
+                bytes(0xc18948, 3);
+                long tmp = reserve_frame(t, 0);
+                long ptr = reserve_frame(TY_LONG, 0);
+                if (cls == 3 || cls == 4) {
+                    long maxoffset = cls == 4 ? 144 : 160;
                     bytes(0x04418b, 3);
                     byte(0x3d);
-                    bytes(160, 4);
-                } else {
-                    bytes(0x018b, 2);
-                    bytes(0xf883, 2);
-                    byte(48 - size);
+                    bytes(maxoffset, 4);
+                    long overflow = jump(0x870f);
+                    if (cls == 3) bytes(0x10044183, 4);
+                    else {
+                        bytes(0x044181, 3);
+                        bytes(32, 4);
+                    }
+                    bytes(0x10410348, 4);
+                    store_at(8, 1, ptr);
+                    frame_operand(0x8b48, 2, ptr);
+                    copy_rax_to_frame(8, tmp);
+                    if (cls == 4) {
+                        frame_operand(0x8b48, 2, ptr);
+                        bytes(0x0548, 2);
+                        bytes(16, 4);
+                        copy_rax_to_frame(8, tmp + 8);
+                    }
+                    local_address(tmp);
+                    done = jump(0xe9);
+                    patch(overflow, pc);
                 }
-                long overflow = jump(0x870f);
-                if (floating(t)) bytes(0x10044183, 4);
-                else {
-                    bytes(0x0183, 2);
-                    byte(size);
+                bytes(0x08418b48, 4);
+                if (alignment(t) > 8) {
+                    bytes(0x0fc08348, 4);
+                    bytes(0xf0e08348, 4);
+                    bytes(0x08418948, 4);
                 }
-                bytes(0x10410348, 4);
-                done = jump(0xe9);
-                patch(overflow, pc);
+                bytes(0x08418148, 4);
+                bytes(size, 4);
+                copy_rax_to_frame(width(t), tmp);
+                if (done) patch(done, pc);
+            } else {
+                bytes(0xc18948, 3);
+                if (size <= 16 && fp_class(t) != 2) {
+                    if (floating(t)) {
+                        bytes(0x04418b, 3);
+                        byte(0x3d);
+                        bytes(160, 4);
+                    } else {
+                        bytes(0x018b, 2);
+                        bytes(0xf883, 2);
+                        byte(48 - size);
+                    }
+                    long overflow = jump(0x870f);
+                    if (floating(t)) bytes(0x10044183, 4);
+                    else {
+                        bytes(0x0183, 2);
+                        byte(size);
+                    }
+                    bytes(0x10410348, 4);
+                    done = jump(0xe9);
+                    patch(overflow, pc);
+                }
+                bytes(0x08418b48, 4);
+                if (alignment(t) > 8) {
+                    bytes(0x0fc08348, 4);
+                    bytes(0xf0e08348, 4);
+                    bytes(0x08418948, 4);
+                }
+                bytes(0x08418148, 4);
+                bytes(size, 4);
+                if (done) patch(done, pc);
+                if (!aggregate(t)) load_type(t);
             }
-            bytes(0x08418b48, 4);
-            if (alignment(t) > 8) {
-                bytes(0x0fc08348, 4);
-                bytes(0xf0e08348, 4);
-                bytes(0x08418948, 4);
-            }
-            bytes(0x08418148, 4);
-            bytes(size, 4);
-            if (done) patch(done, pc);
-            if (!aggregate(t)) load_type(t);
         }
     }
     expect(')');
