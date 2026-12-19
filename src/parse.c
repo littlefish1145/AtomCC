@@ -5,6 +5,7 @@
 #define ST_STATIC 1
 #define ST_EXTERN 2
 #define ST_REGISTER 4
+#define ST_INLINE 8
 extern long libc_mode;
 
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
@@ -40,6 +41,8 @@ char g_static[4096];
 char g_allocated[4096];
 char g_initialized[4096];
 char g_tentative[4096];
+char g_inline_def[4096];
+char g_ext_decl[4096];
 char g_tls_decl[4096];
 long synthetic_count;
 long l_global[4096];
@@ -5816,6 +5819,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         declarator_length = save_n;
         return;
     }
+    if (storage & ST_INLINE) fail("inline requires a function declaration");
     if (storage & ST_EXTERN) {
         if (readonly) fail("invalid constexpr declaration");
         if (token == '=') fail("block-scope extern declaration cannot have initializer");
@@ -5912,18 +5916,19 @@ void declaration(long flags) {
             alias = 1;
             next();
         } else if (word("static")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_STATIC;
             next();
         } else if (word("extern")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_EXTERN;
             next();
         } else if (word("register")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_REGISTER;
             next();
         } else if (word("inline")) {
+            storage = storage | ST_INLINE;
             next();
         } else if (word("_Noreturn")) {
             flags = flags | 16;
@@ -5957,18 +5962,19 @@ void declaration(long flags) {
             alias = 1;
             next();
         } else if (word("static")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_STATIC;
             next();
         } else if (word("extern")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_EXTERN;
             next();
         } else if (word("register")) {
-            if (storage) fail("conflicting storage class");
+            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
             storage = storage | ST_REGISTER;
             next();
         } else if (word("inline")) {
+            storage = storage | ST_INLINE;
             next();
         } else if (word("_Noreturn")) {
             flags = flags | 16;
@@ -6551,6 +6557,8 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         } else if (previous && g_static[g] && !(storage & ST_EXTERN)) {
             fail("non-static declaration follows static declaration");
         }
+        long inline_only = (storage & ST_INLINE) && !(storage & ST_EXTERN) &&
+                           !(storage & ST_STATIC) && !g_ext_decl[g];
         if (!allow_body) {
             if (token != ';' && token != ',')
                 fail("function definition is not allowed here");
@@ -6558,15 +6566,50 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 fail("conflicting function declaration");
             g_signature[g] = signature + TY_FUNCTION;
             g_kind[g] = GLOBAL_FUNCTION;
+            if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
             return 0;
         }
-        if (tag_base) return function(g, t, previous, signature + TY_FUNCTION);
+        if (tag_base) {
+            if (token == ';' || token == ',') {
+                if (!(storage & ST_STATIC) && !inline_only) {
+                    g_ext_decl[g] = 1;
+                    if (g > tu_base && g_defined[g] && g_inline_def[g])
+                        g_inline_def[g] = 0;
+                }
+                return function(g, t, previous, signature + TY_FUNCTION);
+            }
+            if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
+            if (inline_only && g_defined[g]) {
+                if (g > tu_base) fail("invalid function definition");
+                long mark[7];
+                mark_output(mark);
+                long saved_address = g_address[g];
+                g_defined[g] = 0;
+                function(g, t, previous, signature + TY_FUNCTION);
+                discard_output(mark);
+                g_defined[g] = 1;
+                g_address[g] = saved_address;
+                return 1;
+            }
+            if (!inline_only && g_defined[g] && g_inline_def[g]) {
+                if (g > tu_base) fail("invalid function definition");
+                g_defined[g] = 0;
+                long r = function(g, t, previous, signature + TY_FUNCTION);
+                g_inline_def[g] = 0;
+                return r;
+            }
+            long r = function(g, t, previous, signature + TY_FUNCTION);
+            if (inline_only) g_inline_def[g] = 1;
+            return r;
+        }
         if (previous && g_signature[g] != signature + TY_FUNCTION)
             fail("conflicting function declaration");
         g_signature[g] = signature + TY_FUNCTION;
         g_kind[g] = GLOBAL_FUNCTION;
+        if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
         return 0;
     }
+    if (storage & ST_INLINE) fail("inline requires a function declaration");
     if (storage & ST_REGISTER) fail("invalid storage class for global object");
     t = plain(t);
     if (!width(t)) fail("invalid global declaration");

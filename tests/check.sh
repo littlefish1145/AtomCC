@@ -3358,6 +3358,53 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
         status_is 42 "$work/multi-linked"
     done
 fi
+cat > "$work/inline-lib.c" <<'SRC'
+inline int inline_value(void) { return 3; }
+int get_inline(void) { return inline_value(); }
+SRC
+cat > "$work/inline-ext.c" <<'SRC'
+extern inline int inline_value(void) { return 3; }
+int get_inline(void);
+int main(void) { return get_inline() == 3 && inline_value() == 3 ? 42 : 1; }
+SRC
+cat > "$work/inline-proto.c" <<'SRC'
+int inline_value(void);
+inline int inline_value(void) { return 3; }
+int main(void) { return inline_value() == 3 ? 42 : 1; }
+SRC
+cat > "$work/inline-after.c" <<'SRC'
+inline int inline_value(void) { return 3; }
+int inline_value(void);
+int main(void) { return inline_value() == 3 ? 42 : 1; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inline-lib.c" "$work/inline-ext.c" -o "$work/inline"
+    status_is 42 "$work/inline"
+    "$compiler" "$mode" "$work/inline-ext.c" "$work/inline-lib.c" -o "$work/inline"
+    status_is 42 "$work/inline"
+    "$compiler" "$mode" "$work/inline-proto.c" -o "$work/inline-proto"
+    status_is 42 "$work/inline-proto"
+    "$compiler" "$mode" "$work/inline-after.c" -o "$work/inline-after"
+    status_is 42 "$work/inline-after"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/inline-lib.c" -o "$work/inline-lib.o"
+        "$compiler" "$mode" -c "$work/inline-ext.c" -o "$work/inline-ext.o"
+        "${REFERENCE_CC:-cc}" "$work/inline-lib.o" "$work/inline-ext.o" -o "$work/inline-linked"
+        status_is 42 "$work/inline-linked"
+    done
+fi
+echo 'inline int bad_inline_object; int main(void){return 0;}' > "$work/broken.c"
+reject 'inline requires a function declaration' "$work/broken.c"
+echo 'int dup(void){return 1;} int main(void){return dup();}' > "$work/dup1.c"
+echo 'int dup(void){return 2;}' > "$work/dup2.c"
+"$compiler" "$work/dup1.c" "$work/dup2.c" -o "$work/dup" >"$work/error" 2>&1 && fail=1 || fail=0
+if [ "$fail" -ne 0 ]; then
+    echo "expected duplicate external definition to fail" >&2
+    exit 1
+fi
+grep -F 'invalid function definition' "$work/error" >/dev/null
 
 cat > "$work/freestanding.c" <<'SRC'
 #include <setjmp.h>

@@ -154,7 +154,7 @@ void write_object(char *path) {
     elf_symbol(1, 0, 3, 2, 0, 0);
     long g = 1;
     while (g <= globals) {
-        if (!helper_global[g] && g_kind[g] < GLOBAL_TYPEDEF && (g_const[g] || g_static[g])) {
+        if (!helper_global[g] && g_kind[g] < GLOBAL_TYPEDEF && (g_const[g] || g_static[g] || (g_kind[g] == GLOBAL_FUNCTION && g_inline_def[g]))) {
             long index = 0;
             long value = 0;
             long info = 1;
@@ -186,7 +186,8 @@ void write_object(char *path) {
     long first_global = symbols;
     g = 1;
     while (g <= globals) {
-        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !g_static[g] && !helper_global[g]) {
+        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !g_static[g] && !helper_global[g] &&
+            !(g_kind[g] == GLOBAL_FUNCTION && g_inline_def[g])) {
             long index = 0;
             long value = 0;
             long info = 17;

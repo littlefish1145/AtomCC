@@ -59,6 +59,11 @@ int main(int argc, char **argv) {
             tu_base = globals;
             tag_count = 0;
             tag_base = 0;
+            long clear = 1;
+            while (clear <= globals) {
+                g_ext_decl[clear] = 0;
+                clear = clear + 1;
+            }
             cursor = definitions;
             limit = definitions_end;
             space();
