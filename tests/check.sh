@@ -2104,6 +2104,96 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     "${REFERENCE_CC:-cc}" "$work/fp.c" "$work/fp-main.o" -o "$work/fp"
     status_is 42 "$work/fp"
 fi
+cat > "$work/ext-static.c" <<'SRC'
+#include <float.h>
+#if FLT_RADIX != 2 || LDBL_MANT_DIG != 64 || LDBL_MAX_EXP != 16384
+#error unexpected extended format
+#endif
+constexpr long double one = 1;
+constexpr long double x = one + LDBL_EPSILON;
+static_assert(x > 1 && x - 1 == LDBL_EPSILON);
+static_assert((int)(2.1L * 4) == 8);
+static_assert(!0.0L);
+static_assert(LDBL_MIN * LDBL_EPSILON == LDBL_TRUE_MIN);
+static_assert(LDBL_MAX > DBL_MAX && LDBL_MIN < DBL_MIN);
+long double y = -0.25L * 4 + 2;
+int main(void) {
+    constexpr long double z = x + 1.0L;
+    static_assert(z == 2);
+    auto a = x;
+    long double neg = -42.75L;
+    if ((int)neg != -42 || (int)-neg != 42) return 1;
+    if (1.0L + 0x1.8p-64L != x) return 2;
+    if (1.0L + 0x1p-64L != one) return 3;
+    return y == 1 && a > one && z == 2 && x > 1 ? 42 : 4;
+}
+SRC
+cat > "$work/ext.c" <<'SRC'
+#include <stdarg.h>
+struct Box { long double v; };
+struct Box shift_box(struct Box x) { x.v += 1; return x; }
+long double add(int a, long double x, double b, long double y) {
+    return a + x + b + y;
+}
+long double via(int a, ...) {
+    va_list v;
+    va_start(v,a);
+    long double x = va_arg(v,long double);
+    va_end(v);
+    return x;
+}
+SRC
+cat > "$work/ext-main.c" <<'SRC'
+struct Box { long double v; };
+struct Box shift_box(struct Box x);
+long double add(int, long double, double, long double);
+long double via(int, ...);
+long double g[] = {-1.25L, 1, 0.125, 0x1p-16445L};
+struct Wide { char c; long double x; };
+_Static_assert(sizeof(struct Wide) == 32 && _Alignof(double long) == 16, "layout");
+int main(void) {
+    long double x = 1.0L + 0x1p-63L;
+    struct Box box = {2.5L};
+    if (shift_box(box).v != 3.5L) return 13;
+    if (x <= 1.0 || x - 1 != 0x1p-63L) return 1;
+    if (g[0] != -1.25L || g[1] != 1 || g[2] != 0.125 || !g[3]) return 2;
+    if (add(1,2.5L,3,4.5L) != 11) return 3;
+    if (via(1,x) != x) return 4;
+    if (1e400L / 1e399L < 9.99 || 1e-400L == 0) return 5;
+    if ((int)(x * 42) != 42) return 6;
+    if (!x || -0.0L) return 7;
+    x = 2;
+    x *= 3;
+    if (x++ != 6 || --x != 6) return 8;
+    if ((double)x != 6 || (float)x != 6) return 9;
+    unsigned long u = ~0ul;
+    if ((unsigned long)(long double)u != u || (unsigned long)x != 6) return 10;
+    long double z = x - 6;
+    if (z/z == z || z/z < x || !(z/z != x)) return 11;
+    if (0x1.ffffffffffffffffp0L != 2 || 0x1.0000000000000001p0L != 1) return 12;
+    return 42;
+}
+SRC
+sed '/^struct Box {/d' "$work/ext-main.c" > "$work/ext-driver.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/ext-static.c" -o "$work/ext-static"
+    status_is 42 "$work/ext-static"
+    "$compiler" "$mode" "$work/ext.c" "$work/ext-driver.c" -o "$work/ext"
+    status_is 42 "$work/ext"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for part in ext ext-main; do
+        "$compiler" -c "$work/$part.c" -o "$work/$part.o"
+    done
+    "${REFERENCE_CC:-cc}" "$work/ext-main.c" "$work/ext.o" -o "$work/ext"
+    status_is 42 "$work/ext"
+    "${REFERENCE_CC:-cc}" "$work/ext.c" "$work/ext-main.o" -o "$work/ext"
+    status_is 42 "$work/ext"
+fi
+echo 'long double overflow = 0x1p16384L;' > "$work/broken.c"
+reject 'floating constant out of range' "$work/broken.c"
+echo 'int main(void){return 1.0L % 2;}' > "$work/broken.c"
+reject 'invalid floating operator' "$work/broken.c"
 echo 'int main(void){return 1.0 % 2;}' > "$work/broken.c"
 reject 'invalid floating operator' "$work/broken.c"
 echo 'double x=0x1.0;' > "$work/broken.c"

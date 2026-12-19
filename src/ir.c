@@ -202,6 +202,22 @@ long fold_real(long op, long type, double a, double b) {
     return fp_pack(type, a / b);
 }
 
+long fold_extended(long op, long double a, long double b) {
+    result = TY_INT;
+    if (op == EQ) return a == b;
+    if (op == NE) return a != b;
+    if (op == '<') return a < b;
+    if (op == '>') return a > b;
+    if (op == LE) return a <= b;
+    if (op == GE) return a >= b;
+    result = TY_EXT;
+    if (op == '+') return ext_pack(a + b);
+    if (op == '-') return ext_pack(a - b);
+    if (op == '*') return ext_pack(a * b);
+    if (op != '/') fail("invalid floating operator");
+    return ext_pack(a / b);
+}
+
 void binary_ir(struct BinaryIR *inst) {
     long op = inst->op;
     long lhs = inst->lhs;
@@ -211,16 +227,21 @@ void binary_ir(struct BinaryIR *inst) {
     long flags = inst->flags;
     if (floating(lhs) || floating(rhs)) {
         if (flags == 3 && constant_context) {
-            long type = lhs == TY_DOUBLE || rhs == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
-            long x = fp_pack(type, fp_value(lhs, a));
-            long y = fp_pack(type, fp_value(rhs, b));
-            long value = fold_real(op, type, fp_value(type, x), fp_value(type, y));
+            long value;
+            if (lhs == TY_EXT || rhs == TY_EXT) {
+                value = fold_extended(op, ext_value(lhs, a), ext_value(rhs, b));
+            } else {
+                long type = lhs == TY_DOUBLE || rhs == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+                long x = fp_pack(type, fp_value(lhs, a));
+                long y = fp_pack(type, fp_value(rhs, b));
+                value = fold_real(op, type, fp_value(type, x), fp_value(type, y));
+            }
             depth = depth - 1;
             erase_code(inst->left_start);
             immediate(value);
             return;
         }
-        ir_record(inst, "sse");
+        ir_record(inst, lhs == TY_EXT || rhs == TY_EXT ? "x87" : "sse");
         pop(0x59);
         fp_binary(op, lhs, rhs);
         return;

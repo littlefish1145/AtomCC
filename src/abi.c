@@ -1,9 +1,23 @@
 #include "atom.h"
 
-/* Slots 0..5 are integer registers, 6..13 are XMM0..XMM7. */
+/* Slots 0..5 are integer registers, 6..13 are XMM0..XMM7.
+ * fp class 1 uses XMM registers, class 2 is stack-only x87. */
 struct Argument {
     int words, staged, reg, stack, align, fp;
 };
+
+/* A single-member wrapper retains the X87/X87UP classification. */
+long fp_class(long t) {
+    t = plain(t);
+    if (floating(t)) return t == TY_EXT ? 2 : 1;
+    while (aggregate(t) && width(t) == 16) {
+        long m = aggregate_first[t - TY_AGGREGATE];
+        if (!m || member_next[m]) return 0;
+        t = plain(element_type(member_type[m]));
+        if (t == TY_EXT) return 2;
+    }
+    return 0;
+}
 
 long arg_words(long t) {
     return (width(t) + 7) / 8;
@@ -82,7 +96,7 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long i = 0;
     while (i < argc) {
         long words = args[i].words;
-        if (args[i].fp && xmm_count < 8) {
+        if (args[i].fp == 1 && xmm_count < 8) {
             args[i].reg = 6 + xmm_count;
             xmm_count = xmm_count + 1;
         } else if (!args[i].fp && words <= 2 && reg + words <= 6) {
@@ -181,12 +195,12 @@ void call_signature(long symbol, long system_call, long signature) {
                 }
             }
             long words = 1;
-            if (aggregate(t)) {
+            if (aggregate(t) || t == TY_EXT) {
                 has_aggregate = 1;
                 words = arg_words(t);
                 stage_object(width(t), words);
             } else stage_scalar();
-            args[argc].fp = floating(t);
+            args[argc].fp = fp_class(t);
             if (args[argc].fp) has_aggregate = 1;
             args[argc].align = alignment(t);
             args[argc].words = words;
@@ -213,7 +227,13 @@ void call_signature(long symbol, long system_call, long signature) {
     long hidden = aggregate(t) && width(t) > 16;
     long out = 0;
     long temporary = 0;
-    if (aggregate(t)) temporary = reserve_frame(TY_LONG, arg_words(t));
+    if (aggregate(t) && fp_class(t) != 2) {
+        temporary = reserve_frame(TY_LONG, arg_words(t));
+        if (alignment(t) > 8) {
+            frame = (frame + 15) & -16;
+            temporary = -frame;
+        }
+    }
     xmm_count = 0;
     if (!has_aggregate && argc <= 6 && !hidden && !indirect) {
         long i = argc;
@@ -263,7 +283,8 @@ void call_signature(long symbol, long system_call, long signature) {
     change_stack(-(out + staged + indirect) * 8);
     depth = depth - staged - indirect;
     result = t;
-    if (aggregate(t)) {
+    if (fp_class(t) == 2) ext_spill();
+    else if (aggregate(t)) {
         if (!hidden) {
             abi_mem(0x89, 0, 8, 0, temporary);
             if (width(t) > 8) abi_mem(0x89, 2, 8, 0, temporary + 8);
@@ -293,7 +314,8 @@ void save_parameters(long g) {
     long argc = signature_arity[g_signature[g] - TY_FUNCTION];
     long i = 0;
     while (i < argc) {
-        args[i].fp = floating(plain(l_type[i + 1]));
+        long t = plain(l_type[i + 1]);
+        args[i].fp = fp_class(t);
         args[i].align = alignment(plain(l_type[i + 1]));
         args[i].words = arg_words(plain(l_type[i + 1]));
         i = i + 1;
@@ -338,7 +360,7 @@ void save_parameters(long g) {
             long from = 16 + args[i].stack * 8;
             long t = plain(l_type[i + 1]);
             long offset = l_offset[i + 1];
-            if (aggregate(t)) {
+            if (aggregate(t) || t == TY_EXT) {
                 abi_mem(0x8d, 6, 8, 0, from);
                 abi_mem(0x8d, 7, 8, 0, offset);
                 byte(0xb9);
@@ -359,7 +381,8 @@ void finish_return(void) {
     if (plain(result) != return_type) fail("incompatible aggregate return");
     rvalue();
     long size = width(return_type);
-    if (size > 16) {
+    if (fp_class(return_type) == 2) ext_load(TY_EXT, 0);
+    else if (size > 16) {
         abi_mem(0x8b, 1, 8, 0, return_slot);
         copy_object(size);
     } else if (direct_return_size(size)) {
@@ -409,7 +432,7 @@ void va_builtin(long op) {
             long size = arg_words(t) * 8;
             long done = 0;
             bytes(0xc18948, 3);
-            if (size <= 16) {
+            if (size <= 16 && fp_class(t) != 2) {
                 if (floating(t)) {
                     bytes(0x04418b, 3);
                     byte(0x3d);

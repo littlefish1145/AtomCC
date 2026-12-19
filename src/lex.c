@@ -8,6 +8,7 @@ long token;
 long start;
 long length;
 long number;
+long ext_sign_exp;
 long literal_type;
 long token_line;
 long scan_line;
@@ -184,6 +185,28 @@ char *builtin_header(char *name) {
         "typedef unsigned long size_t;typedef long ptrdiff_t;typedef int wchar_t;\n"
         "typedef __atom_max_align max_align_t;typedef typeof(nullptr) nullptr_t;\n"
         "@NULL nullptr\n@offsetof(t,m) __builtin_offsetof(t,m)\n#endif\n";
+    if (equal(name, "float.h")) return
+        "#ifndef __ATOM_FLOAT\n@__ATOM_FLOAT\n@__STDC_VERSION_FLOAT_H__ 202311L\n"
+        "@FLT_RADIX 2\n@FLT_ROUNDS 1\n@FLT_EVAL_METHOD 0\n@DECIMAL_DIG 21\n"
+        "@FLT_MANT_DIG 24\n@FLT_DIG 6\n@FLT_DECIMAL_DIG 9\n"
+        "@FLT_MIN_EXP (-125)\n@FLT_MAX_EXP 128\n"
+        "@FLT_MIN_10_EXP (-37)\n@FLT_MAX_10_EXP 38\n"
+        "@FLT_HAS_SUBNORM 1\n@FLT_IS_IEC_60559 1\n"
+        "@FLT_EPSILON 0x1p-23F\n@FLT_MIN 0x1p-126F\n"
+        "@FLT_TRUE_MIN 0x1p-149F\n@FLT_MAX 0x1.fffffep127F\n"
+        "@DBL_MANT_DIG 53\n@DBL_DIG 15\n@DBL_DECIMAL_DIG 17\n"
+        "@DBL_MIN_EXP (-1021)\n@DBL_MAX_EXP 1024\n"
+        "@DBL_MIN_10_EXP (-307)\n@DBL_MAX_10_EXP 308\n"
+        "@DBL_HAS_SUBNORM 1\n@DBL_IS_IEC_60559 1\n"
+        "@DBL_EPSILON 0x1p-52\n@DBL_MIN 0x1p-1022\n"
+        "@DBL_TRUE_MIN 0x1p-1074\n@DBL_MAX 0x1.fffffffffffffp1023\n"
+        "@LDBL_MANT_DIG 64\n@LDBL_DIG 18\n@LDBL_DECIMAL_DIG 21\n"
+        "@LDBL_MIN_EXP (-16381)\n@LDBL_MAX_EXP 16384\n"
+        "@LDBL_MIN_10_EXP (-4931)\n@LDBL_MAX_10_EXP 4932\n"
+        "@LDBL_HAS_SUBNORM 1\n@LDBL_IS_IEC_60559 1\n"
+        "@LDBL_EPSILON 0x1p-63L\n@LDBL_MIN 0x1p-16382L\n"
+        "@LDBL_TRUE_MIN 0x1p-16445L\n@LDBL_MAX 0x1.fffffffffffffffep16383L\n"
+        "#endif\n";
     if (equal(name, "limits.h")) return
         "#ifndef __ATOM_LIMITS\n@__ATOM_LIMITS\n@__STDC_VERSION_LIMITS_H__ 202311L\n"
         "@CHAR_BIT 8\n@MB_LEN_MAX 16\n@BITINT_MAXWIDTH __BITINT_MAXWIDTH__\n"
@@ -528,7 +551,7 @@ void space(void) {
 }
 
 long floating(long t) {
-    return t == TY_FLOAT || t == TY_DOUBLE;
+    return t == TY_FLOAT || t == TY_DOUBLE || t == TY_EXT;
 }
 
 /* Normalize the input digits by exact binary shifts in their original radix.
@@ -543,8 +566,8 @@ long real_token(void) {
     while (digit(source[p]) < base || source[p] == 39) p = p + 1;
     if (source[p] != '.' && (source[p] | 32) != marker) return 0;
     if (in_condition) fail("floating constant in preprocessing expression");
-    char d[4096];
-    long first = 1200;
+    char d[23552];
+    long first = 5200;
     long end = first;
     long point = -1;
     p = begin;
@@ -552,7 +575,7 @@ long real_token(void) {
         long c = source[p];
         if (c == '.' && point < 0) point = end;
         else if (digit(c) < base) {
-            if (end >= 2224) fail("too many floating digits");
+            if (end >= 6224) fail("too many floating digits");
             d[end] = digit(c);
             end = end + 1;
         } else if (c != 39 || p == begin || digit(source[p-1]) >= base || digit(source[p+1]) >= base) break;
@@ -574,13 +597,20 @@ long real_token(void) {
         if (neg) exponent = -exponent;
     } else if (hex) fail("hexadecimal float requires an exponent");
     long single = (source[p] | 32) == 'f';
-    if (single) p = p + 1;
+    long extended = (source[p] | 32) == 'l';
+    if (single || extended) p = p + 1;
     if (alpha(source[p]) || digit(source[p]) < 10 || source[p] == 39)
         fail("unsupported floating suffix");
     cursor = p;
     literal_type = single ? TY_FLOAT : TY_DOUBLE;
     long bits = single ? 23 : 52;
     long bias = single ? 127 : 1023;
+    if (extended) {
+        literal_type = TY_EXT;
+        bits = 63;
+        bias = 16383;
+        ext_sign_exp = 0;
+    }
     number = 0;
     while (first < end && !d[first]) first = first + 1;
     if (first == end) return NUM;
@@ -590,8 +620,8 @@ long real_token(void) {
     } else {
         point = point + exponent;
         exponent = 0;
-        if (point - first < -330) return NUM;
-        if (point - first > 310) fail("floating constant out of range");
+        if (point - first < (extended ? -4952 : -330)) return NUM;
+        if (point - first > (extended ? 4933 : 310)) fail("floating constant out of range");
     }
     while (first + 1 < point || (first + 1 == point && d[first] > 1)) {
         long i = first;
@@ -616,14 +646,20 @@ long real_token(void) {
         remaining = remaining + exponent + bias - 1;
         exponent = 1 - bias;
     }
-    long mantissa = 0;
+    unsigned long mantissa = 0;
     while (1) {
         if (first < point || exponent <= 1 - bias || mantissa) {
             long bit = first < point && d[first];
             if (bit) d[first] = 0;
             if (!remaining) {
                 while (first < end && !d[first]) first = first + 1;
-                if (bit && ((mantissa & 1) || first < end)) mantissa = mantissa + 1;
+                if (bit && ((mantissa & 1) || first < end)) {
+                    mantissa = mantissa + 1;
+                    if (extended && !mantissa) {
+                        exponent = exponent + 1;
+                        mantissa = 1ul << 63;
+                    }
+                }
                 break;
             }
             mantissa = mantissa * 2 + bit;
@@ -642,7 +678,13 @@ long real_token(void) {
             d[first] = carry;
         }
     }
-    if (exponent == bias && mantissa == (2L << bits)) fail("floating constant out of range");
+    if (extended) {
+        if (exponent > bias) fail("floating constant out of range");
+        number = mantissa;
+        ext_sign_exp = (mantissa >> 63) ? exponent + bias : 0;
+        return NUM;
+    }
+    if (exponent == bias && mantissa == (2ul << bits)) fail("floating constant out of range");
     number = ((exponent + bias - 1) << bits) + mantissa;
     return NUM;
 }
@@ -785,7 +827,7 @@ long scan(void) {
 void scan_expanded(void);
 
 long have_lookahead;
-long lookahead_fields[6];
+long lookahead_fields[7];
 
 void token_fields(long *fields, long restore) {
     if (restore) {
@@ -795,6 +837,7 @@ void token_fields(long *fields, long restore) {
         number = fields[3];
         literal_type = fields[4];
         input_line = fields[5];
+        ext_sign_exp = fields[6];
     } else {
         fields[0] = token;
         fields[1] = start;
@@ -802,6 +845,7 @@ void token_fields(long *fields, long restore) {
         fields[3] = number;
         fields[4] = literal_type;
         fields[5] = input_line;
+        fields[6] = ext_sign_exp;
     }
 }
 
@@ -825,7 +869,7 @@ void next(void) {
 
 long peek_token(void) {
     if (!have_lookahead) {
-        long saved[6];
+        long saved[7];
         token_fields(saved, 0);
         next();
         token_fields(lookahead_fields, 0);

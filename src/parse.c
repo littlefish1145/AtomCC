@@ -247,6 +247,7 @@ long qualify(long t, long q) {
 long width(long type) {
     type = plain(type);
     if (array_type(type)) return array_bytes[type - TY_ARRAY];
+    if (type == TY_EXT) return 16;
     if (floating(type)) return type == TY_FLOAT ? 4 : 8;
     if (type == TY_VA) return 24;
     if (bitint(type)) {
@@ -383,6 +384,7 @@ long integer_specifiers(long *q) {
         }
         next();
     }
+    if (longs == 1 && !bits && !size && !sign && !has_int && keyword("double")) return TY_EXT;
     if (bits) {
         if (size || longs || has_int || (bits == 1 && sign != 2)) fail("invalid _BitInt type");
         return TY_BIT + bits * 2 + (sign == 2);
@@ -478,7 +480,10 @@ long type_specifier(void) {
     long q = read_qualifiers();
     if (integer_specifier()) t = integer_specifiers(&q);
     else if (keyword("float")) t = TY_FLOAT;
-    else if (keyword("double")) t = TY_DOUBLE;
+    else if (keyword("double")) {
+        q = q | read_qualifiers();
+        t = keyword("long") ? TY_EXT : TY_DOUBLE;
+    }
     else if (keyword("void")) t = TY_VOID;
     else if (keyword("enum")) t = enum_specifier();
     else if (keyword("struct")) t = aggregate_specifier(0);
@@ -623,7 +628,7 @@ long array_bound(long dynamic);
 /* In a parameter, (name) groups a declarator but (type) starts a prototype. */
 long grouped_name(void) {
     if (peek_token() != ID) return 0;
-    long saved[6];
+    long saved[7];
     token_fields(saved, 0);
     token_fields(lookahead_fields, 1);
     long group = !typename();
@@ -799,6 +804,7 @@ void normalize_type(long t) {
 }
 
 void load_type(long t) {
+    if (plain(t) == TY_EXT) return;
     load(width(t), unsigned_type(t) || t == TY_FLOAT);
     if (bitint(t)) normalize_type(t);
 }
@@ -856,7 +862,7 @@ void rvalue(void) {
         lvalue = 0;
     }
     if (function_type(result)) result = result + TY_POINTER;
-    if (lvalue == 2) {
+    if (lvalue == 2 && (result != TY_EXT || constant_context)) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
@@ -924,7 +930,52 @@ void fp_input(long from, long to, long reg, long src) {
     }
 }
 
+long reserve_frame(long t, long count);
+
+/* Extended values travel by address. Spill each result before evaluating
+ * another expression so calls and deep nesting never retain live ST slots. */
+void ext_spill(void) {
+    local_address(reserve_frame(TY_EXT, 0));
+    bytes(0x38db, 2); /* fstp tbyte [rax] */
+}
+
+void ext_load(long t, long left) {
+    if (t == TY_EXT) {
+        bytes(left ? 0x29db : 0x28db, 2);
+        return;
+    }
+    if (aggregate(t) || t >= TY_POINTER || t == TY_NULL || t == TY_VA || !width(t)) fail("invalid floating operand");
+    byte(left ? 0x51 : 0x50);
+    if (floating(t)) bytes(t == TY_FLOAT ? 0x2404d9 : 0x2404dd, 3);
+    else {
+        bytes(0x242cdf, 3); /* fild qword [rsp] */
+        if (unsigned_type(t) && width(t) == 8) {
+            bytes(0x243c8348, 4);
+            byte(0);
+            long positive = jump(0x890f);
+            bytes(0x2444c7, 3);
+            byte(4);
+            bytes(0x5f800000, 4); /* 2^64 */
+            bytes(0x042444d8, 4);
+            patch(positive, pc);
+        }
+    }
+    byte(0x5a);
+}
+
+long ext_cast(long from, long to, long n);
+
 void fp_truth(long t) {
+    if (t == TY_EXT && constant_context && constant_end == pc) {
+        long value = ext_cast(t, TY_BOOL, constant_value);
+        erase_code(constant_start);
+        immediate(value);
+        return;
+    }
+    if (t == TY_EXT) {
+        bytes(0x008b48, 3);
+        return;
+    }
     /* Shift out the sign so both zeros are false, including -0. */
     if (t == TY_DOUBLE) byte(0x48);
     bytes(0xe0d1, 2);
@@ -949,10 +1000,120 @@ long fp_pack(long type, double value) {
     return u.bits;
 }
 
+/* Constant facts are one word wide. Index zero is positive zero.
+ * Use the target's own extended arithmetic in both bootstrap stages. */
+union Extended {
+    long double value;
+    unsigned long words[2];
+};
+union Extended extended[16384];
+long extended_count;
+
+long ext_slot(void) {
+    if (extended_count == 16383) fail("extended constant capacity exceeded");
+    extended_count = extended_count + 1;
+    return extended_count;
+}
+
+long ext_pack(long double value) {
+    long i = ext_slot();
+    extended[i].value = value;
+    return i;
+}
+
+long double ext_value(long t, long n) {
+    if (t >= TY_POINTER || t == TY_NULL) fail("invalid floating operand");
+    if (t == TY_EXT) {
+        if (n < 0 || n > extended_count) fail("invalid extended constant");
+        return extended[n].value;
+    }
+    if (floating(t)) return fp_value(t, n);
+    if (unsigned_type(t)) return (unsigned long)n;
+    return n;
+}
+
+void ext_write(long at, long i) {
+    put(data, at - data_base, extended[i].words[0], 8);
+    put(data, at - data_base + 8, extended[i].words[1], 2);
+}
+
+long ext_cast(long from, long to, long n) {
+    long double x = ext_value(from, n);
+    if (to == TY_EXT) return ext_pack(x);
+    union RealBits u;
+    u.bits = 0;
+    if (to == TY_DOUBLE) u.d = x;
+    else if (to == TY_FLOAT) u.f = x;
+    else if (to == TY_BOOL) return x != 0;
+    else if (unsigned_type(to)) return narrow_bits(to, (unsigned long)x);
+    else return narrow_bits(to, (long)x);
+    return u.bits;
+}
+
+/* For unsigned results above INT64_MAX, remove 2^63 before truncation
+ * and restore the high bit afterwards. */
+void ext_truncate(long t) {
+    long wide = unsigned_type(t) && width(t) == 8;
+    if (wide) {
+        byte(0x68);
+        bytes(0x5f000000, 4);
+        bytes(0x2404d9, 3);
+        byte(0x5a);
+        bytes(0xe9db, 2); /* fucomi st, st(1) */
+        bytes(0xc2960f, 3); /* setbe dl */
+        long small = jump(0x870f);
+        bytes(0xe9de, 2);
+        long done = jump(0xe9);
+        patch(small, pc);
+        bytes(0xd8dd, 2);
+        patch(done, pc);
+    }
+    /* Baseline AMD64 lacks SSE3 FISTTP. Temporarily select truncation. */
+    byte(0x50);
+    bytes(0x243cd9, 3);     /* fnstcw [rsp] */
+    bytes(0x2404b70f, 4);
+    bytes(0x0ccc80, 3);     /* or ah, 12 */
+    bytes(0x02244489, 4);
+    bytes(0x02246cd9, 4);   /* fldcw [rsp+2] */
+    bytes(0x08247cdf, 4);   /* fistp qword [rsp+8] */
+    bytes(0x242cd9, 3);     /* fldcw [rsp] */
+    byte(0x58);
+    if (wide) {
+        bytes(0x3fe2c148, 4);
+        bytes(0x24140948, 4);
+    }
+}
+
 void fp_convert(long from, long to) {
     if (from == to) return;
     if (from >= TY_POINTER || to >= TY_POINTER || from == TY_NULL || to == TY_NULL)
         fail("invalid floating conversion");
+    if (to == TY_EXT || from == TY_EXT) {
+        if (constant_context && constant_end == pc) {
+            long value = ext_cast(from, to, constant_value);
+            erase_code(constant_start);
+            immediate(value);
+            return;
+        }
+        if (constant_context) fail("unsupported long double constant conversion");
+        if (to == TY_BOOL) {
+            fp_truth(from);
+            boolean_value();
+            return;
+        }
+        ext_load(from, 0);
+        if (to == TY_EXT) ext_spill();
+        else {
+            byte(0x50);
+            if (to == TY_FLOAT) bytes(0x241cd9, 3);
+            else if (to == TY_DOUBLE) bytes(0x241cdd, 3);
+            else ext_truncate(to);
+            byte(0x58);
+            if (to == TY_FLOAT) bytes(0xc089, 2);
+            normalize_type(to);
+        }
+        return;
+    }
     if (constant_context && constant_end == pc && floating(to)) {
         long value = fp_pack(to, fp_value(from, constant_value));
         erase_code(constant_start);
@@ -984,7 +1145,37 @@ void fp_convert(long from, long to) {
     }
 }
 
+void fp_compare(long op) {
+    if (op == EQ || op == NE) {
+        /* Unordered compares set both ZF and PF. */
+        bytes(op == EQ ? 0xc0940f : 0xc0950f, 3);
+        bytes(op == EQ ? 0xc19b0f : 0xc19a0f, 3);
+        bytes(op == EQ ? 0xc820 : 0xc808, 2);
+        bytes(0xc0b60f, 3);
+    } else if (op == '<' || op == '>') condition(0x97);
+    else if (op == LE || op == GE) condition(0x93);
+    else fail("invalid floating operator");
+    result = TY_INT;
+}
+
 void fp_binary(long op, long lhs, long rhs) {
+    if (lhs == TY_EXT || rhs == TY_EXT) {
+        ext_load(lhs, 1);
+        ext_load(rhs, 0);
+        if (op == '+' || op == '-' || op == '*' || op == '/') {
+            if (op == '+') bytes(0xc1de, 2);
+            if (op == '-') bytes(0xe9de, 2);
+            if (op == '*') bytes(0xc9de, 2);
+            if (op == '/') bytes(0xf9de, 2);
+            ext_spill();
+            result = TY_EXT;
+        } else {
+            if (op != '<' && op != LE) bytes(0xc9d9, 2);
+            bytes(0xd8dde9df, 4); /* fucomip, fstp */
+            fp_compare(op);
+        }
+        return;
+    }
     long t = lhs == TY_DOUBLE || rhs == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
     fp_input(lhs, t, 0, 1);
     fp_input(rhs, t, 1, 0);
@@ -1003,16 +1194,7 @@ void fp_binary(long op, long lhs, long rhs) {
     if (t == TY_DOUBLE) byte(0x66);
     bytes(0x2e0f, 2);
     byte(op == '<' || op == LE ? 0xc8 : 0xc1);
-    if (op == EQ || op == NE) {
-        /* Unordered compares set both ZF and PF. */
-        bytes(op == EQ ? 0xc0940f : 0xc0950f, 3);
-        bytes(op == EQ ? 0xc19b0f : 0xc19a0f, 3);
-        bytes(op == EQ ? 0xc820 : 0xc808, 2);
-        bytes(0xc0b60f, 3);
-    } else if (op == '<' || op == '>') condition(0x97);
-    else if (op == LE || op == GE) condition(0x93);
-    else fail("invalid floating operator");
-    result = TY_INT;
+    fp_compare(op);
 }
 
 long null_constant(void) {
@@ -1320,7 +1502,20 @@ void primary(void) {
         result = TY_BOOL;
     } else if (token == NUM) {
         result = literal_type;
-        immediate(number);
+        if (result == TY_EXT && !constant_context) {
+            long address = allocate(16, 16, 1);
+            put(data, address - data_base, number, 8);
+            put(data, address - data_base + 8, ext_sign_exp, 2);
+            object_address(data_base - address - 1, address);
+        } else {
+            if (result == TY_EXT) {
+                long i = ext_slot();
+                extended[i].words[0] = number;
+                extended[i].words[1] = ext_sign_exp;
+                number = i;
+            }
+            immediate(number);
+        }
         next();
     } else if (token == STR) {
         long offset = string_data();
@@ -1397,6 +1592,18 @@ void increment(long op, long post) {
     if (floating(result)) {
         long t = result;
         bytes(0xc18948, 3);
+        if (t == TY_EXT) {
+            ext_load(t, 0);
+            if (post) {
+                bytes(0xc0d9, 2);
+                ext_spill();
+            }
+            bytes(0xe8d9, 2);
+            bytes(op == INC ? 0xc1de : 0xe9de, 2);
+            bytes(0x39db, 2);
+            lvalue = 0;
+            return;
+        }
         load_type(t);
         if (post) bytes(0xc28948, 3);
         fp_bits(t, 0, 0xc0);
@@ -1735,7 +1942,18 @@ void unary_inner(void) {
             fail("invalid unary operand");
         if (floating(result)) {
             if (op == '~') fail("invalid floating operator");
-            if (op == '-' && constant_end == pc) {
+            if (op == '-' && result == TY_EXT) {
+                if (constant_context && constant_end == pc) {
+                    long i = ext_pack(-ext_value(TY_EXT, constant_value));
+                    erase_code(constant_start);
+                    immediate(i);
+                }
+                else {
+                    ext_load(result, 0);
+                    bytes(0xe0d9, 2);
+                    ext_spill();
+                }
+            } else if (op == '-' && constant_end == pc) {
                 long negated = constant_value ^ (1ul << (precision(result)-1));
                 erase_code(constant_start);
                 immediate(negated);
@@ -1746,6 +1964,13 @@ void unary_inner(void) {
             }
             if (op == '!') {
                 fp_truth(result);
+                if (constant_context && constant_end == pc) {
+                    long truth = !constant_value;
+                    erase_code(constant_start);
+                    immediate(truth);
+                    result = TY_INT;
+                    return;
+                }
                 bytes(0xc08548, 3);
                 condition(0x94);
                 result = TY_INT;
@@ -1847,7 +2072,7 @@ void expression_inner(long min) {
             if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
                 fail("modification of const object");
             lhs = plain(lhs);
-            long direct_store = !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
+            long direct_store = lhs != TY_EXT && !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
             long offset = address_offset;
             if (direct_store) erase_code(address_start);
             else push();
@@ -1873,6 +2098,7 @@ void expression_inner(long min) {
                 convert(lhs);
                 if (!direct_store) pop(0x59);
                 if (field) write_field(field);
+                else if (lhs == TY_EXT) copy_object(10);
                 else store_at(width(lhs), direct_store, offset);
             }
         } else if (op == '?') {
@@ -1902,6 +2128,7 @@ void expression_inner(long min) {
                        result != TY_NULL && width(on_true) && width(result)) {
                 if (floating(on_true) || floating(result)) {
                     long common = on_true == TY_DOUBLE || result == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+                    if (on_true == TY_EXT || result == TY_EXT) common = TY_EXT;
                     fp_convert(result, common);
                     if (on_true != common) {
                         long skip = jump(0xe9);
@@ -2043,6 +2270,7 @@ long integer_fits(long value, long from, long to) {
 }
 
 long constexpr_value(long t) {
+    t = plain(t);
     if (t == TY_VA || t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
         fail("constexpr requires a supported integer type");
     if (empty_initializer()) return 0;
@@ -2404,7 +2632,10 @@ void init_destination(long at) {
 }
 
 void init_store(long t, long at) {
-    if (at < 0) store_at(width(t), 1, at);
+    if (t == TY_EXT) {
+        init_destination(at);
+        copy_object(10);
+    } else if (at < 0) store_at(width(t), 1, at);
     else {
         init_destination(at);
         store(width(t));
@@ -2636,7 +2867,9 @@ void initializer(long t, long count, long at) {
         if (callback && value) fail("expected a function address or null pointer");
         if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
         if (scalar_base(t) == TY_BOOL) value = value != 0;
-        put(data, at - data_base, value, width(t));
+        if (t == TY_EXT) {
+            ext_write(at, value);
+        } else put(data, at - data_base, value, width(t));
         return;
     }
     if (aggregate(t)) {
@@ -2794,7 +3027,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
             bytes(0xc18948, 3);
             pop(0x58);
             copy_object(width(t));
-        } else store_at(width(t), 1, l_offset[i]);
+        } else init_store(t, l_offset[i]);
         l_const[i] = readonly;
         l_value[i] = value;
         return;
@@ -2823,8 +3056,15 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         if (count) fail("constexpr arrays are not supported");
         expect('=');
         long value = constexpr_value(t);
-        immediate(value);
-        store_at(width(t), 1, l_offset[i]);
+        if (plain(t) == TY_EXT) {
+            long address = allocate(16, 16, 1);
+            ext_write(address, value);
+            object_address(data_base - address - 1, address);
+            init_store(TY_EXT, l_offset[i]);
+        } else {
+            immediate(value);
+            store_at(width(t), 1, l_offset[i]);
+        }
         l_const[i] = 1;
         l_value[i] = value;
     } else if (accept('=')) {
@@ -3067,7 +3307,8 @@ void statement_inner(void) {
             else if (aggregate(return_type)) finish_return();
             else {
                 convert(return_type);
-                if (floating(return_type)) fp_bits(return_type, 0, 0xc0);
+                if (return_type == TY_EXT) ext_load(return_type, 0);
+                else if (floating(return_type)) fp_bits(return_type, 0, 0xc0);
             }
         } else if (return_type != TY_VOID) {
             fail("missing return value");
@@ -3355,7 +3596,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             g_const[g] = 1;
             g_value[g] = init;
         } else if (accept('=')) {
-            if ((n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+            if (t == TY_EXT || (n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
                 g_address[g] = allocate(bytes_count, align, 1);
                 initializer(t, n, g_address[g]);
                 return 0;
@@ -3372,7 +3613,8 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             }
         }
         g_address[g] = allocate(bytes_count, align, init != 0);
-        if (init) put(data, g_address[g] - data_base, init, size);
+        if (init && t == TY_EXT) ext_write(g_address[g], init);
+        else if (init) put(data, g_address[g] - data_base, init, size);
     }
     return 0;
 }

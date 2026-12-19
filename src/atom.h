@@ -34,7 +34,8 @@
 #define TY_BIT 16
 #define TY_FLOAT 146
 #define TY_DOUBLE 147
-#define TY_ENUM 148
+#define TY_EXT 148
+#define TY_ENUM 149
 #define TY_AGGREGATE 2048
 #define TY_FUNCTION 4096
 #define TY_ARRAY 8192
