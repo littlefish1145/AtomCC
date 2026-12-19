@@ -85,6 +85,9 @@ char enum_fixed[2048];
 char enum_defined[2048];
 long next_aggregate = TY_AGGREGATE + 1;
 int aggregate_size[2048];
+int aggregate_unit[2048];
+int aggregate_name[2048];
+int aggregate_name_len[2048];
 char aggregate_align[2048];
 char flexible[2048];
 char const_member[2048];
@@ -223,6 +226,8 @@ long array_type(long t) {
 long plain(long t);
 long qualifiers(long t);
 
+long compatible_aggregate(long a, long b);
+
 long compatible_type(long a, long b) {
     if (a == b) return 1;
     if (a / TY_POINTER != b / TY_POINTER) return 0;
@@ -248,8 +253,47 @@ long compatible_type(long a, long b) {
         if (x > 0 && y > 0 && x != y) return 0;
         return compatible_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
     }
+    if (aggregate(a) && aggregate(b)) return compatible_aggregate(a, b);
     if (a >= TY_ENUM && b >= TY_ENUM) return 0;
     return scalar_base(a) == scalar_base(b);
+}
+
+/* Recursive cross-unit structures compare coinductively. Same-unit
+ * tags retain their distinct identity even when their layouts match. */
+int matching_a[128];
+int matching_b[128];
+long matching_depth;
+
+long compatible_aggregate(long a, long b) {
+    long x = a - TY_AGGREGATE;
+    long y = b - TY_AGGREGATE;
+    if (aggregate_unit[x] == aggregate_unit[y] || aggregate_union[x] != aggregate_union[y] ||
+        !same(aggregate_name[x], aggregate_name_len[x], aggregate_name[y], aggregate_name_len[y])) return 0;
+    if (!aggregate_size[x] || !aggregate_size[y]) return 1;
+    long i = 0;
+    while (i < matching_depth) {
+        if (matching_a[i] == a && matching_b[i] == b) return 1;
+        i = i + 1;
+    }
+    if (matching_depth == 128) fail("recursive type comparison capacity exceeded");
+    matching_a[matching_depth] = a;
+    matching_b[matching_depth] = b;
+    matching_depth = matching_depth + 1;
+    long m = aggregate_first[x];
+    long n = aggregate_first[y];
+    long valid = 1;
+    while (m && n) {
+        if (!same(member_name[m], member_len[m], member_name[n], member_len[n]) ||
+            member_array[m] != member_array[n] || member_bits[m] != member_bits[n] ||
+            !compatible_type(member_type[m], member_type[n])) {
+            valid = 0;
+            break;
+        }
+        m = member_next[m];
+        n = member_next[n];
+    }
+    matching_depth = matching_depth - 1;
+    return valid && !m && !n;
 }
 
 long variable_array(long t) {
@@ -4056,7 +4100,7 @@ void expression_inner(long min) {
                 expression(p);
             }
             if (aggregate(lhs)) {
-                if (plain(result) != lhs) fail("incompatible aggregate assignment");
+                if (!compatible_type(plain(result), lhs)) fail("incompatible aggregate assignment");
                 rvalue();
                 pop(0x59);
                 copy_object(width(lhs));
@@ -4828,6 +4872,9 @@ long aggregate_specifier(long is_union) {
         t = next_aggregate;
         next_aggregate = next_aggregate + 1;
         aggregate_union[t - TY_AGGREGATE] = is_union;
+        aggregate_unit[t - TY_AGGREGATE] = input_unit;
+        aggregate_name[t - TY_AGGREGATE] = p;
+        aggregate_name_len[t - TY_AGGREGATE] = n;
         if (n) {
             if (tag_count >= 4095) fail("tag capacity exceeded");
             tag_count = tag_count + 1;
@@ -5440,7 +5487,7 @@ void initializer(long t, long count, long at) {
     }
     expression(1);
     if (aggregate(t)) {
-        if (plain(result) != t) fail("incompatible aggregate initializer");
+        if (!compatible_type(plain(result), t)) fail("incompatible aggregate initializer");
         rvalue();
         pop(0x59);
         copy_object(width(t));
@@ -6524,6 +6571,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
 
 void translation_unit(void) {
     input_unit = input_unit + 1;
+    tag_count = 0;
     while (token) {
         long flags = attributes(0);
         if (!static_assertion()) declaration(flags);

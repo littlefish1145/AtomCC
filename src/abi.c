@@ -194,7 +194,7 @@ void call_signature(long symbol, long system_call, long signature) {
             } else if (argc < expected) {
                 t = signature_args[signature * MAX_ARGS + argc];
                 if (aggregate(t)) {
-                    if (plain(result) != t) fail("incompatible aggregate argument");
+                    if (!compatible_type(plain(result), t)) fail("incompatible aggregate argument");
                     rvalue();
                 } else convert(t);
             } else {
@@ -436,7 +436,7 @@ void save_parameters(long g) {
 }
 
 void finish_return(void) {
-    if (plain(result) != return_type) fail("incompatible aggregate return");
+    if (!compatible_type(plain(result), return_type)) fail("incompatible aggregate return");
     rvalue();
     long size = width(return_type);
     if (fp_class(return_type) == 2) ext_load(TY_EXT, 0);

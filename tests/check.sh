@@ -94,6 +94,36 @@ reject 'undeclared object' "$work/types-left.c" "$work/type-leak.c"
 echo 'Local x; int main(void) { return 0; }' >"$work/type-leak.c"
 reject 'expected a supported type' "$work/types-left.c" "$work/type-leak.c"
 
+cat >"$work/tag-left.c" <<'SRC'
+struct Node { struct Node *next; int value; };
+struct Local { int value; };
+enum LocalCode { CODE = 20 };
+struct Node transfer(struct Node x) { return x; }
+int left_layout(void) { return sizeof(struct Local) + CODE; }
+SRC
+cat >"$work/tag-right.c" <<'SRC'
+struct Node { struct Node *next; int value; };
+struct Local { long values[2]; };
+enum LocalCode { CODE = 18 };
+struct Node transfer(struct Node);
+int left_layout(void);
+int main(void) {
+    struct Node n = {nullptr, CODE};
+    return transfer(n).value + left_layout() + (sizeof(struct Local) != 16);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/tag-left.c" "$work/tag-right.c" -o "$work/tags"
+    status_is 42 "$work/tags"
+    "$compiler" "$mode" "$work/tag-right.c" "$work/tag-left.c" -o "$work/tags"
+    status_is 42 "$work/tags"
+done
+echo 'struct Private { int x; }; int left(void){return 1;}' >"$work/tag-hidden.c"
+echo 'struct Private x; int main(void){return 0;}' >"$work/tag-use.c"
+reject 'invalid global declaration' "$work/tag-hidden.c" "$work/tag-use.c"
+echo 'struct Node { struct Node *next; long value; }; struct Node transfer(struct Node); int main(void){return 0;}' >"$work/tag-use.c"
+reject 'conflicting global type' "$work/tag-left.c" "$work/tag-use.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
@@ -2089,10 +2119,8 @@ int main(void) {
     return pair(1,2,3,4,5,p,10L,q,r,&last);
 }
 SRC
-# The native driver shares tag definitions across its inputs.
-sed '/^struct /d' "$work/va-main.c" > "$work/va-driver.c"
 for mode in -O0 -Oz; do
-    "$compiler" "$mode" "$work/va.c" "$work/va-driver.c" -o "$work/var"
+    "$compiler" "$mode" "$work/va.c" "$work/va-main.c" -o "$work/var"
     status_is 42 "$work/var"
 done
 if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
@@ -2320,11 +2348,10 @@ int main(void) {
     return 42;
 }
 SRC
-sed '/^struct Box {/d' "$work/ext-main.c" > "$work/ext-driver.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/ext-static.c" -o "$work/ext-static"
     status_is 42 "$work/ext-static"
-    "$compiler" "$mode" "$work/ext.c" "$work/ext-driver.c" -o "$work/ext"
+    "$compiler" "$mode" "$work/ext.c" "$work/ext-main.c" -o "$work/ext"
     status_is 42 "$work/ext"
 done
 if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
