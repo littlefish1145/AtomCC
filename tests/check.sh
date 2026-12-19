@@ -1162,6 +1162,47 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/recursive.c" <<'SRC'
+#include <stddef.h>
+typedef int Row[3];
+int inc(int (x)) { return x+1; }
+int (*choose(int x))(int) { return inc; }
+int (*(*factory(void))(int))(int) { return choose; }
+int grid[2][3] = {{1,2,3},[1][2]=41};
+int (*rows(void))[3] { return grid; }
+int read(int a[][3]) { return a[1][2]; }
+struct Matrix { Row cells[2]; };
+static_assert(offsetof(struct Matrix, cells[1][2]) == 20);
+static_assert(sizeof(int [2][3]) == 24);
+static_assert(alignof(Row) == alignof(int));
+int main(void) {
+    Row local[2] = {{1},{2,3}};
+    int (*p)[3] = &local[0];
+    (*p)[2] = 7;
+    if (sizeof grid != 24 || sizeof *rows() != 12 || sizeof(int (*)[3]) != 8) return 1;
+    if (p[0][2]!=7 || (p+1)[0][1]!=3) return 2;
+    if (factory()(0)(read(rows())) != 42) return 3;
+    typeof(grid) copy = {[1][0] = 17};
+    int (*whole)[2][3] = &copy;
+    if (sizeof copy != 24 || (*whole)[1][0] != 17) return 4;
+    int (*(*table[1])(int))(int) = {choose};
+    if (table[0](1)(9) != 10) return 5;
+    return 0;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/recursive.c" -o "$work/recursive"
+    status_is 0 "$work/recursive"
+done
+echo 'int bad(void)[3];' > "$work/broken.c"
+reject 'invalid function return type' "$work/broken.c"
+echo 'int bad(void)(int);' > "$work/broken.c"
+reject 'invalid function return type' "$work/broken.c"
+echo 'int bad[2](int);' > "$work/broken.c"
+reject 'invalid array element type' "$work/broken.c"
+echo 'int f(int (*)[2]); int f(int (*)[3]);' > "$work/broken.c"
+reject 'conflicting function declaration' "$work/broken.c"
+
 cat > "$work/tables.c" <<'SRC'
 int plus(int x) { return x + 1; }
 int twice(int x) { return x * 2; }

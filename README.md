@@ -43,7 +43,7 @@ build/stage3 -lc program.c -o program
 
 ## 当前支持范围
 
-- 有符号和无符号的 `char`、`short`、`int`、`long` 与 `long long`，以及 `void`、`bool`、`_Bool`、指针和固定大小的一维数组。已验证整数提升、混合有符号性转换、无符号比较与运算、`U`／`L`／`LL` 字面量后缀。支持在文件作用域、块作用域及 `for` 初始化中用逗号分隔多个声明符，分别解析指针、数组和初值。支持简单 `typedef`、块作用域、`sizeof`、复合赋值和逗号表达式。控制流支持循环、嵌套 `switch`、`case`、`default`、函数作用域标签和 `goto`。支持 C23 中声明前或块末尾的标签，以及直接位于同一 `switch` 的 `case` 或 `default` 前的 `[[fallthrough]];`。
+- 有符号和无符号的 `char`、`short`、`int`、`long` 与 `long long`，以及 `void`、`bool`、`_Bool`、指针和固定大小的多维数组。已验证整数提升、混合有符号性转换、无符号比较与运算、`U`／`L`／`LL` 字面量后缀。支持在文件作用域、块作用域及 `for` 初始化中用逗号分隔多个声明符，分别解析指针、数组和初值。支持简单 `typedef`、块作用域、`sizeof`、复合赋值和逗号表达式。控制流支持循环、嵌套 `switch`、`case`、`default`、函数作用域标签和 `goto`。支持 C23 中声明前或块末尾的标签，以及直接位于同一 `switch` 的 `case` 或 `default` 前的 `[[fallthrough]];`。
 - 支持有符号 `_BitInt(2..64)`、无符号 `unsigned _BitInt(1..64)` 及 `wb`、`uwb` 等字面量后缀。存储按 1、2、4、8 字节分档，`__BITINT_MAXWIDTH__` 为 64。暂不支持更宽整数。可用支持 C23 位精确整数的 GCC 运行 `python3 tests/bitint.py build/stage3`，对照两种优化模式下的运算结果。
 - 支持在普通局部变量、全局对象和成员声明开头使用 `alignas` 或 `_Alignas`，接受类型名和整数常量表达式，最大对齐为 16 字节。尚不支持与 `auto` 推导组合。原生 ELF 和可重定位目标文件均保留数据对齐。
 - 支持命名结构体和联合体、前置声明、自引用指针、嵌套成员、成员数组、`.`／`->`、聚合赋值及函数间的聚合指针。支持显式花括号列表、成员与数组下标指定、块作用域复合字面量。已用 GCC 对照聚合布局，并验证跨目标文件的结构体指针调用。支持由整数和指针组成的聚合体按值传参和返回，已验证 GCC 双向调用。支持末尾柔性数组成员，禁止对其直接初始化或取 `sizeof`。支持匿名结构体和联合体成员的嵌套访问、指定初始化及重名检查。位域和初始化器花括号省略仍待实现。
@@ -54,7 +54,7 @@ build/stage3 -lc program.c -o program
 - 内置 `<stddef.h>`、`<stdint.h>`、`<limits.h>`、`<stdbool.h>` 和 `<stdarg.h>` 的常用定义，优先使用用户提供的头文件。`offsetof` 支持嵌套成员、匿名成员和常量数组下标。不会自动搜索宿主系统头文件。
 - `__has_c_attribute` 可探测 `fallthrough`、`maybe_unused`、`deprecated`、`nodiscard` 和 `noreturn`。支持属性列表和带命名空间的未知属性跳过。基础警告覆盖弃用的全局标识符、直接调用语句丢弃返回值和不返回函数中的显式返回。尚未覆盖所有属性位置、诊断及控制流分析。
 - 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。支持 `#warning`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，诊断行号按拼接后的逻辑行计算。完整重扫描及 `__VA_OPT__` 与拼接组合仍待完善。
-- 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。复杂嵌套声明符仍待实现。
+- 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。支持递归嵌套声明符，例如返回函数指针的函数 `int (*choose(int))(int)` 和返回数组指针的函数 `int (*rows(void))[3]`。支持固定长度数组的 `typedef`、`typeof`、按行指针运算、嵌套花括号和多级下标指定初始化。VLA 和一般的不完整数组类型仍待实现。
 - `-c` 生成包含符号表和 x86-64 重定位的 ELF64 `ET_REL`。已验证 GCC 与 AtomCC 双向调用，以及由系统链接器解析的函数、全局变量和字符串引用。
 - `float` 和 `double` 支持十进制与十六进制字面量（有效数部分最多 1024 位数字）、基本算术、比较、标量转换及部分常量折叠。SysV 调用支持 XMM 参数和返回、溢出到栈的参数以及变参默认提升。可用 `python3 tests/float.py build/stage3` 对照宿主编译器检查字面量舍入。
 - `-lc` 直接生成 Linux x86-64 glibc 的 ELF 解释器、动态表与函数重定位，适用于已声明且使用当前支持类型的函数。原生链接尚未加载外部目标文件、任意共享库或静态库。常规输出和自举版无需动态加载器。当前 AMD64 System V ABI 支持至多 16 个参数，涵盖整数、指针、标量浮点及仅含整数和指针的聚合体。支持寄存器和栈传参、寄存器及隐藏指针返回，并可调用接收这些类型的外部变参函数。内置 `<stdarg.h>` 支持 `va_list`、`va_start`（可省略最后一个具名参数）、`va_copy`、`va_arg` 和 `va_end`。可读取整数、指针、`double` 和整数类聚合体变参，支持仅含 `...` 的参数列表。已验证与 GCC 双向调用和向 glibc `vprintf` 转交参数。尚未实现含浮点成员的聚合体 SSE 分类 和完整的数组类型 `va_list` 语义。
@@ -71,14 +71,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto`，去符号 | 79,952 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 120,080 |
-| AtomCC Stage 2，`-O0` | 238,992 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 31,036 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 121,840 |
+| AtomCC Stage 2，`-O0` | 243,176 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 31,500 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 50%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 30.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 50%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 30.8 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

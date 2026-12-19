@@ -37,7 +37,8 @@
 #define TY_ENUM 148
 #define TY_AGGREGATE 2048
 #define TY_FUNCTION 4096
-#define TY_POINTER 8192
+#define TY_ARRAY 8192
+#define TY_POINTER 16384
 #define MAX_ARGS 16
 
 #endif
