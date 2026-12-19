@@ -79,6 +79,23 @@ long read_input(char *path) {
         source_size = source_size + n;
     }
     syscall(3, fd, 0, 0);
+    /* Splice physical lines before recognizing comments or tokens. */
+    long r = start;
+    long w = start;
+    while (r < source_size) {
+        if (source[r] == 92) {
+            long next = r + 1;
+            if (next < source_size && source[next] == 13) next = next + 1;
+            if (next < source_size && source[next] == 10) {
+                r = next + 1;
+                continue;
+            }
+        }
+        source[w] = source[r];
+        w = w + 1;
+        r = r + 1;
+    }
+    source_size = w;
     source[source_size] = 0;
     source_size = source_size + 1;
     return start;

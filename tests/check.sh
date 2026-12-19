@@ -872,4 +872,27 @@ SRC
     grep -Fx 'length: 3' "$work/libc-out" >/dev/null
 fi
 
+cat > "$work/splice.c" <<'SRC'
+#define CHECK(a,b) ((a) < \
+(b))
+int ma\
+in(void) {
+    // ignore the next line \
+    return 1;
+    unsigned x = 3;
+    if (CHECK(x, 2)) return 2;
+    do { x = x - 1; } while (x > 0);
+    if ((x == 0 || x == 1) && "a\
+b"[1] == 'b') return 42;
+    return 3;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/splice.c" -o "$work/splice"
+    status_is 42 "$work/splice"
+done
+sed 's/$/\r/' "$work/splice.c" > "$work/crlf.c"
+"$compiler" "$work/crlf.c" -o "$work/crlf"
+status_is 42 "$work/crlf"
+
 echo "Passed AtomCC regression checks with $compiler"

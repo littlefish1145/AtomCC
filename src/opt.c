@@ -125,4 +125,5 @@ void relax_code(void) {
     }
     branch_count = 0;
     address_end = 0;
+    pending_cc = 0;
 }

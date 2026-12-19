@@ -264,6 +264,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
+    pending_cc = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];

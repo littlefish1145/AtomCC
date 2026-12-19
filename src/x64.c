@@ -16,6 +16,7 @@ long constant_end;
 long constant_value;
 long last_return_end;
 long last_join;
+long pending_cc;
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
 long branch_count;
@@ -28,6 +29,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
+    pending_cc = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -197,11 +199,18 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
+        pending_cc = 0;
     }
     put(code, at, target - at - 4, 4);
 }
 
 long branch(long nonzero) {
+    /* Branch on the flags directly when SETcc has no other consumer. */
+    if (optimize && pending_cc) {
+        long cc = pending_cc ^ (!nonzero);
+        pc = pc - 6;
+        return jump((cc - 16) * 256 + 15);
+    }
     bytes(0xc08548, 3);
     if (nonzero) return jump(0x850f);
     return jump(0x840f);
@@ -210,6 +219,7 @@ long branch(long nonzero) {
 void condition(long opcode) {
     bytes(0xc0000f + opcode * 256, 3);
     bytes(0xc0b60f, 3);
+    pending_cc = opcode;
 }
 
 void scale(long reg, long amount) {
@@ -269,5 +279,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
+    pending_cc = 0;
     constant_end = 0;
 }

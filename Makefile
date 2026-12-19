@@ -16,7 +16,7 @@ build/seed.c: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
 build/atomcc: build/seed.c $(HEADERS)
-	$(CC) -std=c2x -D_DEFAULT_SOURCE -include unistd.h -Isrc $(CPPFLAGS) $(CFLAGS) $(SIZEFLAGS) $< $(LDFLAGS) -Wl,--gc-sections,--build-id=none -s -o $@
+	$(CC) -std=c2x -D_DEFAULT_SOURCE -include unistd.h -Isrc $(CPPFLAGS) $(CFLAGS) $(SIZEFLAGS) $< $(LDFLAGS) -Wl,--gc-sections,--build-id=none,-z,noseparate-code -s -o $@
 
 build/stage2: build/atomcc $(SOURCES) $(HEADERS)
 	build/atomcc -Oz $(SOURCES) -o $@
