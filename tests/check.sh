@@ -1162,6 +1162,70 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/dyn-impl.c" <<'SRC'
+int sum(int, int, int [*][*]);
+int sum(int n, int m, int a[n][m]) {
+    int (*p)[m] = a;
+    if (sizeof *p != 4*m || sizeof a[0] != 4*m) return 1;
+    if (p+n-a != n || a-(n+p) != -n) return 2;
+    int total=0;
+    for(int i=0;i<n;i++,p++) {
+        for(int j=0;j<m;j++) total += (*p)[j];
+    }
+    if ((--p)[0][1] != 22 || (p-1)[0][0]!=20) return 3;
+    return total;
+}
+SRC
+cat > "$work/dyn-driver.c" <<'SRC'
+int sum(int, int, int [*][*]);
+int calls;
+int bound_value(int n) { calls++; return n; }
+int access_row(int m, int a[static 2][bound_value(m)]) { return a[1][1]; }
+int run(int n, int m) {
+    int a[n++][m++] = {};
+    if(sizeof a != 24 || sizeof *a != 12 || n!=3 || m!=4) return 4;
+    a[0][0] = 20;
+    a[1][1] = 22;
+    int (*q)[n] = a;
+    int i=0;
+    if (sizeof q[i++] != 12 || i!=1) return 5;
+    int b[2][m][n];
+    b[1][3][2] = 8;
+    if(sizeof b != 96 || b[1][3][2]!=8) return 6;
+    if (access_row(n, a) != 22 || calls != 1) return 7;
+    int (*all)[2][n] = &a;
+    if (sizeof *all != 24 || (*all)[1][1]!=22) return 8;
+    void *raw = a;
+    if (((int (*)[n])raw)[1][1] != 22) return 9;
+    if (alignof(int[n++]) != alignof(int) || n != 3) return 10;
+    typeof(int[n]) row = {};
+    if (sizeof row != 12 || row[2]) return 11;
+    return sum(2,3,a);
+}
+int main(void) {return run(2,3);}
+SRC
+cat "$work/dyn-impl.c" "$work/dyn-driver.c" > "$work/dynamic-arrays.c"
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/dynamic-arrays.c" -o "$work/dynamic-arrays"
+    status_is 42 "$work/dynamic-arrays"
+    if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+        "$compiler" "$opt" -c "$work/dyn-impl.c" -o "$work/dyn-impl.o"
+        "$compiler" "$opt" -c "$work/dyn-driver.c" -o "$work/dyn-driver.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/dyn-driver.c" "$work/dyn-impl.o" -o "$work/dyn-host"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/dyn-impl.c" "$work/dyn-driver.o" -o "$work/dyn-atom"
+        status_is 42 "$work/dyn-host"
+        status_is 42 "$work/dyn-atom"
+    fi
+done
+echo 'int f(int n) { return _Generic(0, int (*)[n]: 1, default: 2); }' > "$work/broken.c"
+reject 'variably modified generic type' "$work/broken.c"
+echo 'int f(int a[*]) { return 0; }' > "$work/broken.c"
+reject 'unspecified array bound in definition' "$work/broken.c"
+echo 'void f(int n) { goto L; int (*p)[n]; L: ; }' > "$work/broken.c"
+reject 'jump into scope of variable length array' "$work/broken.c"
+echo 'void f(int n) { int a[n][2]; int (*p)[3] = a; }' > "$work/broken.c"
+reject 'incompatible object pointer conversion' "$work/broken.c"
+
 cat > "$work/vla.c" <<'SRC'
 int plus(int x) { return x+1; }
 int run(int n) {

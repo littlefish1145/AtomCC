@@ -47,29 +47,30 @@ void lower_binary(long op, long lhs, long rhs) {
     }
     if (pointer) {
         if (lhs >= TY_POINTER && rhs < TY_POINTER && (op == '+' || op == '-')) {
-            if (!width(lhs - TY_POINTER)) fail("arithmetic on void pointer");
+            if (!stride(lhs - TY_POINTER)) fail("arithmetic on void pointer");
             result = lhs;
             if (op == '+') {
-                indexed_address(width(lhs - TY_POINTER));
+                index_object(stride(lhs - TY_POINTER));
                 return;
             }
-            scale(0, width(lhs - TY_POINTER));
+            scale_index(0, stride(lhs - TY_POINTER));
         } else if (rhs >= TY_POINTER && lhs < TY_POINTER && op == '+') {
-            if (!width(rhs - TY_POINTER)) fail("arithmetic on void pointer");
-            scale(1, width(rhs - TY_POINTER));
+            if (!stride(rhs - TY_POINTER)) fail("arithmetic on void pointer");
+            scale_index(1, stride(rhs - TY_POINTER));
             result = rhs;
-        } else if (lhs == rhs && op == '-' && width(lhs - TY_POINTER)) {
+        } else if (compatible_type(lhs, rhs) && op == '-' && stride(lhs - TY_POINTER)) {
             bytes(0xc12948, 3);
             bytes(0xc88948, 3);
-            long elem = width(lhs - TY_POINTER);
+            long elem = stride(lhs - TY_POINTER);
             if (elem == 2 || elem == 4 || elem == 8) {
                 bytes(0xf8c148, 3);
                 if (elem == 8) byte(3);
                 else if (elem == 4) byte(2);
                 else byte(1);
-            } else if (elem > 1) {
+            } else if (elem != 1) {
                 byte(0xb9);
-                bytes(elem, 4);
+                bytes(elem < 0 ? 1 : elem, 4);
+                if (elem < 0) scale_index(1, elem);
                 bytes(0x9948, 2);
                 bytes(0xf9f748, 3);
             }

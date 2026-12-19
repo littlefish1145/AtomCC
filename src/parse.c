@@ -152,15 +152,6 @@ long scalar_base(long type) {
     return type;
 }
 
-long compatible_type(long a, long b) {
-    if (a == b) return 1;
-    if (a / TY_POINTER != b / TY_POINTER) return 0;
-    a = a % TY_POINTER;
-    b = b % TY_POINTER;
-    if (a >= TY_ENUM && b >= TY_ENUM) return 0;
-    return scalar_base(a) == scalar_base(b);
-}
-
 long aggregate(long type) {
     return type >= TY_AGGREGATE && type < TY_FUNCTION;
 }
@@ -181,6 +172,25 @@ int array_bytes[8192];
 
 long array_type(long t) {
     return t >= TY_ARRAY && t < TY_QUAL;
+}
+
+long compatible_type(long a, long b) {
+    if (a == b) return 1;
+    if (a / TY_POINTER != b / TY_POINTER) return 0;
+    a = a % TY_POINTER;
+    b = b % TY_POINTER;
+    if (array_type(a) && array_type(b)) {
+        long x = bound[a - TY_ARRAY];
+        long y = bound[b - TY_ARRAY];
+        if (x > 0 && y > 0 && x != y) return 0;
+        return compatible_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
+    }
+    if (a >= TY_ENUM && b >= TY_ENUM) return 0;
+    return scalar_base(a) == scalar_base(b);
+}
+
+long variable_array(long t) {
+    return array_type(t) && !array_bytes[t - TY_ARRAY];
 }
 
 /* Qualified types occupy a separate range so that each pointer level
@@ -249,6 +259,45 @@ long width(long type) {
     type = scalar_base(type);
     /* Four bits per scalar type, following the TY_ order in atom.h. */
     return (0x88842218108410ul >> (type * 4)) & 15;
+}
+
+/* A negative stride names the complete VLA type. Each negative bound
+ * names the fixed frame slot holding that dimension's evaluated length. */
+long stride(long t) {
+    if (variable_array(t)) return -t;
+    return width(t);
+}
+
+void scale_index(long reg, long size) {
+    if (size >= 0) {
+        scale(reg, size);
+        return;
+    }
+    long t = -size;
+    while (variable_array(t)) {
+        long n = bound[t - TY_ARRAY];
+        if (n > 0) scale(reg, n);
+        else {
+            bytes(0xaf0f48, 3); /* imul reg, [rbp + offset] */
+            byte(0x85 + 8 * reg);
+            bytes(n, 4);
+        }
+        t = element[t - TY_ARRAY];
+    }
+    scale(reg, width(t));
+}
+
+void runtime_size(long size) {
+    immediate(1);
+    scale_index(0, size);
+}
+
+void index_object(long size) {
+    if (size < 0) {
+        scale_index(0, size);
+        size = 1;
+    }
+    indexed_address(size);
 }
 
 long precision(long t) {
@@ -415,7 +464,7 @@ long type(void);
 
 long expression_type(void) {
     if (!array_size) return result;
-    if (array_size < -1048576) return array_of(result - TY_POINTER, array_size + 1048576);
+    if (array_size < -1048576) return -array_size - 1048576;
     if (array_size < 0) fail("incomplete array type");
     long item = result - TY_POINTER;
     return array_of(item, array_size / width(item));
@@ -445,7 +494,7 @@ long type_specifier(void) {
             expression_list();
             t = expression_type();
             array_size = 0;
-            discard_output(mark);
+            if (!variable_array(plain(t) % TY_POINTER)) discard_output(mark);
         }
         expect(')');
         ascend();
@@ -537,7 +586,7 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
 long array_of(long t, long n) {
     long size = width(t);
     if (aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE]) fail("array of flexible structures");
-    if (!size || n > 2147483647 / size)
+    if (!variable_array(t) && (!size || n > 2147483647 / size))
         fail("invalid array element type or size");
     long i = arrays;
     while (i && (element[i] != t || bound[i] != n)) i = i - 1;
@@ -556,6 +605,8 @@ long array_of(long t, long n) {
  * Nested parameter declarations share the stack but restore their own mark. */
 int decl_ops[4096];
 long top_op;
+long parameter_mark[7];
+long parameter_star;
 void record_op(long op) {
     if (top_op == 4096) fail("declarator capacity exceeded");
     decl_ops[top_op] = op;
@@ -577,7 +628,7 @@ long grouped_name(void) {
 }
 
 /* Modes: abstract, named, parameter, file-scope non-typedef, local declaration,
- * abstract type in a block-scope sizeof. */
+ * block-scope abstract type. */
 void declarator_ops(long mode, long mark) {
     descend();
     if (accept('*')) {
@@ -608,12 +659,23 @@ void declarator_ops(long mode, long mark) {
             long locals = local_count;
             long bind = mode == 3 && top_op == mark;
             tag_base = tags + 1;
+            long saved_frame = frame;
+            long saved_scope = scope_start;
+            long prototype_mark[7];
+            long saved_star = parameter_star;
+            parameter_star = 0;
+            scope_start = locals;
             if (bind) {
+                mark_output(parameter_mark);
                 frame = 0;
                 scope_start = 0;
-            }
+            } else mark_output(prototype_mark);
             parameter_list(bind);
             if (!bind) {
+                parameter_star = saved_star;
+                discard_output(prototype_mark);
+                frame = saved_frame;
+                scope_start = saved_scope;
                 tag_count = tags;
                 tag_base = outside;
                 local_count = locals;
@@ -625,12 +687,12 @@ void declarator_ops(long mode, long mark) {
             long minimum = keyword("static");
             long q = read_qualifiers();
             if (!minimum) minimum = keyword("static");
-            if (minimum || !accept(']')) array_bound(0);
+            if (minimum || !accept(']')) array_bound(minimum ? 1 : 2);
             record_op(-256 - q);
         } else {
             if (peek_token() == ']') break;
             next();
-            record_op(array_bound(mode >= 4 && top_op == mark));
+            record_op(array_bound(mode == 2 ? 2 : mode >= 4));
         }
     }
     declarator_name = pos;
@@ -648,7 +710,7 @@ long declarator(long t, long mode) {
             if (t > 2147483647 + op) fail("too many pointer levels");
             t = qualify(t + TY_POINTER, -op - TY_POINTER);
         } else if (op <= -256) {
-            if (!width(t)) fail("invalid array element type");
+            if (!stride(t)) fail("invalid array element type");
             t = qualify(t + TY_POINTER, -256 - op);
         } else if (op < 0) {
             if (array_type(t) || function_type(t)) fail("invalid function return type");
@@ -661,7 +723,15 @@ long declarator(long t, long mode) {
 }
 
 long type(void) {
-    return declarator(type_specifier(), 0);
+    return declarator(type_specifier(), active_function ? 5 : 0);
+}
+
+long type_alignment(void) {
+    long mark[7];
+    mark_output(mark);
+    long align = alignment(type());
+    discard_output(mark);
+    return align;
 }
 
 long parameter_type(void) {
@@ -944,7 +1014,7 @@ long requested_alignment(void) {
         expect('(');
         long n;
         if (typename()) {
-            n = alignment(type());
+            n = type_alignment();
             if (!n) fail("incomplete alignment type");
         } else n = integer_constant();
         expect(')');
@@ -966,6 +1036,12 @@ long object_alignment(long t, long requested, long array) {
 long reserve_frame(long t, long count);
 
 long array_bound(long dynamic) {
+    if (dynamic == 2 && token == '*' && peek_token() == ']') {
+        next();
+        next();
+        parameter_star = 1;
+        return 1048577; /* -1 is a prototype-only bound, never a frame slot. */
+    }
     long n;
     if (dynamic) {
         long mark[7];
@@ -992,7 +1068,7 @@ long array_bound(long dynamic) {
 long split_array(long t) {
     declarator_count = 0;
     if (!array_type(t)) return t;
-    declarator_count = bound[t - TY_ARRAY];
+    declarator_count = variable_array(t) ? -t : bound[t - TY_ARRAY];
     return element[t - TY_ARRAY];
 }
 
@@ -1098,6 +1174,7 @@ void generic_selection(void) {
             take = !matched;
         } else {
             long t = type();
+            if (variable_array(plain(t) % TY_POINTER)) fail("variably modified generic type");
             if (!width(t)) fail("incomplete generic type");
             long i = 0;
             while (i < count) {
@@ -1271,13 +1348,19 @@ void increment(long op, long post) {
         return;
     }
     long amount = 1;
-    if (result >= TY_POINTER) amount = width(result - TY_POINTER);
+    if (result >= TY_POINTER) amount = stride(result - TY_POINTER);
+    long dynamic = amount < 0;
     if (!amount) fail("arithmetic on void pointer");
     if (op == DEC) amount = -amount;
     bytes(0xc18948, 3);
     load_type(result);
     if (post) bytes(0xc28948, 3);
-    if (amount >= -128 && amount <= 127) {
+    if (dynamic) {
+        bytes(0xbe, 1); /* esi = 1 */
+        bytes(1, 4);
+        scale_index(6, stride(result - TY_POINTER));
+        bytes(op == INC ? 0xf00148 : 0xf02948, 3);
+    } else if (amount >= -128 && amount <= 127) {
         bytes(0xc08348, 3);
         byte(amount);
     } else {
@@ -1416,7 +1499,7 @@ void indirect(long t) {
     result = t;
     lvalue = !function_type(t);
     if (array_type(t)) {
-        array_size = width(t);
+        array_size = variable_array(t) ? -1048576 - t : width(t);
         result = element[t - TY_ARRAY] + TY_POINTER;
         lvalue = 0;
     }
@@ -1439,7 +1522,7 @@ void postfix(void) {
         next();
         rvalue();
         long t = result - TY_POINTER;
-        if (result < TY_POINTER || !width(t)) fail("subscript requires a pointer to a complete object");
+        if (result < TY_POINTER || !stride(t)) fail("subscript requires a pointer to a complete object");
         push();
         expression_list();
         rvalue();
@@ -1447,7 +1530,7 @@ void postfix(void) {
             fail("subscript requires integer index");
         expect(']');
         pop(0x59);
-        indexed_address(width(t));
+        index_object(stride(t));
         indirect(t);
     }
     while (token == INC || token == DEC) {
@@ -1479,7 +1562,7 @@ void compound_literal(long t, long count) {
 void unary_inner(void) {
     if (keyword("alignof") || keyword("_Alignof")) {
         expect('(');
-        long align = alignment(type());
+        long align = type_alignment();
         if (!align) fail("alignof requires a complete object type");
         expect(')');
         immediate(align);
@@ -1494,14 +1577,13 @@ void unary_inner(void) {
         long size = 0;
         if (accept('(')) {
             if (typename()) {
-                long t = declarator(type_specifier(), active_function ? 5 : 0);
+                long t = type();
                 t = split_array(t);
                 long count = declarator_count;
                 expect(')');
                 if (count < 0) {
                     if (token == '{') fail("variable length compound literal");
-                    frame_operand(0x8b48, 2, count);
-                    scale(0, width(t));
+                    runtime_size(count);
                     result = TY_ULONG;
                     lvalue = array_size = 0;
                     return;
@@ -1529,11 +1611,11 @@ void unary_inner(void) {
             if (!size) size = width(result);
             if (!size) fail("sizeof requires a complete object type");
         }
-        discard_output(mark);
-        if (size < -1048576) {
-            frame_operand(0x8b48, 2, size + 1048576);
-            scale(0, width(result - TY_POINTER));
-        } else immediate(size);
+        if (size < -1048576) runtime_size(size + 1048576);
+        else {
+            discard_output(mark);
+            immediate(size);
+        }
         result = TY_ULONG;
         lvalue = 0;
         array_size = 0;
@@ -1548,7 +1630,7 @@ void unary_inner(void) {
     }
     if (accept('&')) {
         unary();
-        if (array_size > 0) {
+        if (array_size > 0 || array_size < -1048576) {
             result = expression_type();
             array_size = 0;
         } else if (!lvalue && !function_type(result)) fail("address requires an lvalue");
@@ -1559,7 +1641,7 @@ void unary_inner(void) {
     if (accept('*')) {
         unary();
         rvalue();
-        if (result < TY_POINTER || (!width(result - TY_POINTER) && !function_type(result - TY_POINTER)))
+        if (result < TY_POINTER || (!stride(result - TY_POINTER) && !function_type(result - TY_POINTER)))
             fail("invalid pointer dereference");
         indirect(result - TY_POINTER);
         return;
@@ -1964,7 +2046,7 @@ long aggregate_specifier(long is_union) {
             declarator_length = 0;
             if (!unnamed) field = declarator(specifier, 1);
             field = split_array(field);
-            if (declarator_count < 0) fail("variable length array member");
+            if (declarator_count < 0 || variable_array(plain(field) % TY_POINTER)) fail("variable length array member");
             attributes(0);
             long field_size = width(field);
             long item = element_type(field);
@@ -2418,8 +2500,7 @@ void local_vla(long p, long n, long t, long count) {
     enter_vla(saved);
     bytes(0xa58948, 3);  /* mov [rbp + saved], rsp */
     bytes(saved, 4);
-    frame_operand(0x8b48, 2, count);
-    scale(0, width(t));
+    runtime_size(count);
     long zero = accept('=');
     if (zero) {
         if (!accept('{') || !accept('}')) fail("variable length array requires empty initializer");
@@ -2463,8 +2544,8 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         l_value[i] = value;
         return;
     }
+    if (variable_array(plain(t) % TY_POINTER) && (alias || declarator_count >= 0)) enter_vla(0);
     if (alias) {
-        if (array_type(t) && bound[t - TY_ARRAY] < 0) enter_vla(0);
         add_local(p, n, t, -1);
         return;
     }
@@ -2865,7 +2946,7 @@ void parameter_list(long bind) {
             if (!width(pt) || argc >= MAX_ARGS) fail("invalid parameter list");
             params[argc] = plain(pt);
             /* Unnamed parameters still consume their ABI slots. */
-            if (bind) {
+            if (bind || declarator_length) {
                 long l = add_local(declarator_name, declarator_length, pt, 0);
                 // Register aggregates occupy whole eightbytes on entry.
                 if (aggregate(plain(pt))) {
@@ -2895,12 +2976,18 @@ long function(long g, long t, long previous, long signature) {
     g_kind[g] = GLOBAL_FUNCTION;
     g_signature[g] = signature;
     if (token == ';' || token == ',') {
+        discard_output(parameter_mark);
         local_count = 0;
         tag_count = tags;
         tag_base = 0;
         return 0;
     }
+    if (parameter_star) fail("unspecified array bound in definition");
     if (g_defined[g] || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
+    /* Bounds are parsed before the body but depend on incoming arguments.
+     * Enter their code only after the ABI prologue has saved all parameters. */
+    long bounds_end = 0;
+    if (pc != parameter_mark[0]) bounds_end = jump(0xe9);
     g_defined[g] = 1;
     g_address[g] = pc;
     bytes(0xe5894855, 4);
@@ -2916,6 +3003,10 @@ long function(long g, long t, long previous, long signature) {
         if (width(t) > 16) save_return_pointer(return_slot);
     }
     save_parameters(g);
+    if (bounds_end) {
+        patch(jump(0xe9), parameter_mark[0]);
+        patch(bounds_end, pc);
+    }
     vla_count = exit_count = 0;
     label_count = 0;
     active_function = g;
