@@ -465,6 +465,61 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/mix"
 fi
 
+cat >"$work/vamix-lib.c" <<'SRC'
+#include <stdarg.h>
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+long probe(int mode, ...) {
+    va_list ap; va_start(ap,mode);
+    int i=0;
+    if(mode==1) { while(i<5) { (void)va_arg(ap,long); i++; } }
+    if(mode==2) { while(i<8) { (void)va_arg(ap,double); i++; } }
+    struct Mix m=va_arg(ap,struct Mix);
+    long tail;
+    if(mode==2) tail=va_arg(ap,long);
+    else tail=(long)va_arg(ap,double);
+    va_end(ap);
+    return (long)m.x+m.y+tail;
+}
+long pair_probe(int unused,...) {
+    va_list ap;va_start(ap,unused);
+    struct Pair p=va_arg(ap,struct Pair);
+    struct Reverse r=va_arg(ap,struct Reverse);
+    va_end(ap);
+    return (long)(p.a+p.b+p.c+r.x)+r.y;
+}
+SRC
+cat >"$work/vamix-main.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+long probe(int,...);
+long pair_probe(int,...);
+int main(void) {
+    struct Mix m={20,20};
+    if(probe(0,m,2.0)!=42) return 1;
+    if(probe(1,1L,2L,3L,4L,5L,m,2.0)!=42) return 2;
+    if(probe(2,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,m,2L)!=42) return 3;
+    struct Pair p={1,2,3};
+    struct Reverse r={30,6};
+    if(pair_probe(0,p,r)!=42)return 4;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/vamix-lib.c" "$work/vamix-main.c" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/vamix-lib.c" -o "$work/vamix-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/vamix-main.c" "$work/vamix-lib.o" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+    "$compiler" -c "$work/vamix-main.c" -o "$work/vamix-main.o"
+    "${REFERENCE_CC:-cc}" "$work/vamix-lib.c" "$work/vamix-main.o" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

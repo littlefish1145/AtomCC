@@ -562,6 +562,52 @@ void va_operand(void) {
     if (result != TY_VA_STATE + TY_POINTER) fail("expected va_list");
 }
 
+/* Check both register banks before consuming either one. */
+void va_mixed(long t) {
+    long mask = fp_class(t) - 8;
+    long nf = (mask & 1) + ((mask >> 1) & 1);
+    long ng = arg_words(t) - nf;
+    long tmp = reserve_frame(TY_LONG, arg_words(t));
+    bytes(0xc18948, 3);
+    long gp_overflow = 0;
+    if (ng) {
+        bytes(0x018b, 2);
+        byte(0x3d);
+        bytes(48 - ng * 8, 4);
+        gp_overflow = jump(0x870f);
+    }
+    bytes(0x04418b, 3);
+    byte(0x3d);
+    bytes(176 - nf * 16, 4);
+    long fp_overflow = jump(0x870f);
+    long j = 0;
+    while (j < arg_words(t)) {
+        long sse = mask & (1 << j);
+        if (sse) bytes(0x04418b, 3);
+        else bytes(0x018b, 2);
+        bytes(0x10410348, 4);
+        bytes(0x108b48, 3);
+        abi_mem(0x89, 2, 8, 0, tmp + j * 8);
+        if (sse) bytes(0x10044183, 4);
+        else bytes(0x080183, 3);
+        j = j + 1;
+    }
+    local_address(tmp);
+    long done = jump(0xe9);
+    if (gp_overflow) patch(gp_overflow, pc);
+    patch(fp_overflow, pc);
+    bytes(0x08418b48, 4);
+    if (alignment(t) > 8) {
+        bytes(0x0fc08348, 4);
+        bytes(0xf0e08348, 4);
+        bytes(0x08418948, 4);
+    }
+    bytes(0x08418148, 4);
+    bytes(arg_words(t) * 8, 4);
+    copy_rax_to_frame(width(t), tmp);
+    patch(done, pc);
+}
+
 /* SysV va_list: gp_offset, fp_offset, overflow_arg_area, reg_save_area. */
 void va_builtin(long op) {
     expect('(');
@@ -590,7 +636,9 @@ void va_builtin(long op) {
             if (!width(t) || t == TY_VA) fail("invalid va_arg type");
             long size = arg_words(t) * 8;
             long done = 0;
-            if (decimal_type(t)) {
+            if (aggregate(t) && fp_class(t) >= 8) {
+                va_mixed(t);
+            } else if (decimal_type(t)) {
                 bytes(0xc18948, 3);
                 long tmp = reserve_frame(t, 0);
                 bytes(0x04418b, 3);
