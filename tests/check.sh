@@ -2844,7 +2844,7 @@ reject 'pointer conversion discards qualifiers' "$work/broken.c"
 echo '_Thread_local int f(void){ return 0; }' > "$work/broken.c"
 reject 'conflicting function declaration' "$work/broken.c"
 echo 'int main(void){ _Thread_local int x; return 0; }' > "$work/broken.c"
-reject 'block-scope thread_local is not supported' "$work/broken.c"
+reject 'block-scope thread_local requires static or extern' "$work/broken.c"
 echo 'constexpr _Thread_local int x = 1;' > "$work/broken.c"
 reject 'invalid thread_local declaration' "$work/broken.c"
 echo '_Thread_local _Thread_local int x = 1;' > "$work/broken.c"
@@ -3149,5 +3149,166 @@ echo '_Thread_local int tv = 1; int *badp = &tv; int main(void){return 0;}' > "$
 reject 'address of thread-local object is not a static constant' "$work/broken.c"
 echo 'int f(void); int x = f(); int main(void){return 0;}' > "$work/broken.c"
 reject 'expected a supported integer constant expression' "$work/broken.c"
+
+cat > "$work/storage.c" <<'SRC'
+int static a = 3;
+const static int b = 4;
+int const static c = 5;
+static int sx = 5;
+static int sarr[3] = {1, 2, 3};
+static constexpr int sc = 6;
+int *pc = &sc;
+static _Thread_local int tlsx = 4;
+int tent;
+int tent;
+int tent = 7;
+extern int ex;
+extern int ex;
+int ex = 9;
+extern int extv;
+int extv = 6;
+int deflater(void);
+int deflater(void);
+int helper2(int);
+int deflater(void) { return 8; }
+int helper2(int x) { return x + 2; }
+static int sfun(int x) { return x + sx; }
+static int counter(void) { static int n = 0; n++; return n; }
+static int arr_counter(void) {
+    static int vals[] = {10, 20, 30};
+    static char *msg = "hi";
+    static int idx = 0;
+    int v = vals[idx % 3] + msg[0];
+    idx++;
+    return v;
+}
+static int block_counter(void) {
+    int r = 0;
+    for (int i = 0; i < 2; i++) {
+        static int inner = 5;
+        inner++;
+        r = inner;
+    }
+    return r;
+}
+static int local_external_user(void) {
+    extern int extv;
+    return extv;
+}
+static int lf(void) {
+    extern int helper2(int);
+    return helper2(4);
+}
+static int f1(void) { static int x = 1; return ++x; }
+static int f2(void) { static int x = 10; return ++x; }
+static int regtest(int register x) {
+    register int y = x + 1;
+    return y;
+}
+static int static_ptrs(void) {
+    static int a = 4;
+    static int *p = &a;
+    static char *s = "xy";
+    static constexpr int k = 3;
+    *p += 2;
+    return a + s[0] + k;
+}
+int main(void) {
+    if (a + b + c != 12 || sfun(4) != 9 || sarr[2] != 3) return 1;
+    int c1 = counter();
+    int c2 = counter();
+    if (c1 != 1 || c2 != 2) return 2;
+    if (arr_counter() != 114 || arr_counter() != 124) return 3;
+    if (block_counter() != 7 || block_counter() != 9) return 4;
+    if (tent != 7 || ex != 9 || deflater() != 8) return 5;
+    if (extv != 6 || local_external_user() != 6 || lf() != 6) return 6;
+    if (*pc != 6) return 7;
+    tlsx += 2;
+    if (tlsx != 6) return 8;
+    if (f1() != 2 || f2() != 11 || f1() != 3 || f2() != 12) return 9;
+    if (regtest(5) != 6) return 10;
+    if (static_ptrs() != 129 || static_ptrs() != 131) return 11;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/storage.c" -o "$work/storage"
+    status_is 42 "$work/storage"
+done
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    "$compiler" -lc "$work/storage.c" -o "$work/storage-lc"
+    status_is 42 "$work/storage-lc"
+    cat > "$work/extern-data.c" <<'SRC'
+extern int optind;
+int main(void) { return optind == 1 ? 42 : 1; }
+SRC
+    "$compiler" -lc "$work/extern-data.c" -o "$work/extern-data"
+    status_is 42 "$work/extern-data"
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    cat > "$work/linkage-lib.c" <<'SRC'
+static int sx = 5;
+static int sfun(int x) { return x + sx; }
+static int hidden;
+static int hidden_arr[2];
+static int static_local_counter(void) {
+    static int n = 10;
+    return ++n;
+}
+extern int extvar;
+int tent;
+int use_sx(void) {
+    hidden++;
+    hidden_arr[1] += 2;
+    return sfun(2) + hidden + hidden_arr[1];
+}
+int bump(void) { return static_local_counter(); }
+int gettent(void) { return tent; }
+int *extptr(void) { return &extvar; }
+SRC
+    cat > "$work/linkage-main.c" <<'SRC'
+int sx = 100;
+int sfun(int x) { return x * 100; }
+int extvar = 7;
+int use_sx(void);
+int bump(void);
+int gettent(void);
+int *extptr(void);
+int main(void) {
+    if (use_sx() != 10 || use_sx() != 13) return 1;
+    if (sfun(1) != 100 || sx != 100) return 2;
+    if (bump() != 11 || bump() != 12) return 3;
+    if (*extptr() != 7 || gettent() != 0) return 4;
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/linkage-lib.c" -o "$work/linkage-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/linkage-main.c" "$work/linkage-lib.o" -o "$work/linkage-linked"
+        status_is 42 "$work/linkage-linked"
+    done
+fi
+echo 'int main(void){register int x=1; int *p=&x; return 0;}' > "$work/broken.c"
+reject 'cannot take address of register object' "$work/broken.c"
+echo 'int main(void){int n=2; static int a[n]; return 0;}' > "$work/broken.c"
+reject 'static local variable length array' "$work/broken.c"
+echo 'int main(void){static int f(void); return 0;}' > "$work/broken.c"
+reject 'invalid static function declaration' "$work/broken.c"
+echo 'int main(void){extern int x = 1; return 0;}' > "$work/broken.c"
+reject 'block-scope extern declaration cannot have initializer' "$work/broken.c"
+echo 'static extern int x; int main(void){return x;}' > "$work/broken.c"
+reject 'conflicting storage class' "$work/broken.c"
+echo 'int x; static int x; int main(void){return x;}' > "$work/broken.c"
+reject 'static declaration follows non-static declaration' "$work/broken.c"
+echo 'static int x; int x; int main(void){return x;}' > "$work/broken.c"
+reject 'non-static declaration follows static declaration' "$work/broken.c"
+echo 'int x = 1; int x = 2; int main(void){return x;}' > "$work/broken.c"
+reject 'duplicate global definition' "$work/broken.c"
+echo 'register int x; int main(void){return x;}' > "$work/broken.c"
+reject 'invalid storage class for global object' "$work/broken.c"
+echo 'int main(void){ int f(void) { return 1; } return 0; }' > "$work/broken.c"
+reject 'function definition is not allowed here' "$work/broken.c"
+echo 'int f(void); static int f(void){return 0;} int main(void){return f();}' > "$work/broken.c"
+reject 'static declaration follows non-static declaration' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"

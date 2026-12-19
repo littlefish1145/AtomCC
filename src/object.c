@@ -153,15 +153,31 @@ void write_object(char *path) {
     elf_symbol(1, 0, 3, 2, 0, 0);
     long g = 1;
     while (g <= globals) {
-        if (g_const[g] && !helper_global[g]) {
-            long index = 2;
-            long value = g_address[g] - data_base;
-            if (g_address[g] >= bss_base) {
-                index = 3;
-                value = g_address[g] - bss_base;
+        if (!helper_global[g] && g_kind[g] < GLOBAL_TYPEDEF && (g_const[g] || g_static[g])) {
+            long index = 0;
+            long value = 0;
+            long info = 1;
+            if (g_kind[g] == GLOBAL_FUNCTION) {
+                info = 2;
+                if (g_defined[g]) {
+                    index = 1;
+                    value = g_address[g] - 232;
+                }
+            } else if (g_tls[g] && g_allocated[g]) {
+                index = object_tls_sec[g] == 1 ? 9 : 10;
+                value = object_tls_off[g];
+                info = 6;
+            } else if (g_allocated[g]) {
+                if (g_address[g] >= bss_base) {
+                    index = 3;
+                    value = g_address[g] - bss_base;
+                } else {
+                    index = 2;
+                    value = g_address[g] - data_base;
+                }
             }
             object_index[g] = symbols;
-            elf_symbol(symbols, symbol_name(g), 1, index, value, g_size[g]);
+            elf_symbol(symbols, symbol_name(g), info, index, value, g_size[g]);
             symbols = symbols + 1;
         }
         g = g + 1;
@@ -169,7 +185,7 @@ void write_object(char *path) {
     long first_global = symbols;
     g = 1;
     while (g <= globals) {
-        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !helper_global[g]) {
+        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !g_static[g] && !helper_global[g]) {
             long index = 0;
             long value = 0;
             long info = 17;
@@ -179,16 +195,18 @@ void write_object(char *path) {
                     index = 1;
                     value = g_address[g] - 232;
                 }
-            } else if (g_tls[g]) {
+            } else if (g_tls[g] && g_allocated[g]) {
                 index = object_tls_sec[g] == 1 ? 9 : 10;
                 value = object_tls_off[g];
                 info = 22;
-            } else if (g_address[g] >= bss_base) {
-                index = 3;
-                value = g_address[g] - bss_base;
-            } else if (g_address[g]) {
-                index = 2;
-                value = g_address[g] - data_base;
+            } else if (g_allocated[g]) {
+                if (g_address[g] >= bss_base) {
+                    index = 3;
+                    value = g_address[g] - bss_base;
+                } else {
+                    index = 2;
+                    value = g_address[g] - data_base;
+                }
             }
             object_index[g] = symbols;
             elf_symbol(symbols, symbol_name(g), info, index, value, g_size[g]);
@@ -244,8 +262,8 @@ void write_object(char *path) {
     i = 0;
     while (i < data_fix_count) {
         if (object_extra_fix_tls[i] >= 0) {
-            long g = data_fix_symbol[i];
-            long index = g > 0 ? object_index[g] : 1;
+            long dg = data_fix_symbol[i];
+            long index = dg > 0 ? object_index[dg] : 1;
             long addend = data_fix_addend[i];
             char record[24];
             put(record, 0, object_extra_fix_tls[i], 8);
@@ -258,8 +276,8 @@ void write_object(char *path) {
     i = 0;
     while (i < data_fix_count) {
         if (object_extra_fix_tls[i] < 0) {
-            long g = data_fix_symbol[i];
-            long index = g > 0 ? object_index[g] : 1;
+            long dg = data_fix_symbol[i];
+            long index = dg > 0 ? object_index[dg] : 1;
             long addend = data_fix_addend[i];
             char record[24];
             put(record, 0, data_fix_site[i], 8);

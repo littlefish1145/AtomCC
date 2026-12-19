@@ -87,7 +87,9 @@ void dynamic_metadata(void) {
         }
         copy_to_data(strings + next_name, name, size);
         put(data, symbols + i * 24, next_name, 4);
-        put(data, symbols + i * 24 + 4, 18, 1);
+        long info = 18;
+        if (g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) info = 17;
+        put(data, symbols + i * 24 + 4, info, 1);
         put(data, rela + (i - 1) * 24, data_base + import_got[i], 8);
         put(data, rela + (i - 1) * 24 + 8, (i << 32) + 6, 8);
         next_name = next_name + size + 1;

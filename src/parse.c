@@ -1,6 +1,10 @@
 #include "atom.h"
 #include "decimal_helpers.h"
 
+#define ST_STATIC 1
+#define ST_EXTERN 2
+#define ST_REGISTER 4
+
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
 
 enum GlobalKind : unsigned char {
@@ -31,10 +35,18 @@ long g_defined[4096];
 long g_size[4096];
 long g_const[4096];
 long g_value[4096];
+char g_static[4096];
+char g_allocated[4096];
+char g_initialized[4096];
+char g_tentative[4096];
+char g_tls_decl[4096];
+long synthetic_count;
+long l_global[4096];
+char l_register[4096];
 
 long global_value_defined(long g) {
     if (g_kind[g] == GLOBAL_FUNCTION) return g_defined[g];
-    return g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY;
+    return (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY) && g_allocated[g];
 }
 
 long local_count;
@@ -104,6 +116,7 @@ long sa_bitfield;
 long result;
 /* 0: value, 1: object, 2: constexpr, m + 2: bit-field in member m. */
 long lvalue;
+long register_lvalue;
 long const_address;
 long const_fix;
 long const_value;
@@ -826,7 +839,24 @@ long type_alignment(void) {
 
 long parameter_type(void) {
     attributes(0);
-    long t = declarator(type_specifier(), 2);
+    long qual = 0;
+    for (;;) {
+        if (word("register")) next();
+        else if (word("const") || word("volatile") || word("restrict") ||
+                 (word("_Atomic") && peek_token() != '('))
+            qual = qual | read_qualifiers();
+        else break;
+    }
+    long t = type_specifier();
+    for (;;) {
+        if (word("register")) next();
+        else if (word("const") || word("volatile") || word("restrict") ||
+                 (word("_Atomic") && peek_token() != '('))
+            qual = qual | read_qualifiers();
+        else break;
+    }
+    if (qual) t = qualify(t, qual);
+    t = declarator(t, 2);
     attributes(0);
     if (array_type(t)) return element[t - TY_ARRAY] + TY_POINTER;
     if (function_type(t) || t == TY_VA) t = t + TY_POINTER;
@@ -2483,6 +2513,59 @@ long add_local(long p, long n, long t, long count) {
     l_array[i] = count;
     l_offset[i] = offset;
     l_const[i] = 0;
+    l_global[i] = 0;
+    l_register[i] = 0;
+    return i;
+}
+
+long synthetic_length;
+
+long append_internal_name(void) {
+    long at = source_size;
+    for (;;) {
+        synthetic_count = synthetic_count + 1;
+        char *prefix = "__atom_local_";
+        long n = 0;
+        while (prefix[n]) {
+            if (at + n + 24 >= 1048576) fail("source capacity exceeded");
+            source[at + n] = prefix[n];
+            n = n + 1;
+        }
+        long v = synthetic_count;
+        char rev[24];
+        long rn = 0;
+        do {
+            rev[rn] = (char)('0' + v % 10);
+            v = v / 10;
+            rn = rn + 1;
+        } while (v);
+        while (rn) {
+            rn = rn - 1;
+            source[at + n] = rev[rn];
+            n = n + 1;
+        }
+        source[at + n] = 0;
+        if (!global(at, n)) {
+            source_size = at + n + 1;
+            synthetic_length = n;
+            return at;
+        }
+    }
+}
+
+long add_local_backing(long p, long n, long t, long count, long g, long is_register) {
+    if (n && local(p, n) > scope_start) fail("duplicate local declaration");
+    if (local_count >= 4095) fail("local symbol capacity exceeded");
+    local_count = local_count + 1;
+    long i = local_count;
+    l_name[i] = p;
+    l_len[i] = n;
+    l_type[i] = t;
+    l_array[i] = count;
+    l_offset[i] = 0;
+    l_const[i] = 0;
+    l_global[i] = g;
+    l_register[i] = (char)is_register;
     return i;
 }
 
@@ -2507,6 +2590,13 @@ void relocation(long kind, long symbol, long site) {
 
 void object_address(long symbol, long address) {
     if (!object_mode) {
+        if (symbol > 0) {
+            bytes(0x058d48, 3);
+            long site = pc;
+            bytes(0, 4);
+            relocation(26, symbol, site);
+            return;
+        }
         if (optimize && address >= data_base && address < bss_base) {
             byte(0xb8);
             long site = pc;
@@ -3032,6 +3122,7 @@ void atomic_builtin(long op) {
 
 void primary(void) {
     lvalue = 0;
+    register_lvalue = 0;
     array_size = 0;
     if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);
@@ -3129,7 +3220,11 @@ void primary(void) {
         long p = start;
         long n = length;
         long l = local(p, n);
-        long g = global(p, n);
+        long g = 0;
+        if (l && l_global[l]) {
+            g = l_global[l];
+            l = 0;
+        } else g = global(p, n);
         if (!l && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
         next();
@@ -3151,6 +3246,7 @@ void primary(void) {
             const_fix = fix_count;
             local_address(l_offset[l]);
             result = l_type[l];
+            register_lvalue = l_register[l] ? 1 : 0;
             lvalue = !l_array[l];
             if (l_const[l]) {
                 lvalue = 2;
@@ -3166,7 +3262,7 @@ void primary(void) {
         } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
             const_address = pc;
             const_fix = fix_count;
-            if (g_tls[g]) {
+            if (g_tls[g] || g_tls_decl[g]) {
                 byte(0x64);
                 byte(0x48);
                 bytes(0x25048b, 3);
@@ -3599,6 +3695,7 @@ void unary_inner(void) {
     }
     if (accept('&')) {
         unary();
+        if (register_lvalue) fail("cannot take address of register object");
         if (lvalue > 2) fail("cannot take address of bit-field");
         if (array_size > 0 || array_size < -1048576) {
             result = expression_type();
@@ -4247,8 +4344,11 @@ void sa_primary(void) {
             return;
         }
         long l = local(p, n);
-        long g = global(p, n);
-        if (l) fail("initializer element is not constant");
+        long g = 0;
+        if (l) {
+            if (!l_global[l]) fail("initializer element is not constant");
+            g = l_global[l];
+        } else g = global(p, n);
         if (!g) fail("undeclared object or unsupported function value");
         next();
         if (g_kind[g] == GLOBAL_FUNCTION) {
@@ -5358,7 +5458,9 @@ void statement(void);
 
 long declaration_start(void) {
     return typename() || word("alignas") || word("_Alignas") || word("typedef") ||
-           word("constexpr") || word("auto") || word("_Thread_local") || word("thread_local");
+           word("constexpr") || word("auto") || word("static") || word("extern") ||
+           word("register") || word("inline") || word("_Noreturn") ||
+           word("_Thread_local") || word("thread_local");
 }
 
 void unwind_vla(long from, long target) {
@@ -5410,7 +5512,12 @@ void local_vla(long p, long n, long t, long count) {
     }
 }
 
-void local_declarator(long t, long requested, long alias, long readonly, long inferred) {
+long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
+                       long storage, long allow_body);
+
+void local_declarator(long t, long requested, long alias, long readonly, long inferred,
+                      long storage, long tls, long flags) {
+    (void)flags;
     long p = declarator_name;
     long n = declarator_length;
     if (inferred) {
@@ -5442,6 +5549,44 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         add_local(p, n, t, -1);
         return;
     }
+    if (function_type(t)) {
+        if (storage & ST_STATIC) fail("invalid static function declaration");
+        if (storage & ST_REGISTER) fail("invalid function storage class");
+        if (token == '=') fail("function declaration cannot have an initializer");
+        long save_p = declarator_name;
+        long save_n = declarator_length;
+        global_declarator(t, requested, 0, 0, 0, tls, storage & ST_EXTERN, 0);
+        declarator_name = save_p;
+        declarator_length = save_n;
+        return;
+    }
+    if (storage & ST_EXTERN) {
+        if (readonly) fail("invalid constexpr declaration");
+        if (token == '=') fail("block-scope extern declaration cannot have initializer");
+        long save_p = declarator_name;
+        long save_n = declarator_length;
+        global_declarator(t, requested, 0, 0, 0, tls, ST_EXTERN, 0);
+        declarator_name = save_p;
+        declarator_length = save_n;
+        return;
+    }
+    if (storage & ST_STATIC) {
+        if (declarator_count < -1) fail("static local variable length array");
+        long save_p = declarator_name;
+        long save_n = declarator_length;
+        long pos = append_internal_name();
+        long len = synthetic_length;
+        declarator_name = pos;
+        declarator_length = len;
+        global_declarator(t, requested, 0, readonly, 0, tls, ST_STATIC, 0);
+        declarator_name = save_p;
+        declarator_length = save_n;
+        long g = global(pos, len);
+        long count = 0;
+        if (g_kind[g] == GLOBAL_ARRAY) count = g_size[g] / width(t);
+        add_local_backing(save_p, save_n, t, count, g, 0);
+        return;
+    }
     long count = declarator_count;
     if (count == -1) {
         if (readonly) fail("constexpr arrays are not supported");
@@ -5455,6 +5600,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         return;
     }
     long i = add_local(p, n, t, count);
+    if (storage & ST_REGISTER) l_register[i] = 1;
     frame = (frame + align - 1) & -align;
     l_offset[i] = -frame;
     if (readonly) {
@@ -5489,24 +5635,114 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls);
+long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
+                       long storage, long allow_body);
 
 void declaration(long flags) {
-    long requested = requested_alignment();
-    long alias = keyword("typedef");
-    long readonly = keyword("constexpr");
-    long inferred = active_function && keyword("auto");
+    long requested = 0;
+    long alias = 0;
+    long readonly = 0;
+    long inferred = 0;
     long tls = 0;
-    while (word("_Thread_local") || word("thread_local")) {
-        if (tls) fail("duplicate thread_local");
-        tls = 1;
-        next();
+    long storage = 0;
+    long qual = 0;
+    long more = 1;
+    while (more) {
+        if (word("alignas") || word("_Alignas")) {
+            long r = requested_alignment();
+            if (r > requested) requested = r;
+        } else if (word("typedef")) {
+            if (alias) fail("duplicate typedef");
+            alias = 1;
+            next();
+        } else if (word("static")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_STATIC;
+            next();
+        } else if (word("extern")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_EXTERN;
+            next();
+        } else if (word("register")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_REGISTER;
+            next();
+        } else if (word("inline")) {
+            next();
+        } else if (word("_Noreturn")) {
+            flags = flags | 16;
+            next();
+        } else if (word("constexpr")) {
+            if (readonly) fail("duplicate constexpr");
+            readonly = 1;
+            next();
+        } else if (active_function && word("auto")) {
+            if (inferred) fail("duplicate auto");
+            inferred = 1;
+            next();
+        } else if (word("_Thread_local") || word("thread_local")) {
+            if (tls) fail("duplicate thread_local");
+            tls = 1;
+            next();
+        } else if (word("const") || word("volatile") || word("restrict") ||
+                   (word("_Atomic") && peek_token() != '(')) {
+            qual = qual | read_qualifiers();
+        } else more = 0;
     }
-    if (requested && (alias || inferred)) fail("invalid aligned declaration");
-    if (tls && active_function) fail("block-scope thread_local is not supported");
     long tag = word("enum") || word("struct") || word("union");
     long base = inferred ? 0 : type_specifier();
-    if (tag && !alias && !readonly && accept(';')) return;
+    more = 1;
+    while (more) {
+        if (word("alignas") || word("_Alignas")) {
+            long r = requested_alignment();
+            if (r > requested) requested = r;
+        } else if (word("typedef")) {
+            if (alias) fail("duplicate typedef");
+            alias = 1;
+            next();
+        } else if (word("static")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_STATIC;
+            next();
+        } else if (word("extern")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_EXTERN;
+            next();
+        } else if (word("register")) {
+            if (storage) fail("conflicting storage class");
+            storage = storage | ST_REGISTER;
+            next();
+        } else if (word("inline")) {
+            next();
+        } else if (word("_Noreturn")) {
+            flags = flags | 16;
+            next();
+        } else if (word("constexpr")) {
+            if (readonly) fail("duplicate constexpr");
+            readonly = 1;
+            next();
+        } else if (word("_Thread_local") || word("thread_local")) {
+            if (tls) fail("duplicate thread_local");
+            tls = 1;
+            next();
+        } else if (word("const") || word("volatile") || word("restrict") ||
+                   (word("_Atomic") && peek_token() != '(')) {
+            qual = qual | read_qualifiers();
+        } else more = 0;
+    }
+    if (qual) {
+        if (inferred) fail("invalid auto declaration");
+        base = qualify(base, qual);
+    }
+    if (inferred && (alias || tls || storage)) fail("invalid auto declaration");
+    if (alias && (readonly || tls || storage || inferred)) fail("invalid typedef declaration");
+    if (readonly && alias) fail("invalid constexpr declaration");
+    if (tls && (alias || readonly || inferred || (storage & ST_REGISTER)))
+        fail("invalid thread_local declaration");
+    if (tls && active_function && !(storage & (ST_STATIC | ST_EXTERN)))
+        fail("block-scope thread_local requires static or extern");
+    if (requested && (alias || inferred)) fail("invalid aligned declaration");
+    if (tag && !alias && !readonly && !tls && !storage && accept(';')) return;
     long first = 1;
     do {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
@@ -5514,8 +5750,10 @@ void declaration(long flags) {
         long extra = attributes(0);
         if (!alias) t = split_array(t);
         if (inferred && (t || !first)) fail("invalid auto declarator");
-        if (active_function) local_declarator(t, requested, alias, readonly, inferred);
-        else if (global_declarator(t, requested, alias, readonly, flags | extra, tls)) {
+        if (active_function)
+            local_declarator(t, requested, alias, readonly, inferred, storage, tls, extra);
+        else if (global_declarator(t, requested, alias, readonly, flags | extra, tls,
+                                   storage, 1)) {
             if (!first) fail("function definition in declaration list");
             return;
         }
@@ -6019,11 +6257,14 @@ void register_tls(long g, long bytes, long align) {
     if (align > tls_align) tls_align = align;
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls) {
+long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
+                       long storage, long allow_body) {
     long pos = declarator_name;
     long len = declarator_length;
     if (requested && (function_type(t) || token == '(')) fail("invalid aligned declaration");
     if (tls && (alias || readonly)) fail("invalid thread_local declaration");
+    if ((storage & ST_STATIC) && (storage & ST_EXTERN)) fail("conflicting storage class");
+    if (alias && storage) fail("invalid typedef declaration");
     long signature = 0;
     if (!alias && function_type(t)) {
         signature = t - TY_FUNCTION;
@@ -6033,6 +6274,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     long previous = g != 0;
     if (!g) {
         g = new_global(pos, len, t);
+        if (!alias && !signature) g_static[g] = (storage & ST_STATIC) ? 1 : 0;
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
@@ -6040,62 +6282,165 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     if (alias) {
         if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
         g_kind[g] = GLOBAL_TYPEDEF;
-    } else if (signature) {
-        if (readonly || tls || (previous && g_kind[g] != GLOBAL_FUNCTION)) fail("conflicting function declaration");
-        if (tag_base) return function(g, t, previous, signature + TY_FUNCTION);
-        if (previous && g_signature[g] != signature + TY_FUNCTION) fail("conflicting function declaration");
-        g_signature[g] = signature + TY_FUNCTION;
-        g_kind[g] = GLOBAL_FUNCTION;
-    } else {
-        t = plain(t);
-        if (previous || !width(t)) fail("invalid global declaration");
-        long n = declarator_count;
-        if (n == -1) {
-            if (readonly) fail("constexpr arrays are not supported");
-            long arr_align = object_alignment(t, requested, 1);
-            infer_array(t, arr_align, 0, g);
-            if (tls) register_tls(g, g_size[g], arr_align);
+        return 0;
+    }
+    if (signature) {
+        if (readonly || tls || (storage & ST_REGISTER) ||
+            (previous && g_kind[g] != GLOBAL_FUNCTION))
+            fail("conflicting function declaration");
+        if (storage & ST_STATIC) {
+            if (previous && !g_static[g]) fail("static declaration follows non-static declaration");
+            g_static[g] = 1;
+        } else if (previous && g_static[g] && !(storage & ST_EXTERN)) {
+            fail("non-static declaration follows static declaration");
+        }
+        if (!allow_body) {
+            if (token != ';' && token != ',')
+                fail("function definition is not allowed here");
+            if (previous && g_signature[g] != signature + TY_FUNCTION)
+                fail("conflicting function declaration");
+            g_signature[g] = signature + TY_FUNCTION;
+            g_kind[g] = GLOBAL_FUNCTION;
             return 0;
         }
-        long align = object_alignment(t, requested, n);
-        long size = width(t);
-        long bytes_count = size;
-        if (n) bytes_count = n * size;
-        long init = 0;
-        g_kind[g] = GLOBAL_OBJECT;
-        if (n) g_kind[g] = GLOBAL_ARRAY;
-        g_size[g] = bytes_count;
-        if (readonly) {
-            if (n) fail("constexpr arrays are not supported");
-            expect('=');
-            init = constexpr_value(t);
-            g_const[g] = 1;
-            g_value[g] = init;
-        } else if (accept('=')) {
-            if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
-                (token == '{' && peek_token() != '}') || t >= TY_POINTER || t == TY_NULL) {
-                g_address[g] = allocate(bytes_count, align, 1);
-                initializer(t, n, g_address[g]);
-                if (tls) register_tls(g, bytes_count, align);
+        if (tag_base) return function(g, t, previous, signature + TY_FUNCTION);
+        if (previous && g_signature[g] != signature + TY_FUNCTION)
+            fail("conflicting function declaration");
+        g_signature[g] = signature + TY_FUNCTION;
+        g_kind[g] = GLOBAL_FUNCTION;
+        return 0;
+    }
+    if (storage & ST_REGISTER) fail("invalid storage class for global object");
+    t = plain(t);
+    if (!width(t)) fail("invalid global declaration");
+    long n = declarator_count;
+    if (n < -1) fail("variable length array at file scope");
+    long size = width(t);
+    long align = object_alignment(t, requested, n ? 1 : 0);
+    long bytes_count = size;
+    if (n > 0) bytes_count = n * size;
+    if (previous) {
+        if (g_kind[g] != GLOBAL_OBJECT && g_kind[g] != GLOBAL_ARRAY)
+            fail("conflicting global type");
+        if (g_kind[g] == GLOBAL_ARRAY) {
+            if (n == 0) fail("conflicting global type");
+            if (n > 0 && g_size[g] && g_size[g] != bytes_count)
+                fail("conflicting global type");
+        } else if (n != 0) {
+            fail("conflicting global type");
+        }
+        if (storage & ST_STATIC) {
+            if (!g_static[g]) fail("static declaration follows non-static declaration");
+        } else if (!(storage & ST_EXTERN) && g_static[g]) {
+            fail("non-static declaration follows static declaration");
+        }
+    }
+    if (tls) g_tls_decl[g] = 1;
+    if (n == -1) {
+        if (readonly) fail("constexpr arrays are not supported");
+        if (token != '=') {
+            if (storage & ST_EXTERN) {
+                g_kind[g] = GLOBAL_ARRAY;
+                if (g_size[g] == 0) g_size[g] = 0;
                 return 0;
             }
-            if (!empty_initializer()) {
-                if (n || aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
-                if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
-                else {
-                    if (t == TY_NULL) fail("expected nullptr_t value");
-                    init = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
-                    if (t >= TY_POINTER && init) fail("invalid implicit pointer conversion");
-                }
-                if (scalar_base(t) == TY_BOOL) init = init != 0;
+            n = 1;
+            bytes_count = size;
+            align = object_alignment(t, requested, 1);
+        } else {
+            if (g_initialized[g]) fail("duplicate global definition");
+            long arr_align = object_alignment(t, requested, 1);
+            g_kind[g] = GLOBAL_ARRAY;
+            infer_array(t, arr_align, 0, g);
+            g_allocated[g] = 1;
+            g_initialized[g] = 1;
+            g_tentative[g] = 0;
+            if (tls) {
+                g_tls_decl[g] = 1;
+                if (!g_tls[g]) register_tls(g, g_size[g], arr_align);
             }
+            return 0;
         }
-        g_address[g] = allocate(bytes_count, align, init != 0);
-        if (init && t == TY_EXT) ext_write(g_address[g], init);
-        else if (init && complex_type(t)) complex_write(g_address[g], t, init);
-        else if (init && decimal_type(t)) decimal_write(g_address[g], t, init);
-        else if (init) put(data, g_address[g] - data_base, init, size);
-        if (tls) register_tls(g, bytes_count, align);
+    }
+    long has_init = accept('=');
+    g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
+    if (n >= 0) g_size[g] = bytes_count;
+    if ((storage & ST_EXTERN) && !has_init) return 0;
+    if (readonly) {
+        if (n) fail("constexpr arrays are not supported");
+        if (!has_init) fail("expected '=' in constexpr declaration");
+        if (g_initialized[g]) fail("duplicate global definition");
+        long value = constexpr_value(t);
+        long at = allocate(bytes_count, align, 1);
+        g_address[g] = at;
+        g_allocated[g] = 1;
+        if (t == TY_EXT) ext_write(at, value);
+        else if (complex_type(t)) complex_write(at, t, value);
+        else if (decimal_type(t)) decimal_write(at, t, value);
+        else put(data, at - data_base, value, size);
+        g_const[g] = 1;
+        g_value[g] = value;
+        g_initialized[g] = 1;
+        g_tentative[g] = 0;
+        return 0;
+    }
+    if (has_init) {
+        if (g_initialized[g]) fail("duplicate global definition");
+        if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
+            (token == '{' && peek_token() != '}') || t >= TY_POINTER || t == TY_NULL) {
+            long at = allocate(bytes_count, align, 1);
+            g_address[g] = at;
+            g_allocated[g] = 1;
+            initializer(t, n, at);
+            if (tls) {
+                g_tls_decl[g] = 1;
+                if (!g_tls[g]) register_tls(g, bytes_count, align);
+            }
+            g_initialized[g] = 1;
+            g_tentative[g] = 0;
+            return 0;
+        }
+        long init = 0;
+        if (!empty_initializer()) {
+            if (n || aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
+            if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
+            else {
+                if (t == TY_NULL) fail("expected nullptr_t value");
+                init = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
+                if (t >= TY_POINTER && init) fail("invalid implicit pointer conversion");
+            }
+            if (scalar_base(t) == TY_BOOL) init = init != 0;
+        }
+        if (init) {
+            long at = allocate(bytes_count, align, 1);
+            g_address[g] = at;
+            g_allocated[g] = 1;
+            if (t == TY_EXT) ext_write(at, init);
+            else if (complex_type(t)) complex_write(at, t, init);
+            else if (decimal_type(t)) decimal_write(at, t, init);
+            else put(data, at - data_base, init, size);
+        } else if (!g_allocated[g]) {
+            long at = allocate(bytes_count, align, 0);
+            g_address[g] = at;
+            g_allocated[g] = 1;
+        }
+        if (tls) {
+            g_tls_decl[g] = 1;
+            if (!g_tls[g]) register_tls(g, bytes_count, align);
+        }
+        g_initialized[g] = 1;
+        g_tentative[g] = 0;
+        return 0;
+    }
+    if (g_initialized[g]) return 0;
+    if (!g_allocated[g]) {
+        g_address[g] = allocate(bytes_count, align, 0);
+        g_allocated[g] = 1;
+        g_tentative[g] = 1;
+    }
+    if (tls) {
+        g_tls_decl[g] = 1;
+        if (!g_tls[g]) register_tls(g, bytes_count, align);
     }
     return 0;
 }

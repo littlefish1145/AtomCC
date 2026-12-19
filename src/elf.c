@@ -58,10 +58,27 @@ void write_elf(char *path) {
             i = i + 1;
             continue;
         }
+        if (fix_kind[i] == 26) {
+            long dg = fix_symbol[i];
+            if (!global_value_defined(dg) || g_kind[dg] == GLOBAL_FUNCTION) {
+                if (libc_mode) {
+                    long stub = import_stub(dg);
+                    code[fix_site[i] - 2] = (char)0x8b;
+                    put(code, fix_site[i], stub + 6 + signed_word(stub + 2) - fix_site[i] - 4, 4);
+                } else {
+                    say(2, "undefined object: ");
+                    write_all(2, source + g_name[dg], g_len[dg]);
+                    say(2, "\n");
+                    fail("unresolved internal object address");
+                }
+            }
+            i = i + 1;
+            continue;
+        }
         long g = fix_symbol[i];
         if (g_defined[g]) {
             patch(fix_site[i], g_address[g]);
-        } else if (libc_mode) {
+        } else if (libc_mode && !g_static[g]) {
             long stub = import_stub(g);
             if (fix_kind[i] == 2) {
                 // Change LEA to MOV and use the stub's GOT slot.
@@ -199,6 +216,13 @@ void write_elf(char *path) {
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 5) put(code, fix_site[i], fix_symbol[i] + data_bias, 4);
+        if (fix_kind[i] == 26) {
+            long dg = fix_symbol[i];
+            if (global_value_defined(dg) && g_kind[dg] != GLOBAL_FUNCTION) {
+                long target = g_address[dg] >= bss_base ? g_address[dg] : g_address[dg] + data_bias;
+                put(code, fix_site[i], target - text_base - fix_site[i] - 4, 4);
+            }
+        }
         i = i + 1;
     }
     if (tls_size && !libc_mode && tls_fs_site)
