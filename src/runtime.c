@@ -1,4 +1,7 @@
-/* Compile Annex-G complex helpers with AtomCC itself on first use. */
+/* Compile Annex-G complex and decimal helpers with AtomCC itself on first use. */
+
+#include "decimal_helpers.h"
+#include "decimal_runtime_text.h"
 
 char runtime_source_1[] =
 "union __atom_uf { float f; unsigned int u; };\n"
@@ -291,10 +294,24 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     long saved_ir = dump_ir;
     dump_ir = 0;
     long start_pos = source_size;
-    append_runtime_source(runtime_source_1);
-    append_runtime_source(runtime_source_2);
-    append_runtime_source(runtime_source_3);
-    append_runtime_source(runtime_source_4);
+    if (decimal_runtime_needed) {
+        long part = 0;
+        while (part < DECIMAL_ENGINE_PARTS) {
+            append_runtime_source(decimal_engine_part(part));
+            part = part + 1;
+        }
+        part = 0;
+        while (part < DECIMAL_WRAPPER_PARTS) {
+            append_runtime_source(decimal_wrapper_part(part));
+            part = part + 1;
+        }
+    }
+    if (runtime_needed) {
+        append_runtime_source(runtime_source_1);
+        append_runtime_source(runtime_source_2);
+        append_runtime_source(runtime_source_3);
+        append_runtime_source(runtime_source_4);
+    }
     source[source_size] = 0;
     source_size = source_size + 1;
     cursor = start_pos;
@@ -307,26 +324,47 @@ void runtime_translation_unit(long definitions, long definitions_end) {
         helper_global[i] = 1;
         i = i + 1;
     }
-    i = 1;
-    while (i <= globals) {
-        if (named(g_name[i], g_len[i], "__atom_mul_f")) runtime_helpers[0] = i;
-        else if (named(g_name[i], g_len[i], "__atom_mul_d")) runtime_helpers[1] = i;
-        else if (named(g_name[i], g_len[i], "__atom_mul_l")) runtime_helpers[2] = i;
-        else if (named(g_name[i], g_len[i], "__atom_div_f")) runtime_helpers[3] = i;
-        else if (named(g_name[i], g_len[i], "__atom_div_d")) runtime_helpers[4] = i;
-        else if (named(g_name[i], g_len[i], "__atom_div_l")) runtime_helpers[5] = i;
-        i = i + 1;
+    if (runtime_needed) {
+        i = 1;
+        while (i <= globals) {
+            if (named(g_name[i], g_len[i], "__atom_mul_f")) runtime_helpers[0] = i;
+            else if (named(g_name[i], g_len[i], "__atom_mul_d")) runtime_helpers[1] = i;
+            else if (named(g_name[i], g_len[i], "__atom_mul_l")) runtime_helpers[2] = i;
+            else if (named(g_name[i], g_len[i], "__atom_div_f")) runtime_helpers[3] = i;
+            else if (named(g_name[i], g_len[i], "__atom_div_d")) runtime_helpers[4] = i;
+            else if (named(g_name[i], g_len[i], "__atom_div_l")) runtime_helpers[5] = i;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 6) {
+            if (!runtime_helpers[i]) fail("missing complex runtime helper");
+            i = i + 1;
+        }
     }
-    i = 0;
-    while (i < 6) {
-        if (!runtime_helpers[i]) fail("missing complex runtime helper");
-        i = i + 1;
+    if (decimal_runtime_needed) {
+        long id = 0;
+        while (id < DEC_HELPER_COUNT) {
+            char *hname = dec_helper_name(id);
+            long found = 0;
+            long j = 1;
+            while (j <= globals) {
+                if (g_kind[j] == GLOBAL_FUNCTION && named(g_name[j], g_len[j], hname)) {
+                    found = j;
+                    break;
+                }
+                j = j + 1;
+            }
+            if (!found) fail("missing decimal runtime helper");
+            runtime_dec_helpers[id] = found;
+            id = id + 1;
+        }
     }
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 10) {
             long k = fix_symbol[i];
-            fix_symbol[i] = runtime_helpers[k];
+            if (k < 100) fix_symbol[i] = runtime_helpers[k];
+            else fix_symbol[i] = runtime_dec_helpers[k - 100];
             fix_kind[i] = 4;
         }
         i = i + 1;

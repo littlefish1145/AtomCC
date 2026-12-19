@@ -2416,4 +2416,195 @@ reject 'subscript requires a pointer' "$work/broken.c"
 echo 'int f(void){ double _Complex z = 1.0; return z +; }' > "$work/broken.c"
 reject 'expected an expression' "$work/broken.c"
 
+cat > "$work/decimal.c" <<'SRC'
+#include <float.h>
+#include <stdarg.h>
+_Static_assert(sizeof(_Decimal32) == 4 && _Alignof(_Decimal32) == 4, "d32");
+_Static_assert(sizeof(_Decimal64) == 8 && _Alignof(_Decimal64) == 8, "d64");
+_Static_assert(sizeof(_Decimal128) == 16 && _Alignof(_Decimal128) == 16, "d128");
+_Static_assert(_Generic(1.0df, _Decimal32: 1, default: 0) == 1, "g32");
+_Static_assert(_Generic(1.0dd, _Decimal64: 1, default: 0) == 1, "g64");
+_Static_assert(_Generic(1.0dl, _Decimal128: 1, default: 0) == 1, "g128");
+_Static_assert(_Generic(1.0df + 1.0dd, _Decimal64: 1, default: 0) == 1, "gconv");
+_Static_assert(DEC32_MANT_DIG == 7 && DEC64_MANT_DIG == 16 && DEC128_MANT_DIG == 34, "fh");
+_Static_assert(DEC_EVAL_METHOD == 2 && DEC32_MAX_EXP == 97 && DEC64_MIN_EXP == (-382), "fh2");
+#ifndef __STDC_IEC_60559_DFP__
+#error decimal floating macro missing
+#endif
+constexpr _Decimal64 c1 = 0.1dd + 0.2dd;
+static_assert(c1 == 0.3dd, "c1");
+constexpr _Decimal32 c2 = 1.5df * 2.0df;
+static_assert(c2 == 3.0df, "c2");
+constexpr _Decimal64 c3 = 1.0dd / 3.0dd;
+static_assert(c3 > 0.333333333333333dd && c3 < 0.333333333333334dd, "c3");
+constexpr int c5 = (0.0dd && 1) + (1.0dd || 0) + !0.0dd;
+static_assert(c5 == 2, "c5");
+constexpr _Decimal64 cz = {};
+static_assert(cz == 0.0dd, "cz");
+_Decimal64 g = 1.5dd + 2.25dd;
+_Decimal32 g32 = 9.999999e96df;
+_Decimal128 g128 = 1.0dl + 2.0dl;
+_Decimal64 ga[2] = {1.0dd, 2.0dd};
+struct DW { char c; _Decimal64 d; };
+struct DW gs = {'x', 3.5dd};
+_Decimal64 dadd64(_Decimal64 a, _Decimal64 b) { return a + b; }
+_Decimal128 dadd128(_Decimal128 a, _Decimal128 b) { return a + b; }
+_Decimal32 dadd32(_Decimal32 a, _Decimal32 b) { return a + b; }
+_Decimal64 v64(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    _Decimal64 a = va_arg(ap, _Decimal64);
+    _Decimal64 b = va_arg(ap, _Decimal64);
+    va_end(ap);
+    return a + b;
+}
+_Decimal128 v128(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    _Decimal128 a = va_arg(ap, _Decimal128);
+    _Decimal128 b = va_arg(ap, _Decimal128);
+    va_end(ap);
+    return a + b;
+}
+_Decimal32 v32(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    _Decimal32 a = va_arg(ap, _Decimal32);
+    _Decimal32 b = va_arg(ap, _Decimal32);
+    va_end(ap);
+    return a + b;
+}
+int main(void) {
+    _Decimal64 a = 0.1dd, b = 0.2dd;
+    if (a + b != 0.3dd || 1.5dd * 2.0dd != 3.0dd || 1.0dd / 3.0dd != c3) return 1;
+    if (1.0dd - 0.25dd != 0.75dd || (-1.5dd) * 2.0dd != -3.0dd) return 2;
+    if (g != 3.75dd || g128 != 3.0dl || g32 != 9.999999e96df) return 3;
+    if (ga[0] != 1.0dd || ga[1] != 2.0dd || gs.c != 'x' || gs.d != 3.5dd) return 4;
+    if (dadd64(1.5dd, 2.25dd) != 3.75dd || dadd128(1.0dl, 2.0dl) != 3.0dl) return 5;
+    if (dadd32(1.5df, 2.5df) != 4.0df) return 6;
+    if (v64(0, 1.25dd, 2.75dd) != 4.0dd || v128(0, 1.5dl, 2.5dl) != 4.0dl) return 7;
+    if (v32(0, 1.5df, 2.25df) != 3.75df) return 8;
+    _Decimal64 z = 2.0dd;
+    z *= 3.0dd; if (z != 6.0dd) return 9;
+    z /= 4.0dd; if (z != 1.5dd) return 10;
+    z -= 0.5dd; if (z != 1.0dd) return 11;
+    z += 2; if (z != 3.0dd) return 12;
+    z++; if (z != 4.0dd) return 13;
+    --z; if (z != 3.0dd) return 14;
+    if (-z != -3.0dd || +z != 3.0dd || (!z) != 0) return 15;
+    if ((_Decimal64)3 != 3.0dd || (_Decimal32)(_Decimal64)2.5dd != 2.5df) return 16;
+    if ((double)3.5dd != 3.5 || (float)2.5df != 2.5f) return 17;
+    if ((_Decimal64)1.5 != 1.5dd || (_Decimal128)0.5 != 0.5dl) return 18;
+    if ((long)-12.9dd != -12 || (unsigned long)18.9dd != 18) return 19;
+    if ((_Bool)0.0dd || !(_Bool)0.1dd) return 20;
+    _Decimal64 t = 1 ? 2.0dd : 3.0dd;
+    if (t != 2.0dd || (0 ? 2.0dd : 3) != 3.0dd) return 21;
+    _Decimal64 m = 1.0dd;
+    if (m < 2.0dd == 0 || m <= 1.0dd == 0 || m > 2.0dd != 0 || m >= 1.0dd == 0) return 22;
+    if (m == 1.0dd == 0 || m != 1.0dd != 0 || m != 1.0df) return 23;
+    if ((_Decimal64)42.9 == 42.0dd || (int)(_Decimal64)42.9 != 42) return 24;
+    if (!(1.0dd / 0.0dd > 1.0e300dd) || !(0.0dd / 0.0dd != 0.0dd / 0.0dd)) return 25;
+    auto az = a + b;
+    typeof(m) tz = 4.0dd;
+    if (az != 0.3dd || tz != 4.0dd) return 26;
+    _Static_assert(_Generic((const _Decimal64)m, _Decimal64: 1, default: 0) == 1, "qualified");
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/decimal.c" -o "$work/decimal"
+    status_is 42 "$work/decimal"
+done
+
+cat > "$work/dx-lib.c" <<'SRC'
+#include <stdarg.h>
+_Decimal32 dadd32(_Decimal32 a, _Decimal32 b) { return a + b; }
+_Decimal64 dadd64(_Decimal64 a, _Decimal64 b) { return a + b; }
+_Decimal64 dmul64(_Decimal64 a, _Decimal64 b) { return a * b; }
+_Decimal64 ddiv64(_Decimal64 a, _Decimal64 b) { return a / b; }
+_Decimal128 dadd128(_Decimal128 a, _Decimal128 b) { return a + b; }
+_Decimal64 dmix(_Decimal64 a, long n, int m) { return a + n - m; }
+_Decimal64 v64(int n, ...) {
+    va_list ap; va_start(ap, n);
+    _Decimal64 a = va_arg(ap, _Decimal64);
+    _Decimal64 b = va_arg(ap, _Decimal64);
+    va_end(ap);
+    return a + b;
+}
+_Decimal128 v128(int n, ...) {
+    va_list ap; va_start(ap, n);
+    _Decimal128 a = va_arg(ap, _Decimal128);
+    _Decimal128 b = va_arg(ap, _Decimal128);
+    va_end(ap);
+    return a + b;
+}
+_Decimal32 v32(int n, ...) {
+    va_list ap; va_start(ap, n);
+    _Decimal32 a = va_arg(ap, _Decimal32);
+    _Decimal32 b = va_arg(ap, _Decimal32);
+    va_end(ap);
+    return a + b;
+}
+_Decimal64 many(_Decimal64 a, _Decimal64 b, _Decimal64 c, _Decimal64 d,
+                _Decimal64 e, _Decimal64 f, _Decimal64 g, _Decimal64 h, _Decimal64 i) {
+    return a + b + c + d + e + f + g + h + i;
+}
+SRC
+cat > "$work/dx-main.c" <<'SRC'
+_Decimal32 dadd32(_Decimal32, _Decimal32);
+_Decimal64 dadd64(_Decimal64, _Decimal64);
+_Decimal64 dmul64(_Decimal64, _Decimal64);
+_Decimal64 ddiv64(_Decimal64, _Decimal64);
+_Decimal128 dadd128(_Decimal128, _Decimal128);
+_Decimal64 dmix(_Decimal64, long, int);
+_Decimal64 v64(int, ...);
+_Decimal128 v128(int, ...);
+_Decimal32 v32(int, ...);
+_Decimal64 many(_Decimal64, _Decimal64, _Decimal64, _Decimal64, _Decimal64,
+                _Decimal64, _Decimal64, _Decimal64, _Decimal64);
+int main(void) {
+    if (dadd32(1.5df, 2.5df) != 4.0df) return 1;
+    _Decimal64 a = 1.5dd, b = 2.25dd;
+    if (dadd64(a, b) != 3.75dd || dmul64(a, b) != 3.375dd) return 2;
+    if (ddiv64(a, b) != (2.0dd / 3.0dd)) return 3;
+    if (dadd128(1.0dl, 2.0dl) != 3.0dl) return 4;
+    if (dmix(1.5dd, 10, 2) != 9.5dd) return 5;
+    if (v64(0, 1.25dd, 2.75dd) != 4.0dd) return 6;
+    if (v128(0, 1.5dl, 2.5dl) != 4.0dl) return 7;
+    if (v32(0, 1.5df, 2.25df) != 3.75df) return 8;
+    if (many(1.0dd, 2.0dd, 3.0dd, 4.0dd, 5.0dd, 6.0dd, 7.0dd, 8.0dd, 9.0dd) != 45.0dd) return 9;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/dx-lib.c" "$work/dx-main.c" -o "$work/dx"
+    status_is 42 "$work/dx"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/dx-lib.c" -o "$work/dx-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/dx-main.c" "$work/dx-lib.o" -o "$work/dx"
+        status_is 42 "$work/dx"
+        "$compiler" "$mode" -c "$work/dx-main.c" -o "$work/dx-main.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/dx-lib.c" "$work/dx-main.o" -o "$work/dx"
+        status_is 42 "$work/dx"
+    done
+fi
+echo 'int main(void){ _Decimal64 a = 1.0dd; return a + 2.0; }' > "$work/broken.c"
+reject 'cannot mix decimal and binary floating operands' "$work/broken.c"
+echo 'int main(void){ _Decimal64 a = 1.0dd, b = 2.0dd; return a % b; }' > "$work/broken.c"
+reject 'invalid decimal operator' "$work/broken.c"
+echo 'struct S { _Decimal64 d : 1; };' > "$work/broken.c"
+reject 'invalid bit-field type or alignment' "$work/broken.c"
+echo 'int main(void){ _Decimal64 a = 1.0dd; switch (a) { default: return 0; } }' > "$work/broken.c"
+reject 'switch requires an integer' "$work/broken.c"
+echo 'int main(void){ int a[2]; return a[1.0dd]; }' > "$work/broken.c"
+reject 'subscript requires integer index' "$work/broken.c"
+echo 'int main(void){ _Decimal64 z = 1.0dd; return ~z; }' > "$work/broken.c"
+reject 'invalid floating operator' "$work/broken.c"
+echo 'int main(void){ _Decimal64 z = (_Decimal64)(void *)0; return 0; }' > "$work/broken.c"
+reject 'invalid decimal conversion' "$work/broken.c"
+echo 'int main(void){ _Decimal64 z = 1.0dd; int a[z]; return 0; }' > "$work/broken.c"
+reject 'array bound requires an integer' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

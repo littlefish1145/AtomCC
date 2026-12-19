@@ -10,6 +10,8 @@ long length;
 long number;
 long ext_sign_exp;
 long literal_type;
+long decimal_hi;
+long decimal_lo;
 long token_line;
 long scan_line;
 long in_line_directive;
@@ -206,6 +208,17 @@ char *builtin_header(char *name) {
         "@LDBL_HAS_SUBNORM 1\n@LDBL_IS_IEC_60559 1\n"
         "@LDBL_EPSILON 0x1p-63L\n@LDBL_MIN 0x1p-16382L\n"
         "@LDBL_TRUE_MIN 0x1p-16445L\n@LDBL_MAX 0x1.fffffffffffffffep16383L\n"
+        "@DEC32_MANT_DIG 7\n@DEC32_MIN_EXP (-94)\n@DEC32_MAX_EXP 97\n"
+        "@DEC32_MIN 1E-95DF\n@DEC32_MAX 9.999999E96DF\n@DEC32_EPSILON 1E-6DF\n"
+        "@DEC32_SUBNORMAL_MIN 0.000001E-95DF\n@DEC32_TRUE_MIN 0.000001E-95DF\n"
+        "@DEC64_MANT_DIG 16\n@DEC64_MIN_EXP (-382)\n@DEC64_MAX_EXP 385\n"
+        "@DEC64_MIN 1E-383DD\n@DEC64_MAX 9.999999999999999E384DD\n@DEC64_EPSILON 1E-15DD\n"
+        "@DEC64_SUBNORMAL_MIN 0.000000000000001E-383DD\n@DEC64_TRUE_MIN 0.000000000000001E-383DD\n"
+        "@DEC128_MANT_DIG 34\n@DEC128_MIN_EXP (-6142)\n@DEC128_MAX_EXP 6145\n"
+        "@DEC128_MIN 1E-6143DL\n@DEC128_MAX 9.999999999999999999999999999999999E6144DL\n"
+        "@DEC128_EPSILON 1E-33DL\n@DEC128_SUBNORMAL_MIN 0.000000000000000000000000000000001E-6143DL\n"
+        "@DEC128_TRUE_MIN 0.000000000000000000000000000000001E-6143DL\n"
+        "@DEC_EVAL_METHOD 2\n"
         "#endif\n";
     if (equal(name, "complex.h")) return
         "#ifndef __ATOM_COMPLEX\n@__ATOM_COMPLEX\n@__STDC_VERSION_COMPLEX_H__ 202311L\n"
@@ -631,6 +644,14 @@ long complex_of(long t) {
     return TY_CEXT;
 }
 
+long decimal_type(long t) {
+    return t >= TY_DEC32 && t <= TY_DEC128;
+}
+
+long decimal_kind(long t) {
+    return t - TY_DEC32;
+}
+
 /* Normalize the input digits by exact binary shifts in their original radix.
  * Keep a guard digit and the remaining tail for round-to-nearest-even. */
 long real_token(void) {
@@ -676,8 +697,28 @@ long real_token(void) {
     long single = 0;
     long extended = 0;
     long imaginary = 0;
+    long decimal = -1;
     while (alpha(source[p])) {
         long suffix = source[p] | 32;
+        long next = source[p + 1];
+        if (!hex && (source[p] == 'd' || source[p] == 'D')) {
+            if (single || extended || imaginary || decimal >= 0) fail("unsupported floating suffix");
+            if (source[p] == 'd') {
+                if (next == 'f') decimal = 0;
+                else if (next == 'd') decimal = 1;
+                else if (next == 'l') decimal = 2;
+                else fail("unsupported floating suffix");
+            } else {
+                if (next == 'F') decimal = 0;
+                else if (next == 'D') decimal = 1;
+                else if (next == 'L') decimal = 2;
+                else fail("unsupported floating suffix");
+            }
+            p = p + 2;
+            if (alpha(source[p]) || digit(source[p]) < 10 || source[p] == 39)
+                fail("unsupported floating suffix");
+            break;
+        }
         if (suffix == 'f') {
             if (single || extended) fail("unsupported floating suffix");
             single = 1;
@@ -694,6 +735,47 @@ long real_token(void) {
     }
     if (digit(source[p]) < 10 || source[p] == 39) fail("unsupported floating suffix");
     cursor = p;
+    if (decimal >= 0) {
+        long frac = end - point;
+        long q0 = exponent - frac;
+        long s = first;
+        while (s < end && !d[s]) s = s + 1;
+        struct __atom_dec x;
+        x.sign = 0;
+        x.kind = 0;
+        x.exp = q0;
+        x.len = 0;
+        if (s < end) {
+            long prec = __atom_dec_prec(decimal);
+            long n = end - s;
+            long keep = n;
+            if (keep > prec + 2) keep = prec + 2;
+            long i = 0;
+            while (i < keep) {
+                x.d[keep - 1 - i] = (unsigned char)d[s + i];
+                i = i + 1;
+            }
+            x.len = keep;
+            x.exp = q0 + (n - keep);
+            long sticky = 0;
+            i = s + keep;
+            while (i < end) {
+                if (d[i]) sticky = 1;
+                i = i + 1;
+            }
+            __atom_dec_finish(decimal, &x, sticky ? 1 : 0);
+            if (x.kind == 1) fail("floating constant out of range");
+        } else __atom_dec_finish(decimal, &x, 0);
+        unsigned long hi;
+        unsigned long lo;
+        __atom_dec_encode(decimal, &x, &hi, &lo);
+        decimal_hi = (long)hi;
+        decimal_lo = (long)lo;
+        literal_type = TY_DEC32 + decimal;
+        number = 0;
+        ext_sign_exp = 0;
+        return NUM;
+    }
     long bits = single ? 23 : extended ? 63 : 52;
     long bias = single ? 127 : extended ? 16383 : 1023;
     if (extended) ext_sign_exp = 0;
@@ -917,7 +999,7 @@ long scan(void) {
 void scan_expanded(void);
 
 long have_lookahead;
-long lookahead_fields[7];
+long lookahead_fields[9];
 
 void token_fields(long *fields, long restore) {
     if (restore) {
@@ -928,6 +1010,8 @@ void token_fields(long *fields, long restore) {
         literal_type = fields[4];
         input_line = fields[5];
         ext_sign_exp = fields[6];
+        decimal_hi = fields[7];
+        decimal_lo = fields[8];
     } else {
         fields[0] = token;
         fields[1] = start;
@@ -936,6 +1020,8 @@ void token_fields(long *fields, long restore) {
         fields[4] = literal_type;
         fields[5] = input_line;
         fields[6] = ext_sign_exp;
+        fields[7] = decimal_hi;
+        fields[8] = decimal_lo;
     }
 }
 
@@ -959,7 +1045,7 @@ void next(void) {
 
 long peek_token(void) {
     if (!have_lookahead) {
-        long saved[7];
+        long saved[9];
         token_fields(saved, 0);
         next();
         token_fields(lookahead_fields, 0);

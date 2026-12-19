@@ -1,4 +1,5 @@
 #include "atom.h"
+#include "decimal_helpers.h"
 
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
 
@@ -13,6 +14,8 @@ long g_type[4096];
 int g_signature[4096];
 long runtime_helpers[8];
 long runtime_needed;
+long runtime_dec_helpers[128];
+long decimal_runtime_needed;
 char helper_global[4096];
 long signature_count;
 int signature_result[4096];
@@ -254,6 +257,9 @@ long width(long type) {
     if (type == TY_CFLOAT) return 8;
     if (type == TY_CDOUBLE) return 16;
     if (type == TY_CEXT) return 32;
+    if (type == TY_DEC32) return 4;
+    if (type == TY_DEC64) return 8;
+    if (type == TY_DEC128) return 16;
     if (floating(type)) return type == TY_FLOAT ? 4 : 8;
     if (type == TY_VA) return 24;
     if (bitint(type)) {
@@ -435,7 +441,8 @@ long alias_type(void) {
 
 long typename(void) {
     return qualifier() || integer_specifier() || word("float") || word("double") || word("void") ||
-           word("bool") || word("_Bool") || word("_Complex") || word("typeof") || word("typeof_unqual") ||
+           word("bool") || word("_Bool") || word("_Complex") || word("_Decimal32") ||
+           word("_Decimal64") || word("_Decimal128") || word("typeof") || word("typeof_unqual") ||
            word("enum") || word("struct") || word("union") || alias_type();
 }
 
@@ -503,7 +510,10 @@ long type_specifier(void) {
         if (keyword("_Complex")) fail("duplicate _Complex");
         return qualify(complex_of(real), q | read_qualifiers());
     }
-    if (integer_specifier()) t = integer_specifiers(&q);
+    if (keyword("_Decimal32")) t = TY_DEC32;
+    else if (keyword("_Decimal64")) t = TY_DEC64;
+    else if (keyword("_Decimal128")) t = TY_DEC128;
+    else if (integer_specifier()) t = integer_specifiers(&q);
     else if (keyword("float")) t = TY_FLOAT;
     else if (keyword("double")) {
         q = q | read_qualifiers();
@@ -663,7 +673,7 @@ long array_bound(long dynamic);
 /* In a parameter, (name) groups a declarator but (type) starts a prototype. */
 long grouped_name(void) {
     if (peek_token() != ID) return 0;
-    long saved[7];
+    long saved[9];
     token_fields(saved, 0);
     token_fields(lookahead_fields, 1);
     long group = !typename();
@@ -828,7 +838,7 @@ long narrow_bits(long t, long value) {
 }
 
 void normalize_type(long t) {
-    if (floating(t) || complex_type(t)) return;
+    if (floating(t) || complex_type(t) || decimal_type(t)) return;
     if (bitint(t) && precision(t) != width(t) * 8) {
         long shift = 64 - precision(t);
         bytes(0xe0c148, 3);
@@ -839,7 +849,7 @@ void normalize_type(long t) {
 }
 
 void load_type(long t) {
-    if (plain(t) == TY_EXT || complex_type(plain(t))) return;
+    if (plain(t) == TY_EXT || complex_type(plain(t)) || decimal_type(plain(t))) return;
     load(width(t), unsigned_type(t) || t == TY_FLOAT);
     if (bitint(t)) normalize_type(t);
 }
@@ -897,7 +907,7 @@ void rvalue(void) {
         lvalue = 0;
     }
     if (function_type(result)) result = result + TY_POINTER;
-    if (lvalue == 2 && ((result != TY_EXT && !complex_type(result)) || constant_context)) {
+    if (lvalue == 2 && ((result != TY_EXT && !complex_type(result) && !decimal_type(result)) || constant_context)) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
@@ -1504,6 +1514,43 @@ void complex_write(long at, long t, long i) {
     }
 }
 
+unsigned long decimal_const_hi[4096];
+unsigned long decimal_const_lo[4096];
+long decimal_const_count;
+
+long decimal_const_store(unsigned long hi, unsigned long lo) {
+    if (decimal_const_count >= 4095) fail("decimal constant capacity exceeded");
+    decimal_const_count = decimal_const_count + 1;
+    decimal_const_hi[decimal_const_count] = hi;
+    decimal_const_lo[decimal_const_count] = lo;
+    return decimal_const_count;
+}
+
+void decimal_const_load(long t, long idx, unsigned long *hi, unsigned long *lo) {
+    (void)t;
+    if (idx < 1 || idx > decimal_const_count) fail("invalid decimal constant");
+    *hi = decimal_const_hi[idx];
+    *lo = decimal_const_lo[idx];
+}
+
+void decimal_write(long at, long t, long idx) {
+    unsigned long hi;
+    unsigned long lo;
+    decimal_const_load(t, idx, &hi, &lo);
+    long n = width(t);
+    long i = 0;
+    while (i < n) {
+        data[at - data_base + i] = 0;
+        i = i + 1;
+    }
+    if (t == TY_DEC32) put(data, at - data_base, lo, 4);
+    else if (t == TY_DEC64) put(data, at - data_base, lo, 8);
+    else {
+        put(data, at - data_base, lo, 8);
+        put(data, at - data_base + 8, hi, 8);
+    }
+}
+
 /* For unsigned results above INT64_MAX, remove 2^63 before truncation
  * and restore the high bit afterwards. */
 void ext_truncate(long t) {
@@ -1761,7 +1808,7 @@ void complex_convert_runtime(long from, long to_cx) {
         return;
     }
     if (!width(from) || aggregate(from) || from >= TY_POINTER ||
-        from == TY_NULL || from == TY_VA)
+        from == TY_NULL || from == TY_VA || decimal_type(from))
         fail("invalid complex conversion");
     long dest = reserve_frame(to_cx, 0);
     if (from != comp) fp_convert(from, comp);
@@ -1866,9 +1913,355 @@ void complex_binary(long op, long lhs, long rhs) {
     result = c;
 }
 
+long dec_arith_id(long op, long kind) {
+    if (op == '+') return kind == 0 ? DH_ADD32 : kind == 1 ? DH_ADD64 : DH_ADD128;
+    if (op == '-') return kind == 0 ? DH_SUB32 : kind == 1 ? DH_SUB64 : DH_SUB128;
+    if (op == '*') return kind == 0 ? DH_MUL32 : kind == 1 ? DH_MUL64 : DH_MUL128;
+    return kind == 0 ? DH_DIV32 : kind == 1 ? DH_DIV64 : DH_DIV128;
+}
+
+long dec_cmp_id(long op, long kind) {
+    if (op == EQ) return kind == 0 ? DH_EQ32 : kind == 1 ? DH_EQ64 : DH_EQ128;
+    if (op == NE) return kind == 0 ? DH_NE32 : kind == 1 ? DH_NE64 : DH_NE128;
+    if (op == '<') return kind == 0 ? DH_LT32 : kind == 1 ? DH_LT64 : DH_LT128;
+    if (op == '>') return kind == 0 ? DH_GT32 : kind == 1 ? DH_GT64 : DH_GT128;
+    if (op == LE) return kind == 0 ? DH_LE32 : kind == 1 ? DH_LE64 : DH_LE128;
+    return kind == 0 ? DH_GE32 : kind == 1 ? DH_GE64 : DH_GE128;
+}
+
+long dec_truth_id(long kind) {
+    if (kind == 0) return DH_TRUTH32;
+    if (kind == 1) return DH_TRUTH64;
+    return DH_TRUTH128;
+}
+
+long dec_inc_id(long kind, long dec) {
+    if (!dec) {
+        if (kind == 0) return DH_INC32;
+        if (kind == 1) return DH_INC64;
+        return DH_INC128;
+    }
+    if (kind == 0) return DH_DEC32;
+    if (kind == 1) return DH_DEC64;
+    return DH_DEC128;
+}
+
+long dec_conv_id(long from_kind, long to_kind) {
+    if (from_kind == 0 && to_kind == 1) return DH_C32_64;
+    if (from_kind == 0 && to_kind == 2) return DH_C32_128;
+    if (from_kind == 1 && to_kind == 0) return DH_C64_32;
+    if (from_kind == 1 && to_kind == 2) return DH_C64_128;
+    if (from_kind == 2 && to_kind == 0) return DH_C128_32;
+    return DH_C128_64;
+}
+
+long dec_from_int_id(long kind, long uns) {
+    if (uns) return kind == 0 ? DH_U2D32 : kind == 1 ? DH_U2D64 : DH_U2D128;
+    return kind == 0 ? DH_I2D32 : kind == 1 ? DH_I2D64 : DH_I2D128;
+}
+
+long dec_from_bin_id(long kind, long from) {
+    if (from == TY_FLOAT) return kind == 0 ? DH_F2D32 : kind == 1 ? DH_F2D64 : DH_F2D128;
+    if (from == TY_DOUBLE) return kind == 0 ? DH_D2D32 : kind == 1 ? DH_D2D64 : DH_D2D128;
+    return kind == 0 ? DH_L2D32 : kind == 1 ? DH_L2D64 : DH_L2D128;
+}
+
+long dec_to_bin_id(long kind, long to) {
+    if (to == TY_FLOAT) return kind == 0 ? DH_32TOF : kind == 1 ? DH_64TOF : DH_128TOF;
+    if (to == TY_DOUBLE) return kind == 0 ? DH_32TOD : kind == 1 ? DH_64TOD : DH_128TOD;
+    return kind == 0 ? DH_32TOLD : kind == 1 ? DH_64TOLD : DH_128TOLD;
+}
+
+long dec_to_int_id(long kind, long uns) {
+    if (uns) return kind == 0 ? DH_32TOU : kind == 1 ? DH_64TOU : DH_128TOU;
+    return kind == 0 ? DH_32TOI : kind == 1 ? DH_64TOI : DH_128TOI;
+}
+
+void mov_rdi_rax(void) {
+    bytes(0xc78948, 3);
+}
+
+void mov_rsi_rax(void) {
+    bytes(0xc68948, 3);
+}
+
+void dec_call(long id) {
+    decimal_runtime_needed = 1;
+    long pad = depth & 1;
+    if (pad) change_stack(8);
+    long site = jump(0xe8);
+    relocation(10, 100 + id, site);
+    if (pad) change_stack(-8);
+}
+
+/* Source value in RAX, target representation address in RAX. */
+void decimal_convert_runtime(long from, long to) {
+    from = plain(from);
+    to = plain(to);
+    if (from == to) return;
+    if (decimal_type(to)) {
+        long kind = decimal_kind(to);
+        long dest = reserve_frame(to, 0);
+        mov_rdi_rax();
+        if (decimal_type(from)) {
+            local_address(dest);
+            mov_rsi_rax();
+            dec_call(dec_conv_id(decimal_kind(from), kind));
+        } else if (from == TY_FLOAT || from == TY_DOUBLE) {
+            local_address(dest);
+            mov_rsi_rax();
+            dec_call(dec_from_bin_id(kind, from));
+        } else if (from == TY_EXT) {
+            local_address(dest);
+            mov_rsi_rax();
+            dec_call(dec_from_bin_id(kind, from));
+        } else if (from < TY_POINTER && from != TY_NULL && from != TY_VA &&
+                   width(from) && !aggregate(from)) {
+            local_address(dest);
+            mov_rsi_rax();
+            dec_call(dec_from_int_id(kind, unsigned_type(from)));
+        } else fail("invalid decimal conversion");
+        local_address(dest);
+        return;
+    }
+    long kind = decimal_kind(from);
+    if (to == TY_BOOL) {
+        mov_rdi_rax();
+        dec_call(dec_truth_id(kind));
+        return;
+    }
+    long temp = reserve_frame(TY_LONG, 0);
+    mov_rdi_rax();
+    local_address(temp);
+    mov_rsi_rax();
+    if (to == TY_FLOAT) {
+        dec_call(dec_to_bin_id(kind, TY_FLOAT));
+        local_address(temp);
+        load(4, 1);
+    } else if (to == TY_DOUBLE) {
+        dec_call(dec_to_bin_id(kind, TY_DOUBLE));
+        local_address(temp);
+        load(8, 0);
+    } else if (to == TY_EXT) {
+        dec_call(dec_to_bin_id(kind, TY_EXT));
+        local_address(temp);
+    } else if (to < TY_POINTER && to != TY_NULL && to != TY_VA &&
+               width(to) && !aggregate(to)) {
+        dec_call(dec_to_int_id(kind, unsigned_type(to)));
+        frame_operand(0x8b48, 2, temp);
+        normalize_type(to);
+    } else fail("invalid decimal conversion");
+}
+
+long decimal_cast_const(long from, long to, long n) {
+    from = plain(from);
+    to = plain(to);
+    struct __atom_dec x;
+    if (decimal_type(from)) {
+        unsigned long hi;
+        unsigned long lo;
+        decimal_const_load(from, n, &hi, &lo);
+        __atom_dec_decode(decimal_kind(from), hi, lo, &x);
+    } else if (from == TY_FLOAT) {
+        __atom_dec_from_ld(decimal_type(to) ? decimal_kind(to) : 0,
+                           (long double)fp_value(TY_FLOAT, n), &x);
+    } else if (from == TY_DOUBLE) {
+        __atom_dec_from_ld(decimal_type(to) ? decimal_kind(to) : 0,
+                           (long double)fp_value(TY_DOUBLE, n), &x);
+    } else if (from == TY_EXT) {
+        __atom_dec_from_ld(decimal_type(to) ? decimal_kind(to) : 0, ext_value(TY_EXT, n), &x);
+    } else if (from < TY_POINTER && from != TY_NULL && from != TY_VA &&
+               width(from) && !aggregate(from)) {
+        if (unsigned_type(from)) __atom_dec_from_uint(decimal_type(to) ? decimal_kind(to) : 0, (unsigned long)n, &x);
+        else __atom_dec_from_sint(decimal_type(to) ? decimal_kind(to) : 0, n, &x);
+    } else fail("invalid decimal conversion");
+    if (decimal_type(to)) {
+        long kind = decimal_kind(to);
+        __atom_dec_finish(kind, &x, 0);
+        unsigned long hi;
+        unsigned long lo;
+        __atom_dec_encode(kind, &x, &hi, &lo);
+        return decimal_const_store(hi, lo);
+    }
+    long kind = decimal_kind(from);
+    if (to == TY_BOOL) return __atom_dec_truth(&x);
+    if (to == TY_FLOAT) return fp_pack(TY_FLOAT, (double)__atom_dec_to_float(kind, &x));
+    if (to == TY_DOUBLE) return fp_pack(TY_DOUBLE, __atom_dec_to_double(kind, &x));
+    if (to == TY_EXT) return ext_pack(__atom_dec_to_ld(kind, &x));
+    if (to < TY_POINTER && to != TY_NULL && to != TY_VA && width(to) && !aggregate(to)) {
+        long v;
+        if (unsigned_type(to)) v = (long)__atom_dec_to_uint(kind, &x);
+        else v = __atom_dec_to_sint(kind, &x);
+        return narrow_bits(to, v);
+    }
+    fail("invalid decimal conversion");
+    return 0;
+}
+
+long decimal_const_truth(long t, long idx) {
+    unsigned long hi;
+    unsigned long lo;
+    struct __atom_dec x;
+    decimal_const_load(t, idx, &hi, &lo);
+    __atom_dec_decode(decimal_kind(t), hi, lo, &x);
+    return __atom_dec_truth(&x);
+}
+
+void decimal_validate(long a, long b) {
+    a = plain(a);
+    b = plain(b);
+    if (!width(a) || !width(b) || aggregate(a) || aggregate(b) ||
+        a >= TY_POINTER || b >= TY_POINTER || a == TY_NULL || b == TY_NULL ||
+        a == TY_VA || b == TY_VA || complex_type(a) || complex_type(b))
+        fail("invalid decimal operand");
+    if ((decimal_type(a) && floating(b)) || (decimal_type(b) && floating(a)))
+        fail("cannot mix decimal and binary floating operands");
+}
+
+void decimal_const_operand(long type, long val, long kind, struct __atom_dec *x) {
+    type = plain(type);
+    if (decimal_type(type)) {
+        unsigned long hi;
+        unsigned long lo;
+        decimal_const_load(type, val, &hi, &lo);
+        __atom_dec_decode(decimal_kind(type), hi, lo, x);
+        if (decimal_kind(type) != kind) __atom_dec_finish(kind, x, 0);
+    } else if (floating(type)) {
+        long double v;
+        if (type == TY_FLOAT) v = (long double)fp_value(TY_FLOAT, val);
+        else if (type == TY_DOUBLE) v = (long double)fp_value(TY_DOUBLE, val);
+        else v = ext_value(TY_EXT, val);
+        __atom_dec_from_ld(kind, v, x);
+    } else if (unsigned_type(type)) {
+        __atom_dec_from_uint(kind, (unsigned long)val, x);
+    } else {
+        __atom_dec_from_sint(kind, val, x);
+    }
+}
+
+long decimal_fold_binary(long op, long at, long av, long bt, long bv, long *out_type) {
+    decimal_validate(at, bt);
+    if (!decimal_type(at) && !decimal_type(bt)) fail("invalid decimal operand");
+    if (op != '+' && op != '-' && op != '*' && op != '/' &&
+        op != EQ && op != NE && op != '<' && op != '>' && op != LE && op != GE)
+        fail("invalid decimal operator");
+    long kind = 0;
+    if (decimal_type(at) && decimal_kind(at) > kind) kind = decimal_kind(at);
+    if (decimal_type(bt) && decimal_kind(bt) > kind) kind = decimal_kind(bt);
+    struct __atom_dec x;
+    struct __atom_dec y;
+    struct __atom_dec r;
+    decimal_const_operand(at, av, kind, &x);
+    decimal_const_operand(bt, bv, kind, &y);
+    if (op == '+' || op == '-' || op == '*' || op == '/') {
+        if (op == '+') __atom_dec_add(kind, &x, &y, &r);
+        else if (op == '-') __atom_dec_sub(kind, &x, &y, &r);
+        else if (op == '*') __atom_dec_mul(kind, &x, &y, &r);
+        else __atom_dec_div(kind, &x, &y, &r);
+        unsigned long hi;
+        unsigned long lo;
+        __atom_dec_encode(kind, &r, &hi, &lo);
+        *out_type = TY_DEC32 + kind;
+        return decimal_const_store(hi, lo);
+    }
+    int c = __atom_dec_cmp(&x, &y);
+    long truth = 0;
+    if (op == EQ) truth = c == 0;
+    else if (op == NE) truth = c != 0;
+    else if (op == '<') truth = c == -1;
+    else if (op == '>') truth = c == 1;
+    else if (op == LE) truth = c == -1 || c == 0;
+    else truth = c == 1 || c == 0;
+    *out_type = TY_INT;
+    return truth;
+}
+
+void decimal_truth_runtime(long t) {
+    mov_rdi_rax();
+    dec_call(dec_truth_id(decimal_kind(t)));
+}
+
+void decimal_prepare_side(long from, long kind, long raw_slot, long *ptr_slot) {
+    from = plain(from);
+    long target = TY_DEC32 + kind;
+    long pslot = reserve_frame(TY_LONG, 0);
+    *ptr_slot = pslot;
+    if (decimal_type(from) && from == target) {
+        frame_operand(0x8b48, 2, raw_slot);
+        store_at(8, 1, pslot);
+        return;
+    }
+    if (decimal_type(from)) {
+        frame_operand(0x8b48, 2, raw_slot);
+        mov_rdi_rax();
+        long dest = reserve_frame(target, 0);
+        local_address(dest);
+        mov_rsi_rax();
+        dec_call(dec_conv_id(decimal_kind(from), kind));
+        local_address(dest);
+        store_at(8, 1, pslot);
+        return;
+    }
+    if (floating(from)) {
+        frame_operand(0x8b48, 2, raw_slot);
+        mov_rdi_rax();
+        long dest = reserve_frame(target, 0);
+        local_address(dest);
+        mov_rsi_rax();
+        dec_call(dec_from_bin_id(kind, from));
+        local_address(dest);
+        store_at(8, 1, pslot);
+        return;
+    }
+    frame_operand(0x8b48, 2, raw_slot);
+    mov_rdi_rax();
+    long dest = reserve_frame(target, 0);
+    local_address(dest);
+    mov_rsi_rax();
+    dec_call(dec_from_int_id(kind, unsigned_type(from)));
+    local_address(dest);
+    store_at(8, 1, pslot);
+}
+
+void decimal_binary(long op, long lhs, long rhs) {
+    decimal_validate(lhs, rhs);
+    if (!decimal_type(lhs) && !decimal_type(rhs)) fail("invalid decimal operand");
+    if (op != '+' && op != '-' && op != '*' && op != '/' &&
+        op != EQ && op != NE && op != '<' && op != '>' && op != LE && op != GE)
+        fail("invalid decimal operator");
+    long kind = 0;
+    if (decimal_type(lhs) && decimal_kind(lhs) > kind) kind = decimal_kind(lhs);
+    if (decimal_type(rhs) && decimal_kind(rhs) > kind) kind = decimal_kind(rhs);
+    long lraw = reserve_frame(TY_LONG, 0);
+    long rraw = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, rraw);
+    mov_rax_rcx();
+    store_at(8, 1, lraw);
+    long lptr = 0;
+    long rptr = 0;
+    decimal_prepare_side(lhs, kind, lraw, &lptr);
+    decimal_prepare_side(rhs, kind, rraw, &rptr);
+    frame_operand(0x8b48, 2, lptr);
+    mov_rdi_rax();
+    frame_operand(0x8b48, 2, rptr);
+    mov_rsi_rax();
+    if (op == '+' || op == '-' || op == '*' || op == '/') {
+        long dest = reserve_frame(TY_DEC32 + kind, 0);
+        local_address(dest);
+        bytes(0xc28948, 3);
+        dec_call(dec_arith_id(op, kind));
+        local_address(dest);
+        result = TY_DEC32 + kind;
+    } else {
+        dec_call(dec_cmp_id(op, kind));
+        result = TY_INT;
+    }
+}
+
 long null_constant(void) {
     return result == TY_NULL || (result < TY_POINTER && !floating(result) &&
-        !complex_type(result) && width(result) && constant_end == pc && !constant_value);
+        !complex_type(result) && !decimal_type(result) &&
+        width(result) && constant_end == pc && !constant_value);
 }
 
 long pointer_common(long a, long b) {
@@ -1891,7 +2284,7 @@ void convert_value(long to, long explicit_cast) {
         long from = plain(result);
         if (to == TY_VOID || !width(to) || !width(from) || aggregate(to) || aggregate(from) ||
             to >= TY_POINTER || from >= TY_POINTER || to == TY_NULL || from == TY_NULL ||
-            to == TY_VA || from == TY_VA)
+            to == TY_VA || from == TY_VA || decimal_type(to) || decimal_type(from))
             fail("invalid complex conversion");
         if (constant_context && constant_end == pc && from != to) {
             long value = complex_cast_const(from, to, constant_value);
@@ -1900,6 +2293,22 @@ void convert_value(long to, long explicit_cast) {
         } else if (from != to) {
             if (complex_type(to)) complex_convert_runtime(from, to);
             else real_from_complex_runtime(from, to);
+        }
+        result = to;
+        return;
+    }
+    if (decimal_type(to) || decimal_type(result)) {
+        long from = plain(result);
+        if (to == TY_VOID || !width(to) || !width(from) || aggregate(to) || aggregate(from) ||
+            to >= TY_POINTER || from >= TY_POINTER || to == TY_NULL || from == TY_NULL ||
+            to == TY_VA || from == TY_VA || complex_type(to) || complex_type(from))
+            fail("invalid decimal conversion");
+        if (constant_context && constant_end == pc && from != to) {
+            long value = decimal_cast_const(from, to, constant_value);
+            erase_code(constant_start);
+            immediate(value);
+        } else if (from != to) {
+            decimal_convert_runtime(from, to);
         }
         result = to;
         return;
@@ -1977,8 +2386,9 @@ long array_bound(long dynamic) {
         mark_output(mark);
         expression(1);
         rvalue();
-        if (!width(result) || floating(result) || complex_type(result) || aggregate(result) ||
-            result >= TY_POINTER || result == TY_NULL) fail("array bound requires an integer");
+        if (!width(result) || floating(result) || complex_type(result) || decimal_type(result) ||
+            aggregate(result) || result >= TY_POINTER || result == TY_NULL)
+            fail("array bound requires an integer");
         if (constant_end != pc || constant_start != mark[0]) {
             long slot = reserve_frame(TY_LONG, 0);
             store_at(8, 1, slot);
@@ -2309,7 +2719,21 @@ void primary(void) {
         result = TY_BOOL;
     } else if (token == NUM) {
         result = literal_type;
-        if (complex_type(result)) {
+        if (decimal_type(result)) {
+            long ct = result;
+            if (constant_context) {
+                immediate(decimal_const_store((unsigned long)decimal_hi, (unsigned long)decimal_lo));
+            } else {
+                long address = allocate(width(ct), alignment(ct), 1);
+                if (ct == TY_DEC32) put(data, address - data_base, decimal_lo, 4);
+                else if (ct == TY_DEC64) put(data, address - data_base, decimal_lo, 8);
+                else {
+                    put(data, address - data_base, decimal_lo, 8);
+                    put(data, address - data_base + 8, decimal_hi, 8);
+                }
+                object_address(data_base - address - 1, address);
+            }
+        } else if (complex_type(result)) {
             long ct = result;
             long comp = complex_part(ct);
             if (constant_context) {
@@ -2444,6 +2868,26 @@ void increment(long op, long post) {
         byte(0x58);
         copy_object(width(t));
         if (post) local_address(old);
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (decimal_type(result)) {
+        long t = result;
+        long obj = reserve_frame(TY_LONG, 0);
+        store_at(8, 1, obj);
+        long old = 0;
+        if (post) {
+            old = reserve_frame(t, 0);
+            copy_rax_to_frame(width(t), old);
+        }
+        frame_operand(0x8b48, 2, obj);
+        mov_rdi_rax();
+        mov_rsi_rax();
+        dec_call(dec_inc_id(decimal_kind(t), op == DEC));
+        if (post) local_address(old);
+        else frame_operand(0x8b48, 2, obj);
+        result = t;
         lvalue = 0;
         array_size = 0;
         return;
@@ -2661,8 +3105,8 @@ void postfix(void) {
         push();
         expression_list();
         rvalue();
-        if (!width(result) || floating(result) || complex_type(result) || result >= TY_POINTER ||
-            aggregate(result) || result == TY_NULL)
+        if (!width(result) || floating(result) || complex_type(result) || decimal_type(result) ||
+            result >= TY_POINTER || aggregate(result) || result == TY_NULL)
             fail("subscript requires integer index");
         expect(']');
         pop(0x59);
@@ -2800,6 +3244,68 @@ void unary_inner(void) {
         rvalue();
         if (!width(result) || aggregate(result) || ((result >= TY_POINTER || result == TY_NULL) && op != '!'))
             fail("invalid unary operand");
+        if (decimal_type(result)) {
+            long t = result;
+            long k = decimal_kind(t);
+            if (constant_context && constant_end == pc) {
+                unsigned long hi;
+                unsigned long lo;
+                struct __atom_dec x;
+                decimal_const_load(t, constant_value, &hi, &lo);
+                __atom_dec_decode(k, hi, lo, &x);
+                if (op == '!') {
+                    long truth = !__atom_dec_truth(&x);
+                    erase_code(constant_start);
+                    immediate(truth);
+                    result = TY_INT;
+                    return;
+                }
+                if (op == '+') return;
+                if (op == '~') fail("invalid floating operator");
+                __atom_dec_neg(&x);
+                __atom_dec_encode(k, &x, &hi, &lo);
+                long idx = decimal_const_store(hi, lo);
+                erase_code(constant_start);
+                immediate(idx);
+                result = t;
+                return;
+            }
+            if (op == '!') {
+                decimal_truth_runtime(t);
+                bytes(0xc08548, 3);
+                condition(0x94);
+                result = TY_INT;
+                return;
+            }
+            if (op == '+') return;
+            if (op == '~') fail("invalid floating operator");
+            long dest = reserve_frame(t, 0);
+            copy_rax_to_frame(width(t), dest);
+            if (t == TY_DEC32) {
+                load(4, 1);
+                bytes(0xf8ba0f, 3);
+                byte(31);
+                store_at(4, 1, dest);
+            } else if (t == TY_DEC64) {
+                load(8, 0);
+                byte(0x48);
+                bytes(0xf8ba0f, 3);
+                byte(63);
+                store_at(8, 1, dest);
+            } else {
+                local_address(dest + 8);
+                load(8, 0);
+                byte(0x48);
+                bytes(0xf8ba0f, 3);
+                byte(63);
+                store_at(8, 1, dest + 8);
+            }
+            local_address(dest);
+            result = t;
+            lvalue = 0;
+            array_size = 0;
+            return;
+        }
         if (complex_type(result)) {
             long t = result;
             if (constant_context && constant_end == pc) {
@@ -2995,8 +3501,8 @@ void expression_inner(long min) {
             if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
                 fail("modification of const object");
             lhs = plain(lhs);
-            long direct_store = lhs != TY_EXT && !complex_type(lhs) && !field && optimize &&
-                                op == '=' && address_end == pc && !aggregate(lhs);
+            long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
+                                !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
             long offset = address_offset;
             if (direct_store) erase_code(address_start);
             else push();
@@ -3023,7 +3529,7 @@ void expression_inner(long min) {
                 if (!direct_store) pop(0x59);
                 if (field) write_field(field);
                 else if (lhs == TY_EXT) copy_object(10);
-                else if (complex_type(lhs)) copy_object(width(lhs));
+                else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
                 else store_at(width(lhs), direct_store, offset);
             }
         } else if (op == '?') {
@@ -3032,6 +3538,7 @@ void expression_inner(long min) {
             if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
             if (floating(lhs)) fp_truth(lhs);
             else if (complex_type(lhs)) complex_truth_runtime(lhs);
+            else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
             long otherwise = branch(0);
             expression_list();
             rvalue();
@@ -3052,7 +3559,25 @@ void expression_inner(long min) {
                 result = pointer_common(on_true, result);
             } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
                        result != TY_NULL && width(on_true) && width(result)) {
-                if (complex_type(on_true) || complex_type(result)) {
+                if (decimal_type(on_true) || decimal_type(result)) {
+                    if (aggregate(on_true) || aggregate(result) ||
+                        complex_type(on_true) || complex_type(result) ||
+                        (decimal_type(on_true) && floating(result)) ||
+                        (decimal_type(result) && floating(on_true)))
+                        fail("incompatible conditional operands");
+                    long kind = 0;
+                    if (decimal_type(on_true) && decimal_kind(on_true) > kind) kind = decimal_kind(on_true);
+                    if (decimal_type(result) && decimal_kind(result) > kind) kind = decimal_kind(result);
+                    long common = TY_DEC32 + kind;
+                    if (result != common) decimal_convert_runtime(result, common);
+                    if (on_true != common) {
+                        long skip = jump(0xe9);
+                        patch(end, pc);
+                        decimal_convert_runtime(on_true, common);
+                        end = skip;
+                    }
+                    result = common;
+                } else if (complex_type(on_true) || complex_type(result)) {
                     if (aggregate(on_true) || aggregate(result) || !width(on_true) || !width(result))
                         fail("incompatible conditional operands");
                     long t = complex_common_part(on_true, result);
@@ -3092,11 +3617,13 @@ void expression_inner(long min) {
                 long lhs_truth = 0;
                 long begin = constant_start;
                 if (known) {
-                    if (complex_type(lhs)) lhs_truth = !complex_truth_const(lhs, constant_value);
+                    if (complex_type(lhs)) lhs_truth = complex_truth_const(lhs, constant_value);
+                    else if (decimal_type(lhs)) lhs_truth = decimal_const_truth(lhs, constant_value);
                     else lhs_truth = constant_value != 0;
                 } else {
                     if (floating(lhs)) fp_truth(lhs);
                     else if (complex_type(lhs)) complex_truth_runtime(lhs);
+                    else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
                 }
                 long skip = (lhs_truth != 0) == (op == OR);
                 long mark[7];
@@ -3110,10 +3637,12 @@ void expression_inner(long min) {
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
                 if (floating(result)) fp_truth(result);
                 else if (complex_type(result)) complex_truth_runtime(result);
+                else if (decimal_type(result)) decimal_truth_runtime(result);
                 long right_const = constant_end == pc && constant_start == begin && result < TY_POINTER;
                 long right_truth = 0;
                 if (right_const) {
-                    if (complex_type(result)) right_truth = !complex_truth_const(result, constant_value);
+                    if (complex_type(result)) right_truth = complex_truth_const(result, constant_value);
+                    else if (decimal_type(result)) right_truth = decimal_const_truth(result, constant_value);
                     else right_truth = constant_value != 0;
                 }
                 if (known && (skip || right_const)) {
@@ -3189,11 +3718,11 @@ long scalar_constant(long target) {
     long saved = constant_context;
     constant_context = 1;
     expression(1);
-    if (floating(target) || complex_type(target)) convert(target);
+    if (floating(target) || complex_type(target) || decimal_type(target)) convert(target);
     else rvalue();
     constant_context = saved;
     if (!width(result) || result >= TY_POINTER || aggregate(result) ||
-        result == TY_NULL || (!target && (floating(result) || complex_type(result))) ||
+        result == TY_NULL || (!target && (floating(result) || complex_type(result) || decimal_type(result))) ||
         constant_end != pc || constant_start != mark[0])
         fail("expected a supported integer constant expression");
     long value = constant_value;
@@ -3230,9 +3759,10 @@ long constexpr_value(long t) {
         fail("constexpr requires a supported integer type");
     if (empty_initializer()) {
         if (complex_type(t)) return complex_pack(t, 0.0L, 0.0L);
+        if (decimal_type(t)) return decimal_const_store(0, 0);
         return 0;
     }
-    if (floating(t) || complex_type(t)) return scalar_constant(t);
+    if (floating(t) || complex_type(t) || decimal_type(t)) return scalar_constant(t);
     long value = integer_constant();
     if (!integer_fits(value, result, t)) fail("constexpr initializer is out of range");
     return value;
@@ -3324,7 +3854,8 @@ long aggregate_specifier(long is_union) {
             if (accept(':')) {
                 long base = plain(field);
                 if (requested || declarator_count || !field_size || base >= TY_POINTER ||
-                    aggregate(base) || floating(base) || complex_type(base) || base == TY_NULL || base == TY_VA)
+                    aggregate(base) || floating(base) || complex_type(base) || decimal_type(base) ||
+                    base == TY_NULL || base == TY_VA)
                     fail("invalid bit-field type or alignment");
                 long name = declarator_name;
                 long len = declarator_length;
@@ -3593,7 +4124,7 @@ void init_store(long t, long at) {
     if (t == TY_EXT) {
         init_destination(at);
         copy_object(10);
-    } else if (complex_type(t)) {
+    } else if (complex_type(t) || decimal_type(t)) {
         init_destination(at);
         copy_object(width(t));
     } else if (at < 0) store_at(width(t), 1, at);
@@ -3823,7 +4354,7 @@ void initializer(long t, long count, long at) {
         long value = 0;
         if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
             if (t == TY_NULL) fail("expected nullptr_t value");
-            value = scalar_constant(floating(t) || complex_type(t) ? t : 0);
+            value = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
         }
         if (callback && value) fail("expected a function address or null pointer");
         if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
@@ -3831,6 +4362,7 @@ void initializer(long t, long count, long at) {
         if (t == TY_EXT) {
             ext_write(at, value);
         } else if (complex_type(t)) complex_write(at, t, value);
+        else if (decimal_type(t)) decimal_write(at, t, value);
         else put(data, at - data_base, value, width(t));
         return;
     }
@@ -4029,6 +4561,12 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
             complex_write(address, ct, value);
             object_address(data_base - address - 1, address);
             init_store(ct, l_offset[i]);
+        } else if (decimal_type(plain(t))) {
+            long dt = plain(t);
+            long address = allocate(width(dt), alignment(dt), 1);
+            decimal_write(address, dt, value);
+            object_address(data_base - address - 1, address);
+            init_store(dt, l_offset[i]);
         } else {
             immediate(value);
             store_at(width(t), 1, l_offset[i]);
@@ -4182,6 +4720,7 @@ void test(void) {
     if (!width(result) || aggregate(result)) fail("invalid condition");
     if (floating(result)) fp_truth(result);
     else if (complex_type(result)) complex_truth_runtime(result);
+    else if (decimal_type(result)) decimal_truth_runtime(result);
 }
 
 void loop_body(long target) {
@@ -4207,7 +4746,8 @@ void patch_breaks(long base) {
 void switch_statement(void) {
     expect('(');
     test();
-    if (floating(result) || complex_type(result) || result >= TY_POINTER || result == TY_NULL)
+    if (floating(result) || complex_type(result) || decimal_type(result) ||
+        result >= TY_POINTER || result == TY_NULL)
         fail("switch requires an integer");
     long t = promote(result);
     expect(')');
@@ -4277,7 +4817,20 @@ void statement_inner(void) {
             else if (aggregate(return_type)) finish_return();
             else {
                 convert(return_type);
-                if (complex_type(return_type)) {
+                if (decimal_type(return_type)) {
+                    if (return_type == TY_DEC32) {
+                        load(4, 1);
+                        fp_bits(TY_FLOAT, 0, 0xc0);
+                    } else if (return_type == TY_DEC64) {
+                        load(8, 0);
+                        fp_bits(TY_DOUBLE, 0, 0xc0);
+                    } else {
+                        byte(0x0f);
+                        byte(0x10);
+                        byte(0x00);
+                    }
+                }
+                else if (complex_type(return_type)) {
                     if (return_type == TY_CFLOAT) {
                         load(8, 0);
                         fp_bits(TY_DOUBLE, 0, 0xc0);
@@ -4589,7 +5142,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             g_const[g] = 1;
             g_value[g] = init;
         } else if (accept('=')) {
-            if (t == TY_EXT || complex_type(t) || (n && token == STR) ||
+            if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
                 (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
                 g_address[g] = allocate(bytes_count, align, 1);
                 initializer(t, n, g_address[g]);
@@ -4600,7 +5153,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
                 else {
                     if (t == TY_NULL) fail("expected nullptr_t value");
-                    init = scalar_constant(floating(t) || complex_type(t) ? t : 0);
+                    init = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
                     if (t >= TY_POINTER && init) fail("invalid implicit pointer conversion");
                 }
                 if (scalar_base(t) == TY_BOOL) init = init != 0;
@@ -4609,6 +5162,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         g_address[g] = allocate(bytes_count, align, init != 0);
         if (init && t == TY_EXT) ext_write(g_address[g], init);
         else if (init && complex_type(t)) complex_write(g_address[g], t, init);
+        else if (init && decimal_type(t)) decimal_write(g_address[g], t, init);
         else if (init) put(data, g_address[g] - data_base, init, size);
     }
     return 0;
