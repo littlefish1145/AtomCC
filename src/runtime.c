@@ -1,5 +1,7 @@
 /* Compile Annex-G complex and decimal helpers with AtomCC itself on first use. */
 
+#include "atom.h"
+#include "decimal_core.h"
 #include "decimal_helpers.h"
 #include "decimal_runtime_text.h"
 

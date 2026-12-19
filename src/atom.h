@@ -49,4 +49,13 @@
 #define TY_POINTER 32768
 #define MAX_ARGS 16
 
+struct BinaryIR {
+    int op, lhs, rhs, flags;
+    long left_end, left_start, left_value, right_value;
+};
+
+enum GlobalKind : unsigned char {
+    GLOBAL_OBJECT = 1, GLOBAL_FUNCTION, GLOBAL_ARRAY, GLOBAL_TYPEDEF, GLOBAL_ENUMERATOR
+};
+
 #endif

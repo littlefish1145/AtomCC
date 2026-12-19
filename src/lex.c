@@ -1,4 +1,5 @@
 #include "atom.h"
+#include "decimal_core.h"
 #include "header_text.h"
 
 /* Tokens above ASCII. Identifiers are slices of the original source. */

@@ -1,4 +1,5 @@
 /* Shared storage and Linux I/O. The seed build declares syscall via unistd.h. */
+#include "atom.h"
 char source[1048576];
 long source_size;
 char *input_name;

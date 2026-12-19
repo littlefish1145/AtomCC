@@ -1,4 +1,5 @@
 /* ELF64 ET_REL. Code offsets omit the space reserved for executable headers. */
+#include "atom.h"
 char object_strings[1048576];
 char object_symbols[98328];
 char object_relas[393216];

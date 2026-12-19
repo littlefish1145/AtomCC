@@ -1,4 +1,5 @@
 #include "atom.h"
+#include "decimal_core.h"
 #include "decimal_helpers.h"
 
 #define ST_STATIC 1
@@ -8,11 +9,8 @@ extern long libc_mode;
 
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
 
-enum GlobalKind : unsigned char {
-    GLOBAL_OBJECT = 1, GLOBAL_FUNCTION, GLOBAL_ARRAY, GLOBAL_TYPEDEF, GLOBAL_ENUMERATOR
-};
-
 long globals;
+long tu_base;
 long g_name[4096];
 long g_len[4096];
 long g_type[4096];
@@ -89,6 +87,8 @@ char const_member[2048];
 char aggregate_union[2048];
 char aggregate_started[2048];
 int aggregate_first[2048];
+int agg_tag_name[2048];
+int agg_tag_len[2048];
 long member_count;
 int member_name[16384];
 int member_len[16384];
@@ -159,13 +159,39 @@ long same(long p, long len, long q, long n) {
     return identifier_equal(p, len, q, n);
 }
 
-long global(long p, long n) {
-    long i = 1;
-    while (i <= globals) {
+long current_global(long p, long n) {
+    long i = globals;
+    while (i > tu_base) {
         if (same(p, n, g_name[i], g_len[i])) return i;
-        i = i + 1;
+        i = i - 1;
     }
     return 0;
+}
+
+long external_global(long p, long n) {
+    long i = tu_base;
+    while (i) {
+        if (same(p, n, g_name[i], g_len[i])) {
+            long k = g_kind[i];
+            if ((k == GLOBAL_OBJECT || k == GLOBAL_ARRAY || k == GLOBAL_FUNCTION) &&
+                !g_static[i])
+                return i;
+        }
+        i = i - 1;
+    }
+    return 0;
+}
+
+long global(long p, long n) {
+    long g = current_global(p, n);
+    if (g) return g;
+    return external_global(p, n);
+}
+
+long declaration_global(long p, long n, long internal) {
+    long g = current_global(p, n);
+    if (g || internal) return g;
+    return external_global(p, n);
 }
 
 long new_global(long p, long n, long type) {
@@ -213,6 +239,10 @@ long array_type(long t) {
     return t >= TY_ARRAY && t < TY_QUAL;
 }
 
+long compat_pair_a[64];
+long compat_pair_b[64];
+long compat_depth;
+
 long compatible_type(long a, long b) {
     if (a == b) return 1;
     if (a / TY_POINTER != b / TY_POINTER) return 0;
@@ -223,6 +253,50 @@ long compatible_type(long a, long b) {
         long y = bound[b - TY_ARRAY];
         if (x > 0 && y > 0 && x != y) return 0;
         return compatible_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
+    }
+    if (aggregate(a) && aggregate(b)) {
+        long ia = a - TY_AGGREGATE;
+        long ib = b - TY_AGGREGATE;
+        if (aggregate_union[ia] != aggregate_union[ib] ||
+            aggregate_size[ia] != aggregate_size[ib] ||
+            aggregate_align[ia] != aggregate_align[ib])
+            return 0;
+        if (agg_tag_len[ia] || agg_tag_len[ib]) {
+            if (agg_tag_len[ia] != agg_tag_len[ib] ||
+                !same(agg_tag_name[ia], agg_tag_len[ia],
+                      agg_tag_name[ib], agg_tag_len[ib]))
+                return 0;
+        }
+        long d = 0;
+        while (d < compat_depth) {
+            if (compat_pair_a[d] == a && compat_pair_b[d] == b) return 1;
+            d = d + 1;
+        }
+        if (compat_depth >= 64) return 0;
+        compat_pair_a[compat_depth] = a;
+        compat_pair_b[compat_depth] = b;
+        compat_depth = compat_depth + 1;
+        long ok = 1;
+        long ma = aggregate_first[ia];
+        long mb = aggregate_first[ib];
+        while (ma && mb) {
+            if (member_len[ma] != member_len[mb] ||
+                (member_len[ma] && !same(member_name[ma], member_len[ma],
+                                         member_name[mb], member_len[mb])) ||
+                member_offset[ma] != member_offset[mb] ||
+                member_bits[ma] != member_bits[mb] ||
+                member_shift[ma] != member_shift[mb] ||
+                member_array[ma] != member_array[mb] ||
+                !compatible_type(member_type[ma], member_type[mb])) {
+                ok = 0;
+                break;
+            }
+            ma = member_next[ma];
+            mb = member_next[mb];
+        }
+        if (ma || mb) ok = 0;
+        compat_depth = compat_depth - 1;
+        return ok;
     }
     if (a >= TY_ENUM && b >= TY_ENUM) return 0;
     return scalar_base(a) == scalar_base(b);
@@ -4138,11 +4212,6 @@ long precedence(long op) {
     return 0;
 }
 
-struct BinaryIR {
-    int op, lhs, rhs, flags;
-    long left_end, left_start, left_value, right_value;
-};
-
 void binary_ir(struct BinaryIR *inst);
 void lower_binary(long op, long lhs, long rhs);
 
@@ -4178,7 +4247,7 @@ void expression_inner(long min) {
                 expression(p);
             }
             if (aggregate(lhs)) {
-                if (plain(result) != lhs) fail("incompatible aggregate assignment");
+                if (!compatible_type(plain(result), plain(lhs))) fail("incompatible aggregate assignment");
                 rvalue();
                 pop(0x59);
                 copy_object(width(lhs));
@@ -4208,7 +4277,7 @@ void expression_inner(long min) {
             expression(p);
             rvalue();
             if (aggregate(on_true) || aggregate(result)) {
-                if (on_true != result) fail("incompatible conditional aggregate operands");
+                if (!compatible_type(plain(on_true), plain(result))) fail("incompatible conditional aggregate operands");
             } else if (true_null && result >= TY_POINTER) {
                 /* The pointer type is already in result. */
             } else if (on_true >= TY_POINTER && null_constant()) {
@@ -4959,6 +5028,11 @@ long aggregate_specifier(long is_union) {
             tag_type[tag_count] = t;
         }
     }
+    if (n) {
+        long tag_index = t - TY_AGGREGATE;
+        agg_tag_name[tag_index] = p;
+        agg_tag_len[tag_index] = (int)n;
+    }
     if (!accept('{')) return t;
     long index = t - TY_AGGREGATE;
     if (aggregate_started[index]) fail("duplicate struct or union definition");
@@ -5563,7 +5637,7 @@ void initializer(long t, long count, long at) {
     }
     expression(1);
     if (aggregate(t)) {
-        if (plain(result) != t) fail("incompatible aggregate initializer");
+        if (!compatible_type(plain(result), plain(t))) fail("incompatible aggregate initializer");
         rvalue();
         pop(0x59);
         copy_object(width(t));
@@ -6452,7 +6526,8 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         signature = t - TY_FUNCTION;
         t = signature_result[signature];
     }
-    long g = global(pos, len);
+    long internal = alias || (storage & ST_STATIC) ? 1 : 0;
+    long g = declaration_global(pos, len, internal);
     long previous = g != 0;
     if (!g) {
         g = new_global(pos, len, t);

@@ -1,12 +1,6 @@
 /* Shared IEEE 754-2008 BID decimal engine for constants and runtime helpers. */
 
-struct __atom_dec {
-    int sign;
-    int kind; /* 0 finite, 1 infinity, 2 quiet NaN, 3 signaling NaN */
-    int exp;
-    int len;
-    unsigned char d[12200]; /* little-endian decimal digits */
-};
+#include "decimal_core.h"
 
 void __atom_dec_muldigits(unsigned char *d, int *plen, unsigned long mul) {
     unsigned long carry = 0;

@@ -1,4 +1,5 @@
 /* Linux/glibc dynamic imports. Calls use eager GOT relocations. */
+#include "atom.h"
 long libc_mode;
 long imports;
 long import_symbol[4096];

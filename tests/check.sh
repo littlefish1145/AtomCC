@@ -1943,10 +1943,8 @@ int main(void) {
     return pair(1,2,3,4,5,p,10L,q,r,&last);
 }
 SRC
-# The native driver shares tag definitions across its inputs.
-sed '/^struct /d' "$work/va-main.c" > "$work/va-driver.c"
 for mode in -O0 -Oz; do
-    "$compiler" "$mode" "$work/va.c" "$work/va-driver.c" -o "$work/var"
+    "$compiler" "$mode" "$work/va.c" "$work/va-main.c" -o "$work/var"
     status_is 42 "$work/var"
 done
 if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
@@ -2174,11 +2172,10 @@ int main(void) {
     return 42;
 }
 SRC
-sed '/^struct Box {/d' "$work/ext-main.c" > "$work/ext-driver.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/ext-static.c" -o "$work/ext-static"
     status_is 42 "$work/ext-static"
-    "$compiler" "$mode" "$work/ext.c" "$work/ext-driver.c" -o "$work/ext"
+    "$compiler" "$mode" "$work/ext.c" "$work/ext-main.c" -o "$work/ext"
     status_is 42 "$work/ext"
 done
 if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
@@ -3310,6 +3307,57 @@ echo 'int main(void){ int f(void) { return 1; } return 0; }' > "$work/broken.c"
 reject 'function definition is not allowed here' "$work/broken.c"
 echo 'int f(void); static int f(void){return 0;} int main(void){return f();}' > "$work/broken.c"
 reject 'static declaration follows non-static declaration' "$work/broken.c"
+
+cat > "$work/tu1.c" <<'SRC'
+static int x = 10;
+static int same_name(void) { return x + 100; }
+static int hidden(void) { return 7; }
+typedef int T;
+enum En { EA = 1, EB = 2 };
+struct S { int a; };
+int shared;
+extern int cross;
+int get1(void) { return same_name() + hidden() + EA + (int)sizeof(T) + (int)sizeof(struct S); }
+int get_cross(void) { return cross; }
+int *get_shared(void) { return &shared; }
+SRC
+cat > "$work/tu2.c" <<'SRC'
+static int x = 20;
+static int same_name(void) { return x + 200; }
+typedef long T;
+enum En { EA = 5, EC = 6 };
+struct S { int a; long b; };
+int shared = 3;
+int cross = 9;
+int get2(void) { return same_name() + EA + EC + (int)sizeof(T) + (int)sizeof(struct S); }
+int get1(void);
+int get2(void);
+int get_cross(void);
+int *get_shared(void);
+int main(void) {
+    int a = get1();
+    int b = get2();
+    int c = get_cross();
+    *get_shared() = 11;
+    if (a != 110 + 7 + 1 + 4 + 4) return 1;
+    if (b != 220 + 5 + 6 + 8 + 16) return 2;
+    if (c != 9 || shared != 11) return 3;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/tu1.c" "$work/tu2.c" -o "$work/multi"
+    status_is 42 "$work/multi"
+    "$compiler" "$mode" "$work/tu2.c" "$work/tu1.c" -o "$work/multi-rev"
+    status_is 42 "$work/multi-rev"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/tu1.c" "$work/tu2.c" -o "$work/multi.o"
+        "${REFERENCE_CC:-cc}" "$work/multi.o" -o "$work/multi-linked"
+        status_is 42 "$work/multi-linked"
+    done
+fi
 
 cat > "$work/freestanding.c" <<'SRC'
 #include <setjmp.h>

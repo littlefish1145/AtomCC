@@ -1,3 +1,5 @@
+#include "atom.h"
+
 int main(int argc, char **argv) {
     long i = 1;
     long files = 0;
@@ -54,6 +56,9 @@ int main(int argc, char **argv) {
             macro_count = 0;
             parameter_used = 0;
             predefined_count = 0;
+            tu_base = globals;
+            tag_count = 0;
+            tag_base = 0;
             cursor = definitions;
             limit = definitions_end;
             space();
@@ -70,8 +75,12 @@ int main(int argc, char **argv) {
         }
         i = i + 1;
     }
-    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed))
+    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed)) {
+        tu_base = globals;
+        tag_count = 0;
+        tag_base = 0;
         runtime_translation_unit(definitions, definitions_end);
+    }
     if (dump_tokens == 2) say(1, "\n");
     input_name = 0;
     if (dump_ir) return 0;
