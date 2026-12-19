@@ -164,7 +164,7 @@ void call_signature(long symbol, long system_call, long signature) {
             } else if (argc < expected) {
                 t = signature_args[signature * MAX_ARGS + argc];
                 if (aggregate(t)) {
-                    if (result != t) fail("incompatible aggregate argument");
+                    if (plain(result) != t) fail("incompatible aggregate argument");
                     rvalue();
                 } else convert(t);
             } else {
@@ -293,9 +293,9 @@ void save_parameters(long g) {
     long argc = signature_arity[g_signature[g] - TY_FUNCTION];
     long i = 0;
     while (i < argc) {
-        args[i].fp = floating(l_type[i + 1]);
-        args[i].align = alignment(l_type[i + 1]);
-        args[i].words = arg_words(l_type[i + 1]);
+        args[i].fp = floating(plain(l_type[i + 1]));
+        args[i].align = alignment(plain(l_type[i + 1]));
+        args[i].words = arg_words(plain(l_type[i + 1]));
         i = i + 1;
     }
     long hidden = aggregate(return_type) && width(return_type) > 16;
@@ -319,7 +319,7 @@ void save_parameters(long g) {
     i = 0;
     while (i < argc) {
         long slot = args[i].reg;
-        long t = l_type[i + 1];
+        long t = plain(l_type[i + 1]);
         long offset = l_offset[i + 1];
         if (slot >= 6) xmm_mem(slot - 6, t, 0, offset);
         else if (slot >= 0) {
@@ -336,7 +336,7 @@ void save_parameters(long g) {
     while (i < argc) {
         if (args[i].reg < 0) {
             long from = 16 + args[i].stack * 8;
-            long t = l_type[i + 1];
+            long t = plain(l_type[i + 1]);
             long offset = l_offset[i + 1];
             if (aggregate(t)) {
                 abi_mem(0x8d, 6, 8, 0, from);
@@ -356,7 +356,7 @@ void save_parameters(long g) {
 }
 
 void finish_return(void) {
-    if (result != return_type) fail("incompatible aggregate return");
+    if (plain(result) != return_type) fail("incompatible aggregate return");
     rvalue();
     long size = width(return_type);
     if (size > 16) {

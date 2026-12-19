@@ -1162,6 +1162,58 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/qualified.c" <<'SRC'
+typedef int *Ptr;
+typedef const int CI;
+struct S { int n; int a[2]; };
+int get(const struct S *, int *, int);
+int get(const struct S *restrict s, int *const p, const int x) {
+    const volatile int *v = p;
+    *p += s->a[1];
+    return *v + x;
+}
+int first(const int a[restrict static 2]) { return a[0]; }
+int main(void) {
+    const struct S obj = {1, {2,3}};
+    volatile int x = 1;
+    x++;
+    typeof_unqual(x) n = x;
+    Ptr const p = &n;
+    CI *q = p;
+    const void *v = q;
+    if (!_Generic(1 ? p : q, const int *: 1, default: 0)) return 1;
+    if (v != p) return 2;
+    int array[2][2] = {{10,20}};
+    const int (*rows)[2] = array;
+    typeof_unqual((*rows)[0]) copy[2] = {1,2};
+    copy[0] += first(rows[0]);
+    if (copy[0] != 11) return 3;
+    return get(&obj, p, 37);
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/qualified.c" -o "$work/qualified"
+    status_is 42 "$work/qualified"
+done
+for code in 'struct S { const struct { int n; }; }; void f(struct S s) { s.n++; }' \
+    'void f(const int (*p)[2]) { typeof_unqual(*p) a = {}; a[0]++; }' \
+    'void f(const int *p) { *p = 1; }' 'void f(int *const p) { p++; }' \
+    'void f(int a[const 2]) { a = 0; }' 'void f(const int x) { typeof(x) y = x; y++; }' \
+    'struct S { int n; }; void f(const struct S *s) { s->n++; }' \
+    'struct S { const int a[2]; }; struct T { struct S s; }; void f(struct T t) { t = t; }'; do
+    echo "$code" > "$work/broken.c"
+    reject 'modification of const object' "$work/broken.c"
+done
+for code in 'int *f(const int *p) { return p; }' 'void f(volatile int *p) { void *v = p; }' \
+    'void f(const int (*p)[3]) { int (*q)[3] = p; }'; do
+    echo "$code" > "$work/broken.c"
+    reject 'pointer conversion discards qualifiers' "$work/broken.c"
+done
+echo 'void f(int **p) { const int **q = p; }' > "$work/broken.c"
+reject 'incompatible object pointer conversion' "$work/broken.c"
+echo 'restrict int bad;' > "$work/broken.c"
+reject 'restrict requires an object pointer' "$work/broken.c"
+
 cat > "$work/pointer-types.c" <<'SRC'
 int *pick(int flag, void *p) { return flag ? p : 0; }
 int main(void) {

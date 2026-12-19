@@ -54,6 +54,7 @@ long next_aggregate = TY_AGGREGATE + 1;
 int aggregate_size[2048];
 char aggregate_align[2048];
 char flexible[2048];
+char const_member[2048];
 char aggregate_union[2048];
 char aggregate_started[2048];
 int aggregate_first[2048];
@@ -165,10 +166,59 @@ int bound[8192];
 int array_bytes[8192];
 
 long array_type(long t) {
-    return t >= TY_ARRAY && t < TY_POINTER;
+    return t >= TY_ARRAY && t < TY_QUAL;
+}
+
+/* Qualified types occupy a separate range so that each pointer level
+ * retains its own qualifiers. Only the outer layer is lost on a load. */
+int qual_base[16384];
+char qual_bits[16384];
+long qual_count;
+
+long qualifiers(long t) {
+    if (t >= TY_QUAL && t < TY_POINTER) return qual_bits[t - TY_QUAL];
+    return 0;
+}
+
+long plain(long t) {
+    if (qualifiers(t)) return qual_base[t - TY_QUAL];
+    return t;
+}
+
+long array_of(long t, long n);
+
+long element_type(long t) {
+    while (array_type(t)) t = element[t - TY_ARRAY];
+    return t;
+}
+
+long unqualified(long t) {
+    if (array_type(t)) return array_of(unqualified(element[t - TY_ARRAY]), bound[t - TY_ARRAY]);
+    return plain(t);
+}
+
+long qualify(long t, long q) {
+    if (!q) return t;
+    if (array_type(t)) return array_of(qualify(element[t - TY_ARRAY], q), bound[t - TY_ARRAY]);
+    q = q | qualifiers(t);
+    t = plain(t);
+    if (function_type(t)) fail("qualified function type");
+    if ((q & 4) && (t < TY_POINTER || function_type(t - TY_POINTER)))
+        fail("restrict requires an object pointer");
+    long i = qual_count;
+    while (i && (qual_base[i] != t || qual_bits[i] != q)) i = i - 1;
+    if (!i) {
+        if (qual_count == 16383) fail("qualified type capacity exceeded");
+        qual_count = qual_count + 1;
+        i = qual_count;
+        qual_base[i] = t;
+        qual_bits[i] = q;
+    }
+    return TY_QUAL + i;
 }
 
 long width(long type) {
+    type = plain(type);
     if (array_type(type)) return array_bytes[type - TY_ARRAY];
     if (floating(type)) return type == TY_FLOAT ? 4 : 8;
     if (type == TY_VA) return 24;
@@ -193,7 +243,7 @@ long precision(long t) {
 }
 
 long alignment(long type) {
-    while (array_type(type)) type = element[type - TY_ARRAY];
+    type = plain(element_type(type));
     if (type == TY_VA) return 8;
     if (aggregate(type)) return aggregate_align[type - TY_AGGREGATE];
     return width(type);
@@ -217,13 +267,32 @@ long integer_specifier(void) {
            word("short") || word("int") || word("long");
 }
 
-long integer_specifiers(void) {
+long qualifier(void) {
+    return word("const") || word("volatile") || word("restrict");
+}
+
+long read_qualifiers(void) {
+    long q = 0;
+    while (qualifier()) {
+        if (word("const")) q = q | 1;
+        else if (word("volatile")) q = q | 2;
+        else q = q | 4;
+        next();
+    }
+    return q;
+}
+
+long integer_specifiers(long *q) {
     long sign = 0;
     long size = 0;
     long longs = 0;
     long has_int = 0;
     long bits = 0;
-    while (integer_specifier()) {
+    while (integer_specifier() || qualifier()) {
+        if (qualifier()) {
+            *q = *q | read_qualifiers();
+            continue;
+        }
         if (keyword("_BitInt")) {
             if (bits) fail("duplicate _BitInt");
             expect('(');
@@ -288,7 +357,7 @@ long alias_type(void) {
 }
 
 long typename(void) {
-    return integer_specifier() || word("float") || word("double") || word("void") ||
+    return qualifier() || integer_specifier() || word("float") || word("double") || word("void") ||
            word("bool") || word("_Bool") || word("typeof") || word("typeof_unqual") ||
            word("enum") || word("struct") || word("union") || alias_type();
 }
@@ -329,7 +398,6 @@ void discard_output(long *mark) {
 }
 
 long type(void);
-long array_of(long t, long n);
 
 long expression_type(void) {
     if (!array_size) return result;
@@ -340,7 +408,8 @@ long expression_type(void) {
 
 long type_specifier(void) {
     long t;
-    if (integer_specifier()) t = integer_specifiers();
+    long q = read_qualifiers();
+    if (integer_specifier()) t = integer_specifiers(&q);
     else if (keyword("float")) t = TY_FLOAT;
     else if (keyword("double")) t = TY_DOUBLE;
     else if (keyword("void")) t = TY_VOID;
@@ -348,7 +417,9 @@ long type_specifier(void) {
     else if (keyword("struct")) t = aggregate_specifier(0);
     else if (keyword("union")) t = aggregate_specifier(1);
     else if (keyword("bool") || keyword("_Bool")) t = TY_BOOL;
-    else if (keyword("typeof") || keyword("typeof_unqual")) {
+    else if (word("typeof") || word("typeof_unqual")) {
+        long strip = word("typeof_unqual");
+        next();
         descend();
         expect('(');
         if (typename()) {
@@ -363,12 +434,13 @@ long type_specifier(void) {
         }
         expect(')');
         ascend();
+        if (strip) t = plain(t);
     } else {
         t = alias_type();
         if (!t) fail("expected a supported type");
         next();
     }
-    return t;
+    return qualify(t, q | read_qualifiers());
 }
 
 void attribute_args(long close) {
@@ -422,14 +494,6 @@ long attributes(long statement_position) {
     return flags;
 }
 
-long pointer_type(long t) {
-    while (accept('*')) {
-        attributes(0);
-        t = t + TY_POINTER;
-    }
-    return t;
-}
-
 long intern_signature(long result_type, int *params, long count, long variadic) {
     long i = 1;
     while (i <= signature_count) {
@@ -457,7 +521,7 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
 
 long array_of(long t, long n) {
     long size = width(t);
-    if (aggregate(t) && flexible[t - TY_AGGREGATE]) fail("array of flexible structures");
+    if (aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE]) fail("array of flexible structures");
     if (!size || n > 2147483647 / size)
         fail("invalid array element type or size");
     long i = arrays;
@@ -484,7 +548,7 @@ void record_op(long op) {
 }
 
 void parameter_list(long bind);
-long extent(void);
+long array_bound(void);
 
 /* In a parameter, (name) groups a declarator but (type) starts a prototype. */
 long grouped_name(void) {
@@ -500,7 +564,14 @@ long grouped_name(void) {
 /* Modes: abstract, named, parameter, file-scope non-typedef. */
 void declarator_ops(long mode, long mark) {
     descend();
-    long pointers = pointer_type(0);
+    if (accept('*')) {
+        attributes(0);
+        long q = read_qualifiers();
+        declarator_ops(mode, mark);
+        record_op(-TY_POINTER - q);
+        ascend();
+        return;
+    }
     long pos = start;
     long len = 0;
     if (token == '(' && (mode == 1 || mode == 3 || peek_token() == '*' ||
@@ -531,14 +602,21 @@ void declarator_ops(long mode, long mark) {
                 tag_base = outside;
                 local_count = locals;
             }
-        } else if (peek_token() == ']') {
-            if (mode != 2 || top_op != mark) break;
+        } else if (mode == 2 && top_op == mark) {
+            /* The outer parameter array adjusts to a pointer. Bracket
+             * qualifiers apply to that pointer, not its element. */
             next();
+            long minimum = keyword("static");
+            long q = read_qualifiers();
+            if (!minimum) minimum = keyword("static");
+            if (minimum || !accept(']')) array_bound();
+            record_op(-256 - q);
+        } else {
+            if (peek_token() == ']') break;
             next();
-            record_op(0);
-        } else record_op(extent());
+            record_op(array_bound());
+        }
     }
-    if (pointers) record_op(-pointers);
     declarator_name = pos;
     declarator_length = len;
     ascend();
@@ -552,15 +630,15 @@ long declarator(long t, long mode) {
         long op = decl_ops[top_op];
         if (op <= -TY_POINTER) {
             if (t > 2147483647 + op) fail("too many pointer levels");
-            t = t - op;
+            t = qualify(t + TY_POINTER, -op - TY_POINTER);
+        } else if (op <= -256) {
+            if (!width(t)) fail("invalid array element type");
+            t = qualify(t + TY_POINTER, -256 - op);
         } else if (op < 0) {
             if (array_type(t) || function_type(t)) fail("invalid function return type");
             long flags = -op - 1;
             top_op = top_op - (flags >> 1);
-            t = intern_signature(t, decl_ops + top_op, flags >> 1, flags & 1);
-        } else if (!op) {
-            if (!width(t)) fail("invalid array element type");
-            t = t + TY_POINTER;
+            t = intern_signature(plain(t), decl_ops + top_op, flags >> 1, flags & 1);
         } else t = array_of(t, op);
     }
     return t;
@@ -629,6 +707,7 @@ void load_type(long t) {
 }
 
 void rvalue(void) {
+    result = plain(result);
     if (result == TY_VA) {
         result = TY_VA + TY_POINTER;
         lvalue = 0;
@@ -796,17 +875,24 @@ long null_constant(void) {
 
 long pointer_common(long a, long b) {
     if (a < TY_POINTER || b < TY_POINTER) return 0;
-    if (compatible_type(a, b)) return a;
+    long q = qualifiers(element_type(a - TY_POINTER)) | qualifiers(element_type(b - TY_POINTER));
+    a = unqualified(a - TY_POINTER) + TY_POINTER;
+    b = unqualified(b - TY_POINTER) + TY_POINTER;
+    if (compatible_type(a, b)) return qualify(a - TY_POINTER, q) + TY_POINTER;
     if (function_type(a - TY_POINTER) || function_type(b - TY_POINTER))
         fail("incompatible function pointer conversion");
-    if (a == TY_VOID + TY_POINTER || b == TY_VOID + TY_POINTER) return TY_VOID + TY_POINTER;
+    if (a == TY_VOID + TY_POINTER || b == TY_VOID + TY_POINTER) return qualify(TY_VOID, q) + TY_POINTER;
     fail("incompatible object pointer conversion");
     return 0;
 }
 
 void convert_value(long to, long explicit_cast) {
     rvalue();
+    to = plain(to);
     assignable(to, result);
+    if (!explicit_cast && to >= TY_POINTER && result >= TY_POINTER &&
+        (qualifiers(element_type(result - TY_POINTER)) & ~qualifiers(element_type(to - TY_POINTER))))
+        fail("pointer conversion discards qualifiers");
     if (floating(to) || floating(result)) {
         fp_convert(result, to);
         result = to;
@@ -853,7 +939,7 @@ long requested_alignment(void) {
 }
 
 long object_alignment(long t, long requested, long array) {
-    if (array && aggregate(t) && flexible[t - TY_AGGREGATE])
+    if (array && aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE])
         fail("array of flexible structures");
     long natural = alignment(t);
     if (!requested) return natural;
@@ -861,8 +947,7 @@ long object_alignment(long t, long requested, long array) {
     return requested;
 }
 
-long extent(void) {
-    if (!accept('[')) return 0;
+long array_bound(void) {
     long n = integer_constant();
     if (n <= 0 || n > 1048576) fail("expected a positive array bound");
     expect(']');
@@ -1127,6 +1212,8 @@ void primary(void) {
 }
 
 void increment(long op, long post) {
+    if (qualifiers(result) & 1) fail("modification of const object");
+    result = plain(result);
     if (lvalue != 1 || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
     if (floating(result)) {
@@ -1172,7 +1259,7 @@ long lookup_member(long t, long p, long n) {
     long m = aggregate_first[t - TY_AGGREGATE];
     while (m) {
         if (!member_len[m]) {
-            long inner = lookup_member(member_type[m], p, n);
+            long inner = lookup_member(plain(member_type[m]), p, n);
             if (inner) return inner;
         } else if (same(p, n, member_name[m], member_len[m])) return m;
         m = member_next[m];
@@ -1184,7 +1271,7 @@ void check_member(long t, long m) {
     if (member_len[m]) {
         if (lookup_member(t, member_name[m], member_len[m])) fail("duplicate member name");
     } else {
-        long child = aggregate_first[member_type[m] - TY_AGGREGATE];
+        long child = aggregate_first[plain(member_type[m]) - TY_AGGREGATE];
         while (child) {
             check_member(t, child);
             child = member_next[child];
@@ -1207,6 +1294,7 @@ void offset_expression(void) {
     expect(',');
     long offset = 0;
     do {
+        t = plain(t);
         if (!aggregate(t) || token != ID) fail("expected offsetof member");
         long m = lookup_member(t, start, length);
         if (!m) fail("unknown member");
@@ -1244,9 +1332,11 @@ void member_access(long arrow) {
     long addressable = lvalue;
     if (arrow) {
         rvalue();
-        base = base - TY_POINTER;
+        base = result - TY_POINTER;
         addressable = 1;
     }
+    long q = qualifiers(base);
+    base = plain(base);
     if (!aggregate(base) || !width(base)) fail("member access requires a complete struct or union");
     if (token != ID) fail("expected a member name");
     long m = lookup_member(base, start, length);
@@ -1266,7 +1356,13 @@ void member_access(long arrow) {
             bytes(offset, 4);
         }
     }
-    result = member_type[m];
+    long owner = member_owner[m];
+    while (owner != base) {
+        long parent = anonymous_parent[owner - TY_AGGREGATE];
+        q = q | qualifiers(member_type[parent]);
+        owner = member_owner[parent];
+    }
+    result = qualify(member_type[m], q);
     array_size = 0;
     lvalue = addressable;
     if (member_array[m]) {
@@ -1483,6 +1579,7 @@ void unary_inner(void) {
                 return;
             }
             if (count) fail("cast to array type");
+            t = plain(t);
             unary();
             rvalue();
             if (t != TY_VOID) convert_value(t, 1);
@@ -1534,6 +1631,9 @@ void expression_inner(long min) {
         long lhs = result;
         if (p == 1) {
             if (lvalue != 1) fail("assignment requires a modifiable lvalue");
+            if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
+                fail("modification of const object");
+            lhs = plain(lhs);
             long direct_store = optimize && op == '=' && address_end == pc && !aggregate(lhs);
             long offset = address_offset;
             if (direct_store) erase_code(address_start);
@@ -1551,7 +1651,7 @@ void expression_inner(long min) {
                 expression(p);
             }
             if (aggregate(lhs)) {
-                if (result != lhs) fail("incompatible aggregate assignment");
+                if (plain(result) != lhs) fail("incompatible aggregate assignment");
                 rvalue();
                 pop(0x59);
                 copy_object(width(lhs));
@@ -1804,8 +1904,9 @@ long aggregate_specifier(long is_union) {
         attributes(0);
         if (static_assertion()) continue;
         long requested = requested_alignment();
+        long q = read_qualifiers();
         long unnamed = (word("struct") || word("union")) && peek_token() == '{';
-        long specifier = type_specifier();
+        long specifier = qualify(type_specifier(), q);
         unnamed = unnamed && token == ';';
         do {
             if (last && member_array[last] < 0) fail("flexible array must be last");
@@ -1815,7 +1916,10 @@ long aggregate_specifier(long is_union) {
             field = split_array(field);
             attributes(0);
             long field_size = width(field);
-            if (aggregate(field) && flexible[field - TY_AGGREGATE]) {
+            long item = element_type(field);
+            if ((qualifiers(item) & 1) || (aggregate(plain(item)) && const_member[plain(item) - TY_AGGREGATE]))
+                const_member[index] = 1;
+            if (aggregate(plain(field)) && flexible[plain(field) - TY_AGGREGATE]) {
                 if (!is_union) fail("nested flexible structure");
                 flexible[index] = 1;
             }
@@ -1827,7 +1931,7 @@ long aggregate_specifier(long is_union) {
             member_len[m] = declarator_length;
             member_type[m] = field;
             member_owner[m] = t;
-            if (unnamed) anonymous_parent[field - TY_AGGREGATE] = m;
+            if (unnamed) anonymous_parent[plain(field) - TY_AGGREGATE] = m;
             check_member(t, m);
             long count = 0;
             if (token == '[' && peek_token() == ']') {
@@ -2050,6 +2154,7 @@ void designated_initializer(long t, long count, long at) {
         count = bound[t - TY_ARRAY];
         t = element[t - TY_ARRAY];
     }
+    t = plain(t);
     if (accept('[')) {
         long index = integer_constant();
         expect(']');
@@ -2113,6 +2218,7 @@ void initializer_list(long t, long count, long at) {
 }
 
 long char_array(long t) {
+    t = plain(t);
     return t == TY_CHAR || t == TY_UCHAR;
 }
 
@@ -2157,6 +2263,7 @@ void initializer(long t, long count, long at) {
         count = bound[t - TY_ARRAY];
         t = element[t - TY_ARRAY];
     }
+    t = plain(t);
     if (count < 0) fail("cannot initialize flexible array");
     if (count && char_array(t) && (token == STR || (token == '{' && peek_token() == STR))) {
         long braces = accept('{');
@@ -2623,12 +2730,12 @@ void parameter_list(long bind) {
             long pt = parameter_type();
             if (!argc && pt == TY_VOID && !declarator_length && token == ')') break;
             if (!width(pt) || argc >= MAX_ARGS) fail("invalid parameter list");
-            params[argc] = pt;
+            params[argc] = plain(pt);
             /* Unnamed parameters still consume their ABI slots. */
             if (bind) {
                 long l = add_local(declarator_name, declarator_length, pt, 0);
                 // Register aggregates occupy whole eightbytes on entry.
-                if (aggregate(pt)) {
+                if (aggregate(plain(pt))) {
                     frame = (frame + 7) & -8;
                     l_offset[l] = -frame;
                 }
@@ -2729,6 +2836,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         g_signature[g] = signature + TY_FUNCTION;
         g_kind[g] = GLOBAL_FUNCTION;
     } else {
+        t = plain(t);
         if (previous || !width(t)) fail("invalid global declaration");
         long offset = inferred_string(t, requested ? requested : 1);
         long n = offset < 0 ? declarator_count : dc - offset;

@@ -38,7 +38,8 @@
 #define TY_AGGREGATE 2048
 #define TY_FUNCTION 4096
 #define TY_ARRAY 8192
-#define TY_POINTER 16384
+#define TY_QUAL 16384
+#define TY_POINTER 32768
 #define MAX_ARGS 16
 
 #endif
