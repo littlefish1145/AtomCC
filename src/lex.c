@@ -1,4 +1,5 @@
 #include "atom.h"
+#include "unicode_data.h"
 
 /* Tokens above ASCII. Identifiers are slices of the original source. */
 
@@ -158,23 +159,69 @@ long parse_ucn(long *pos) {
     return (long)v;
 }
 
+long unicode_flags(long cp) {
+    if (cp < 128) {
+        if (alpha(cp)) return 3;
+        if (cp >= '0' && cp <= '9') return 2;
+        return 0;
+    }
+    long low = 0;
+    long high = sizeof(unicode_ranges) / 8;
+    while (low < high) {
+        long mid = (low + high) / 2;
+        unsigned long row = unicode_ranges[mid];
+        long first = row & 0x1fffff;
+        long last = first + ((row >> 21) & 0x1fffff);
+        if (cp < first) high = mid;
+        else if (cp > last) low = mid + 1;
+        else return row >> 42;
+    }
+    return 0;
+}
+
+long unicode_composes(long a, long b) {
+    if (a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176) return 1;
+    if (a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 &&
+        b > 0x11a7 && b < 0x11c3) return 1;
+    unsigned long pair = (unsigned long)a * 0x110000 + b;
+    long low = 0;
+    long high = sizeof(unicode_compositions) / 8;
+    while (low < high) {
+        long mid = (low + high) / 2;
+        if (unicode_compositions[mid] < pair) low = mid + 1;
+        else if (unicode_compositions[mid] > pair) high = mid;
+        else return 1;
+    }
+    return 0;
+}
+
 long identifier_scan(long p, long end) {
+    long first = 1;
+    long starter = -1;
+    long last_ccc = 0;
     while (p < end) {
-        unsigned long c = (unsigned char)source[p];
-        if (alpha((long)c) || (c >= '0' && c <= '9')) {
-            p = p + 1;
-        } else if (c >= 128) {
-            long q = p;
-            utf8_decode(&q);
+        long cp = (unsigned char)source[p];
+        long q = p + 1;
+        if (alpha(cp) || (cp >= '0' && cp <= '9')) {
+        } else if (cp >= 128) {
+            q = p;
+            cp = utf8_decode(&q);
             if (q > end) fail("invalid UTF-8 sequence");
-            p = q;
-        } else if (c == 92 && p + 1 < end &&
-                   (source[p + 1] == 'u' || source[p + 1] == 'U')) {
-            long q = p;
-            parse_ucn(&q);
+        } else if (cp == 92 && q < end && (source[q] == 'u' || source[q] == 'U')) {
+            q = p;
+            cp = parse_ucn(&q);
             if (q > end) fail("invalid universal character name");
-            p = q;
         } else break;
+        long flags = unicode_flags(cp);
+        if (!(flags & (first ? 1 : 2))) fail("invalid Unicode identifier character");
+        long ccc = flags >> 3;
+        if ((flags & 4) || (ccc && last_ccc > ccc) ||
+            (starter >= 0 && (!last_ccc || last_ccc < ccc) && unicode_composes(starter, cp)))
+            fail("identifier is not in Unicode NFC");
+        if (!ccc) starter = cp;
+        last_ccc = ccc;
+        first = 0;
+        p = q;
     }
     return p;
 }

@@ -614,6 +614,25 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/sseup"
 fi
 
+cat >"$work/nfc.c" <<'SRC'
+int café = 20;
+#define 变量 22
+int main(void) {
+    int q́ = 变量;
+    return caf\u00E9 + q\u0301;
+}
+SRC
+"$compiler" "$work/nfc.c" -o "$work/nfc"
+status_is 42 "$work/nfc"
+for name in 'e\u0301' '\u0301name' '\u0661name' 'a\u200B'; do
+    printf 'int %s;\n' "$name" >"$work/broken.c"
+    if [ "$name" = 'e\u0301' ]; then
+        reject 'identifier is not in Unicode NFC' "$work/broken.c"
+    else
+        reject 'invalid Unicode identifier character' "$work/broken.c"
+    fi
+done
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
