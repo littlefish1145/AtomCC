@@ -83,6 +83,15 @@ long next_enum = TY_ENUM;
 char enum_underlying[2048];
 char enum_fixed[2048];
 char enum_defined[2048];
+int enum_unit[2048];
+int enum_name[2048];
+int enum_name_len[2048];
+int enum_first[2048];
+long enumerator_count;
+int enumerator_name[16384];
+int enumerator_len[16384];
+long enumerator_value[16384];
+int enumerator_next[16384];
 long next_aggregate = TY_AGGREGATE + 1;
 int aggregate_size[2048];
 int aggregate_unit[2048];
@@ -227,6 +236,7 @@ long plain(long t);
 long qualifiers(long t);
 
 long compatible_aggregate(long a, long b);
+long compatible_enum(long a, long b);
 
 long compatible_type(long a, long b) {
     if (a == b) return 1;
@@ -254,6 +264,8 @@ long compatible_type(long a, long b) {
         return compatible_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
     }
     if (aggregate(a) && aggregate(b)) return compatible_aggregate(a, b);
+    if (a >= TY_ENUM && a < TY_AGGREGATE && b >= TY_ENUM && b < TY_AGGREGATE)
+        return compatible_enum(a, b);
     if (a >= TY_ENUM && b >= TY_ENUM) return 0;
     return scalar_base(a) == scalar_base(b);
 }
@@ -282,18 +294,54 @@ long compatible_aggregate(long a, long b) {
     long m = aggregate_first[x];
     long n = aggregate_first[y];
     long valid = 1;
-    while (m && n) {
-        if (!same(member_name[m], member_len[m], member_name[n], member_len[n]) ||
+    long count_a = 0;
+    long count_b = 0;
+    while (m) {
+        if (aggregate_union[x]) {
+            n = aggregate_first[y];
+            while (n && !same(member_name[m], member_len[m], member_name[n], member_len[n]))
+                n = member_next[n];
+        }
+        if (!n || !same(member_name[m], member_len[m], member_name[n], member_len[n]) ||
             member_array[m] != member_array[n] || member_bits[m] != member_bits[n] ||
             !compatible_type(member_type[m], member_type[n])) {
             valid = 0;
             break;
         }
+        count_a = count_a + 1;
         m = member_next[m];
         n = member_next[n];
     }
+    n = aggregate_first[y];
+    while (n) {
+        count_b = count_b + 1;
+        n = member_next[n];
+    }
     matching_depth = matching_depth - 1;
-    return valid && !m && !n;
+    return valid && count_a == count_b;
+}
+
+long compatible_enum(long a, long b) {
+    if (enum_unit[a] == enum_unit[b] || enum_underlying[a] != enum_underlying[b] ||
+        !same(enum_name[a], enum_name_len[a], enum_name[b], enum_name_len[b])) return 0;
+    if (!enum_defined[a] || !enum_defined[b]) return 1;
+    long x = enum_first[a];
+    long total_a = 0;
+    long total_b = 0;
+    while (x) {
+        long y = enum_first[b];
+        while (y && (!same(enumerator_name[x], enumerator_len[x], enumerator_name[y], enumerator_len[y]) ||
+                     enumerator_value[x] != enumerator_value[y])) y = enumerator_next[y];
+        if (!y) return 0;
+        total_a = total_a + 1;
+        x = enumerator_next[x];
+    }
+    x = enum_first[b];
+    while (x) {
+        total_b = total_b + 1;
+        x = enumerator_next[x];
+    }
+    return total_a == total_b;
 }
 
 long variable_array(long t) {
@@ -4837,6 +4885,9 @@ long new_enum(long p, long n, long base) {
     if (next_enum >= TY_AGGREGATE) fail("enum type capacity exceeded");
     long t = next_enum;
     next_enum = next_enum + 1;
+    enum_unit[t] = input_unit;
+    enum_name[t] = p;
+    enum_name_len[t] = n;
     enum_underlying[t] = base;
     enum_fixed[t] = base != 0;
     if (n) {
@@ -4998,6 +5049,13 @@ long aggregate_specifier(long is_union) {
 }
 
 void enumerator(long p, long n, long owner, long member, long value) {
+    if (enumerator_count == 16383) fail("enumerator capacity exceeded");
+    enumerator_count = enumerator_count + 1;
+    enumerator_name[enumerator_count] = p;
+    enumerator_len[enumerator_count] = n;
+    enumerator_value[enumerator_count] = value;
+    enumerator_next[enumerator_count] = enum_first[owner];
+    enum_first[owner] = enumerator_count;
     if (tag_base) {
         long l = add_local(p, n, member, -2);
         l_offset[l] = owner;

@@ -124,6 +124,33 @@ reject 'invalid global declaration' "$work/tag-hidden.c" "$work/tag-use.c"
 echo 'struct Node { struct Node *next; long value; }; struct Node transfer(struct Node); int main(void){return 0;}' >"$work/tag-use.c"
 reject 'conflicting global type' "$work/tag-left.c" "$work/tag-use.c"
 
+cat >"$work/compatible-left.c" <<'SRC'
+enum Choice : unsigned int { A = 20, B = 22 };
+union Payload { int number; long wide; };
+enum Choice pick(enum Choice x) { return x; }
+union Payload echo_union(union Payload x) { return x; }
+SRC
+cat >"$work/compatible-right.c" <<'SRC'
+enum Choice : unsigned int { B = 22, A = 20 };
+union Payload { long wide; int number; };
+enum Choice pick(enum Choice);
+union Payload echo_union(union Payload);
+int main(void) {
+    union Payload x = {.wide = 22};
+    return pick(A) + echo_union(x).wide;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/compatible-left.c" "$work/compatible-right.c" -o "$work/compatible"
+    status_is 42 "$work/compatible"
+    "$compiler" "$mode" "$work/compatible-right.c" "$work/compatible-left.c" -o "$work/compatible"
+    status_is 42 "$work/compatible"
+done
+echo 'enum Choice : unsigned int { A=20, B=23 }; enum Choice pick(enum Choice); int main(void){return 0;}' >"$work/type-conflict.c"
+reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.c"
+echo 'union Payload { long wide; char number; }; union Payload echo_union(union Payload); int main(void){return 0;}' >"$work/type-conflict.c"
+reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
