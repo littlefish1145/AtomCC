@@ -47,7 +47,7 @@ long parent_line[32];
 long parent_cond_floor[32];
 long cond_floor;
 char *parent_name[32];
-char include_paths[131072];
+char include_paths[135168];
 
 void horizontal_space(void) {
     while (source[cursor] == ' ' || source[cursor] == 9) cursor = cursor + 1;
@@ -98,11 +98,16 @@ long macro_lookup(long pos, long n) {
     return 0;
 }
 
+long probe_name(long p, long n) {
+    return named(p, n, "__has_include") || named(p, n, "__has_embed");
+}
+
 long macro_operand(void) {
     horizontal_space();
     long pos = cursor;
     if (!alpha(source[pos])) fail("expected a macro identifier");
     cursor = identifier_end(pos);
+    if (probe_name(pos, cursor - pos)) return -1;
     return macro_lookup(pos, cursor - pos);
 }
 
@@ -125,22 +130,10 @@ long active_cond(void) {
 
 long condition_value(void);
 
-void include_file(void) {
-    horizontal_space();
-    if (source[cursor] != 34) fail("expected a quoted include path");
-    cursor = cursor + 1;
-    long name = cursor;
-    while (cursor < limit && source[cursor] != 34 && source[cursor] != 10)
-        cursor = cursor + 1;
-    long len = cursor - name;
-    if (cursor >= limit || source[cursor] != 34 || !len) fail("invalid include path");
-    cursor = cursor + 1;
-    horizontal_space();
-    if (source[cursor] == 13) cursor = cursor + 1;
-    if (cursor < limit && source[cursor] != 10) fail("unexpected text after include path");
-    if (include_depth >= 32) fail("include nesting exceeds 32 files");
-    long i = include_depth;
-    char *path = include_paths + i * 4096;
+void file_directive(long embed);
+
+void resolve_path(char *path, long name, long len) {
+    if (!len) fail("invalid include path");
     long prefix = 0;
     if (source[name] != '/') {
         long j = 0;
@@ -161,6 +154,10 @@ void include_file(void) {
         j = j + 1;
     }
     path[prefix + len] = 0;
+}
+
+void include_file(char *path) {
+    long i = include_depth;
     parent_cursor[i] = cursor;
     parent_limit[i] = limit;
     parent_line[i] = scan_line;
@@ -280,7 +277,9 @@ void directive(void) {
     } else if (!active) {
         directive_skip();
     } else if (named(p, n, "include")) {
-        include_file();
+        file_directive(0);
+    } else if (named(p, n, "embed")) {
+        file_directive(1);
     } else if (named(p, n, "define")) {
         horizontal_space();
         long name = cursor;
@@ -305,7 +304,8 @@ void directive(void) {
         while (i < cursor && source[i] != '#') i = i + 1;
         if (i < cursor) macro_has_hash[id] = 1;
     } else if (named(p, n, "undef")) {
-        macro_len[macro_operand()] = 0;
+        long id = macro_operand();
+        if (id > 0) macro_len[id] = 0;
         directive_end();
     } else if (named(p, n, "error")) {
         fail("active #error directive");

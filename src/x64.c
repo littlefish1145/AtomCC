@@ -150,13 +150,21 @@ void load(long width, long uns) {
     }
 }
 
-/* rcx is the address, rax is the value. */
+/* Store rax into a frame slot or through rcx. */
+void store_at(long width, long frame, long offset) {
+    if (width == 2) byte(0x66);
+    if (width == 8) byte(0x48);
+    if (!width) fail("cannot store void");
+    long op = 0x89 - (width == 1);
+    if (frame) frame_operand(op, 1, offset);
+    else {
+        byte(op);
+        byte(1);
+    }
+}
+
 void store(long width) {
-    if (width == 1) bytes(0x0188, 2);
-    else if (width == 2) bytes(0x018966, 3);
-    else if (width == 4) bytes(0x0189, 2);
-    else if (width == 8) bytes(0x018948, 3);
-    else fail("cannot store void");
+    store_at(width, 0, 0);
 }
 
 void normalize(long width, long uns) {

@@ -61,8 +61,7 @@ long open_input(char *path) {
     return fd;
 }
 
-long read_input(char *path) {
-    long fd = open_input(path);
+void track_input(long fd) {
     /* Linux x86-64 struct stat starts with st_dev and st_ino. */
     long info[32];
     if (syscall(5, fd, info, 0) < 0) fail("cannot inspect input file");
@@ -70,6 +69,11 @@ long read_input(char *path) {
     input_devices[input_count] = info[0];
     input_inodes[input_count] = info[1];
     input_count = input_count + 1;
+}
+
+long read_input(char *path) {
+    long fd = open_input(path);
+    track_input(fd);
     long start = source_size;
     long n = 1;
     while (n) {

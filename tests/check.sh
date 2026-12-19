@@ -942,4 +942,48 @@ reject 'invalid arithmetic in #if' "$work/broken.c"
 printf '#if 1 || (3 + )\n#endif\n' > "$work/broken.c"
 reject 'expected expression in #if' "$work/broken.c"
 
+printf '\000\134\012\377' > "$work/raw"
+: > "$work/empty"
+cat > "$work/resource.h" <<'SRC'
+#define RAW "raw"
+#if !defined(__has_embed) || !__has_include(RAW) || __has_include("missing")
+#error file probes
+#endif
+#if __has_embed(RAW) != __STDC_EMBED_FOUND__ || __has_embed("missing") != __STDC_EMBED_NOT_FOUND__
+#error resource status
+#endif
+#if __has_embed("empty") != __STDC_EMBED_EMPTY__ || __has_embed(RAW limit(0)) != 2
+#error empty resource
+#endif
+unsigned char bytes[6] = {
+#embed RAW prefix(1,) suffix(,2)
+};
+unsigned char head[2] = {
+#embed RAW __limit__(1+1)
+};
+int fallback =
+#embed "empty" if_empty((40 + 2))
+;
+SRC
+cat > "$work/resource.c" <<'SRC'
+#define HEADER "resource.h"
+#include HEADER
+int main(void) {
+    if (bytes[0] != 1 || bytes[1] || bytes[2] != 92 || bytes[3] != 10) return 1;
+    if (bytes[4] != 255 || bytes[5] != 2 || head[0] || head[1] != 92) return 2;
+    return fallback;
+}
+SRC
+"$compiler" "$work/resource.c" -o "$work/embed"
+status_is 42 "$work/embed"
+"$compiler" -E "$work/resource.c" > "$work/expanded.c"
+"$compiler" "$work/expanded.c" -o "$work/embed"
+status_is 42 "$work/embed"
+status_is 1 "$compiler" "$work/resource.c" -o "$work/raw" 2>"$work/error"
+grep -F 'output path matches an input' "$work/error" >/dev/null
+printf '#embed "missing"\n' > "$work/broken.c"
+reject 'cannot open embed input' "$work/broken.c"
+printf '#embed "raw" limit(-1)\n' > "$work/broken.c"
+reject 'invalid embed limit' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

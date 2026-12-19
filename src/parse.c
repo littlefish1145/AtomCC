@@ -1036,7 +1036,10 @@ void expression_inner(long min) {
         long lhs = result;
         if (p == 1) {
             if (lvalue != 1) fail("assignment requires a modifiable lvalue");
-            push();
+            long direct_store = optimize && op == '=' && address_end == pc && !aggregate(lhs);
+            long offset = address_offset;
+            if (direct_store) erase_code(address_start);
+            else push();
             if (op >= COMPOUND) {
                 if (aggregate(lhs)) fail("invalid aggregate compound assignment");
                 load_type(lhs);
@@ -1056,8 +1059,8 @@ void expression_inner(long min) {
                 copy_object(width(lhs));
             } else {
                 convert(lhs);
-                pop(0x59);
-                store(width(lhs));
+                if (!direct_store) pop(0x59);
+                store_at(width(lhs), direct_store, offset);
             }
         } else if (op == '?') {
             rvalue();
@@ -1580,8 +1583,10 @@ void initializer(long t, long count, long at) {
         put(data, at - data_base, value, width(t));
         return;
     }
-    local_address(at);
-    push();
+    if (aggregate(t)) {
+        local_address(at);
+        push();
+    }
     expression(1);
     if (aggregate(t)) {
         if (result != t) fail("incompatible aggregate initializer");
@@ -1590,8 +1595,7 @@ void initializer(long t, long count, long at) {
         copy_object(width(t));
     } else {
         convert(t);
-        pop(0x59);
-        store(width(t));
+        store_at(width(t), 1, at);
     }
 }
 
@@ -1626,12 +1630,13 @@ void declaration(void) {
             t = result;
         }
         long i = add_local(p, n, t, 0);
-        push();
-        local_address(l_offset[i]);
-        bytes(0xc18948, 3);
-        pop(0x58);
-        if (aggregate(t)) copy_object(width(t));
-        else store(width(t));
+        if (aggregate(t)) {
+            push();
+            local_address(l_offset[i]);
+            bytes(0xc18948, 3);
+            pop(0x58);
+            copy_object(width(t));
+        } else store_at(width(t), 1, l_offset[i]);
         l_const[i] = readonly;
         l_value[i] = value;
         expect(';');
@@ -1648,10 +1653,8 @@ void declaration(void) {
         if (count) fail("constexpr arrays are not supported");
         expect('=');
         long value = constexpr_value(t);
-        local_address(l_offset[i]);
-        bytes(0xc18948, 3);
         immediate(value);
-        store(width(t));
+        store_at(width(t), 1, l_offset[i]);
         l_const[i] = 1;
         l_value[i] = value;
     } else if (accept('=')) {

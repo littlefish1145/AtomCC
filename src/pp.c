@@ -321,6 +321,17 @@ long substitute(long id, long opening) {
     return expansion;
 }
 
+void push_macro(long id, long begin, long end) {
+    if (macro_depth >= 128) fail("macro expansion depth exceeded");
+    macro_active[id] = 1;
+    macro_stack[macro_depth] = id;
+    macro_cursor[macro_depth] = cursor;
+    macro_limit[macro_depth] = limit;
+    macro_depth = macro_depth + 1;
+    cursor = begin;
+    limit = end;
+}
+
 void scan_expanded(void) {
     while (1) {
         token = scan();
@@ -339,14 +350,7 @@ void scan_expanded(void) {
             begin = substitute(id, opening);
             end = source_size - 1;
         }
-        if (macro_depth >= 128) fail("macro expansion depth exceeded");
-        macro_active[id] = 1;
-        macro_stack[macro_depth] = id;
-        macro_cursor[macro_depth] = cursor;
-        macro_limit[macro_depth] = limit;
-        macro_depth = macro_depth + 1;
-        cursor = begin;
-        limit = end;
+        push_macro(id, begin, end);
     }
 }
 
@@ -358,18 +362,28 @@ void ascend(void);
 
 /* Parse skipped operands for syntax and signedness without evaluating them. */
 long pp_unsigned;
+long resource(char *path, long embed, long probe, long run);
 
 long pp_expr(long min, long evaluate) {
     descend();
     long op = token;
     long a = 0;
     pp_unsigned = 0;
-    if (word("defined")) {
+    if (op == ID && probe_name(start, length)) {
+        long embed = word("__has_embed");
+        scan_expanded();
+        if (token != '(') fail("expected '(' in file probe");
+        scan_expanded();
+        a = resource(include_paths + include_depth * 4096, embed, 1, evaluate);
+        pp_unsigned = 0;
+        if (token != ')') fail("expected ')' in file probe");
+        scan_expanded();
+    } else if (word("defined")) {
         long t = scan();
         long parens = t == '(';
         if (parens) t = scan();
         if (t != ID) fail("expected a macro identifier");
-        a = macro_lookup(start, cursor - start) != 0;
+        a = macro_lookup(start, cursor - start) || probe_name(start, cursor - start);
         if (parens && scan() != ')') fail("expected ')' after defined");
         scan_expanded();
     } else if (op == NUM || op == ID) {
@@ -422,19 +436,126 @@ long pp_expr(long min, long evaluate) {
     return a;
 }
 
-long condition_value(void) {
+long directive_begin(void) {
     long end = limit;
     long begin = cursor;
     directive_skip();
     limit = cursor;
     cursor = begin;
-    in_condition = 1;
     prescan_depth = 1;
     scan_expanded();
+    return end;
+}
+
+long condition_value(void) {
+    in_condition = 1;
+    long end = directive_begin();
     long selected = pp_expr(2, 1);
     if (token) fail("unexpected token in #if");
     prescan_depth = 0;
     in_condition = 0;
     limit = end;
     return selected != 0;
+}
+
+void byte_digits(long n) {
+    if (n >= 10) byte_digits(n / 10);
+    pp_char('0' + n % 10);
+}
+
+/* Parameter token lists are expanded once, then replayed around raw bytes. */
+long resource(char *path, long embed, long probe, long run) {
+    if (token != STR) fail("expected a quoted include path");
+    long name = start + 1;
+    long len = length - 2;
+    long part[4] = {0};
+    long size[4];
+    long cap = 9223372036854775807;
+    scan_expanded();
+    while (embed && token == ID) {
+        long k = 0;
+        if (word("prefix") || word("__prefix__")) k = 1;
+        else if (word("suffix") || word("__suffix__")) k = 2;
+        else if (word("if_empty") || word("__if_empty__")) k = 3;
+        else if (!word("limit") && !word("__limit__")) fail("unknown embed parameter");
+        if (part[k]) fail("duplicate embed parameter");
+        scan_expanded();
+        if (token != '(') fail("expected '(' in embed parameter");
+        scan_expanded();
+        if (!k) {
+            part[0] = 1;
+            cap = pp_expr(2, run);
+            if (cap < 0 || token != ')') fail("invalid embed limit");
+        } else {
+            long depth = 1;
+            while (token) {
+                if (token == '(') depth = depth + 1;
+                if (token == ')') depth = depth - 1;
+                if (!depth) break;
+                pp_copy(start, start + length);
+                pp_char(' ');
+                scan_expanded();
+            }
+            if (!token) fail("unterminated embed parameter");
+            part[k] = pp_source(pp_buffer, 0, pp_size);
+            size[k] = pp_size;
+            pp_size = 0;
+        }
+        scan_expanded();
+    }
+    resolve_path(path, name, len);
+    if (!run || (!embed && !probe)) return 0;
+    long fd = syscall(2, path, 2048, 0);
+    if (fd < 0) {
+        if (probe) return 0;
+        fail("cannot open embed input");
+    }
+    if (!probe) track_input(fd);
+    char buf[4096];
+    long found = 0;
+    if (probe && cap) cap = 1;
+    while (cap) {
+        long n = syscall(0, fd, buf, cap < 4096 ? cap : 4096);
+        if (n < 0 && !probe) fail("cannot read embed input");
+        if (n <= 0) {
+            if (n < 0) found = -1;
+            break;
+        }
+        if (probe) {
+            found = 1;
+            break;
+        }
+        if (!found && part[1]) pp_copy(part[1], part[1] + size[1]);
+        long i = 0;
+        while (i < n) {
+            if (found) pp_char(',');
+            byte_digits(buf[i] & 255);
+            found = 1;
+            i = i + 1;
+        }
+        cap = cap - n;
+    }
+    syscall(3, fd, 0, 0);
+    if (found < 0) return 0;
+    long tail = found ? 2 : 3;
+    if (!probe && part[tail]) {
+        pp_char(32);
+        pp_copy(part[tail], part[tail] + size[tail]);
+    }
+    return embed && !found ? 2 : 1;
+}
+
+void file_directive(long embed) {
+    if (include_depth >= 32) fail("include nesting exceeds 32 files");
+    char *path = include_paths + include_depth * 4096;
+    long end = directive_begin();
+    resource(path, embed, 0, 1);
+    if (token) fail("unexpected text after include path");
+    prescan_depth = 0;
+    limit = end;
+    if (embed) {
+        long begin = pp_source(pp_buffer, 0, pp_size);
+        pp_size = 0;
+        push_macro(0, begin, source_size - 1);
+    } else include_file(path);
 }
