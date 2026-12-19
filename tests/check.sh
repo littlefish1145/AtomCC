@@ -1035,4 +1035,74 @@ reject 'alignment weaker than natural alignment' "$work/broken.c"
 echo 'alignas(3) int x;' > "$work/broken.c"
 reject 'unsupported alignment' "$work/broken.c"
 
+cat > "$work/anonymous.c" <<'SRC'
+struct Packet {
+    char tag;
+    union {
+        struct { int lo, hi; };
+        long whole;
+        unsigned char raw[8];
+    };
+    struct { short tail; char bytes[2]; };
+};
+static_assert(sizeof(struct Packet) == 24);
+static_assert(alignof(struct Packet) == 8);
+struct Packet global_packet = {.hi = 12, .lo = 13, .bytes[1] = 4};
+struct Outer { char pad; struct Packet item; };
+struct Outer nested = {.item.tail = 6, .item.lo = 7};
+int main(void) {
+    struct Packet a = {1, {{2,3}}, {4,{5,6}}};
+    struct Packet b = {.lo = 7, 8, {9,{10,11}}};
+    struct Packet *p = &a;
+    if (p->hi != 3 || p->tail != 4 || p->bytes[1] != 6) return 1;
+    if (b.hi != 8 || b.tail != 9 || b.bytes[0] != 10) return 2;
+    if ((char *)&p->lo - (char *)p != 8 || (char *)&b.tail - (char *)&b != 16) return 3;
+    p->whole = 42;
+    if (p->raw[0] != 42 || p->lo != 42 || p->hi) return 4;
+    return global_packet.lo + global_packet.hi + global_packet.bytes[1] + nested.item.tail + nested.item.lo;
+}
+SRC
+"$compiler" "$work/anonymous.c" -o "$work/anonymous"
+status_is 42 "$work/anonymous"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c11 -Dstatic_assert=_Static_assert -Dalignof=_Alignof "$work/anonymous.c" -o "$work/reference"
+    status_is 42 "$work/reference"
+fi
+echo 'struct S { int x; union { struct { int x; }; }; };' > "$work/broken.c"
+reject 'duplicate member name' "$work/broken.c"
+echo 'struct S { union { int x; }; int x; };' > "$work/broken.c"
+reject 'duplicate member name' "$work/broken.c"
+
+cat > "$work/strings.c" <<'SRC'
+alignas(16) char name[] = {"a\0" "b",};
+unsigned char bytes[3] = "\377\x80!";
+struct S { char a[5]; char b[2]; } g = { "x", {"yz"} };
+static_assert(sizeof(name) == 4);
+int main(void) {
+    char word[] = "ab" "cd";
+    char exact[2] = "ok";
+    unsigned char extra[6] = { "a\x42", };
+    if (sizeof(word) != 5 || word[4] || word[3] != 'd') return 1;
+    if (name[1] || name[2] != 'b' || name[3] || ((long)name & 15)) return 2;
+    if (bytes[0] != 255 || bytes[1] != 128 || bytes[2] != '!') return 3;
+    if (exact[1] != 'k' || extra[1] != 66 || extra[5]) return 4;
+    if (g.a[4] || g.b[1] != 'z') return 5;
+    name[0] = 42;
+    return name[0];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/strings.c" -o "$work/strings"
+    status_is 42 "$work/strings"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/strings.c" -o "$work/strings.o"
+    "${REFERENCE_CC:-cc}" "$work/strings.o" -o "$work/refstrings"
+    status_is 42 "$work/refstrings"
+fi
+echo 'char small[1] = "ab";' > "$work/broken.c"
+reject 'string too long for character array' "$work/broken.c"
+echo 'char bad[] = "\x100";' > "$work/broken.c"
+reject 'escape exceeds byte range' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

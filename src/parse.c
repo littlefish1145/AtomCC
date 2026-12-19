@@ -61,6 +61,8 @@ int member_type[16384];
 int member_offset[16384];
 int member_array[16384];
 int member_next[16384];
+int member_owner[16384];
+int anonymous_parent[2048];
 
 long object_mode;
 long fix_count;
@@ -681,6 +683,22 @@ void generic_selection(void) {
     if (!matched && !fallback) fail("no matching generic type");
 }
 
+long string_data(void) {
+    if (token != STR) fail("expected a string literal");
+    long offset = dc;
+    while (token == STR) {
+        long p = start + 1;
+        while (p < start + length - 1) {
+            long at = allocate(1, 1, 1);
+            data[at - data_base] = escape(&p);
+        }
+        next();
+    }
+    long terminator = allocate(1, 1, 1);
+    data[terminator - data_base] = 0;
+    return offset;
+}
+
 void primary(void) {
     lvalue = 0;
     array_size = 0;
@@ -697,19 +715,9 @@ void primary(void) {
         immediate(number);
         next();
     } else if (token == STR) {
-        long address = data_base + dc;
-        while (token == STR) {
-            long p = start + 1;
-            while (p < start + length - 1) {
-                long at = allocate(1, 1, 1);
-                data[at - data_base] = escape(&p);
-            }
-            next();
-        }
-        long terminator = allocate(1, 1, 1);
-        data[terminator - data_base] = 0;
-        array_size = dc - (address - data_base);
-        address = data_base + merge_literal(address - data_base);
+        long offset = string_data();
+        array_size = dc - offset;
+        long address = data_base + merge_literal(offset);
         object_address(data_base - address - 1, address);
         result = TY_CHAR + TY_POINTER;
     } else if (token == ID) {
@@ -791,10 +799,47 @@ void increment(long op, long post) {
     lvalue = 0;
 }
 
+/* Keep unnamed containers in the layout for braced initializers. */
 long lookup_member(long t, long p, long n) {
     long m = aggregate_first[t - TY_AGGREGATE];
-    while (m && !same(p, n, member_name[m], member_len[m])) m = member_next[m];
-    return m;
+    while (m) {
+        if (!member_len[m]) {
+            long inner = lookup_member(member_type[m], p, n);
+            if (inner) return inner;
+        } else if (same(p, n, member_name[m], member_len[m])) return m;
+        m = member_next[m];
+    }
+    return 0;
+}
+
+void check_member(long t, long m) {
+    if (member_len[m]) {
+        if (lookup_member(t, member_name[m], member_len[m])) fail("duplicate member name");
+    } else {
+        long child = aggregate_first[member_type[m] - TY_AGGREGATE];
+        while (child) {
+            check_member(t, child);
+            child = member_next[child];
+        }
+    }
+}
+
+long field_offset(long t, long m) {
+    long offset = member_offset[m];
+    while (member_owner[m] != t) {
+        m = anonymous_parent[member_owner[m] - TY_AGGREGATE];
+        offset = offset + member_offset[m];
+    }
+    return offset;
+}
+
+long next_field(long t, long m) {
+    while (1) {
+        long owner = member_owner[m];
+        if (!aggregate_union[owner - TY_AGGREGATE] && member_next[m]) return member_next[m];
+        if (owner == t) return 0;
+        m = anonymous_parent[owner - TY_AGGREGATE];
+    }
 }
 
 void member_access(long arrow) {
@@ -810,7 +855,7 @@ void member_access(long arrow) {
     long m = lookup_member(base, start, length);
     if (!m) fail("unknown member");
     next();
-    long offset = member_offset[m];
+    long offset = field_offset(base, m);
     if (offset) {
         if (optimize && address_end == pc) {
             long frame_offset = address_offset + offset;
@@ -1032,14 +1077,12 @@ void unary(void) {
 long precedence(long op) {
     if (op == '=' || op >= COMPOUND) return 1;
     if (op == '?') return 2;
-    if (op == OR) return 3;
-    if (op == AND) return 4;
+    /* EQ, NE, LE, GE, SHL, SHR, AND, OR in token order. */
+    if (op >= EQ && op <= OR) return "\10\10\11\11\12\12\4\3"[op - EQ];
     if (op == '|') return 5;
     if (op == '^') return 6;
     if (op == '&') return 7;
-    if (op == EQ || op == NE) return 8;
-    if (op == '<' || op == '>' || op == LE || op == GE) return 9;
-    if (op == SHL || op == SHR) return 10;
+    if (op == '<' || op == '>') return 9;
     if (op == '+' || op == '-') return 11;
     if (op == '*' || op == '/' || op == '%') return 12;
     return 0;
@@ -1288,24 +1331,28 @@ long aggregate_specifier(long is_union) {
     while (token != '}') {
         if (static_assertion()) continue;
         long requested = requested_alignment();
+        long unnamed = (word("struct") || word("union")) && peek_token() == '{';
         long specifier = type_specifier();
+        unnamed = unnamed && token == ';';
         do {
             if (last && member_array[last] < 0) fail("flexible array must be last");
             long field = function_pointer_declarator(pointer_type(specifier), 1);
-            declarator_identifier();
+            if (!unnamed) declarator_identifier();
             long field_size = width(field);
             if (aggregate(field) && flexible[field - TY_AGGREGATE]) {
                 if (!is_union) fail("nested flexible structure");
                 flexible[index] = 1;
             }
             if (!field_size) fail("member requires a complete object type");
-            if (lookup_member(t, declarator_name, declarator_length)) fail("duplicate member name");
             if (member_count >= 16383) fail("member capacity exceeded");
             member_count = member_count + 1;
             long m = member_count;
             member_name[m] = declarator_name;
             member_len[m] = declarator_length;
             member_type[m] = field;
+            member_owner[m] = t;
+            if (unnamed) anonymous_parent[field - TY_AGGREGATE] = m;
+            check_member(t, m);
             long count = 0;
             if (token == '[' && peek_token() == ']') {
                 if (is_union || !last) fail("invalid flexible array member");
@@ -1534,7 +1581,7 @@ void designated_initializer(long t, long count, long at) {
         if (!m) fail("unknown member");
         next();
         descend();
-        designated_initializer(member_type[m], member_array[m], at + member_offset[m]);
+        designated_initializer(member_type[m], member_array[m], at + field_offset(t, m));
         ascend();
     } else {
         expect('=');
@@ -1569,13 +1616,12 @@ void initializer_list(long t, long count, long at) {
                 next();
             }
             if (!members) fail("too many member initializers");
-            long place = at + member_offset[members];
+            long place = at + field_offset(t, members);
             long member = member_type[members];
             long elements = member_array[members];
             if (designated) designated_initializer(member, elements, place);
             else initializer(member, elements, place);
-            members = member_next[members];
-            if (aggregate_union[t - TY_AGGREGATE]) done = 1;
+            members = next_field(t, members);
         } else {
             initializer(t, 0, at);
             done = 1;
@@ -1584,8 +1630,57 @@ void initializer_list(long t, long count, long at) {
     }
 }
 
+long char_array(long t) {
+    return t == TY_CHAR || t == TY_UCHAR;
+}
+
+long inferred_string(long t, long align) {
+    if (!char_array(t) || token != '[' || peek_token() != ']') return -1;
+    next();
+    next();
+    expect('=');
+    long braces = accept('{');
+    allocate(0, align, 1);
+    long offset = string_data();
+    if (braces) {
+        accept(',');
+        expect('}');
+    }
+    return offset;
+}
+
+void initialize_string(long at, long count, long offset) {
+    long size = dc - offset;
+    if (size > count + 1) fail("string too long for character array");
+    if (at >= data_base) {
+        dc = offset;
+        clear_data_fixes(at, count);
+        long i = 0;
+        while (i < count) {
+            data[at - data_base + i] = i < size ? data[offset+i] : 0;
+            i = i + 1;
+        }
+    } else {
+        if (count > size) zero_object(at + size, count - size);
+        local_address(at);
+        bytes(0xc18948, 3);
+        long address = data_base + merge_literal(offset);
+        object_address(data_base - address - 1, address);
+        copy_object(count < size ? count : size);
+    }
+}
+
 void initializer(long t, long count, long at) {
     if (count < 0) fail("cannot initialize flexible array");
+    if (count && char_array(t) && (token == STR || (token == '{' && peek_token() == STR))) {
+        long braces = accept('{');
+        initialize_string(at, count, string_data());
+        if (braces) {
+            accept(',');
+            expect('}');
+        }
+        return;
+    }
     if (accept('{')) {
         long size = width(t);
         if (count) size = size * count;
@@ -1690,7 +1785,8 @@ void declaration(void) {
         expect(';');
         return;
     }
-    long count = extent();
+    long offset = inferred_string(t, 1);
+    long count = offset < 0 ? extent() : dc - offset;
     long align = object_alignment(t, requested, count);
     long i = add_local(p, n, t, count);
     frame = (frame + align - 1) & -align;
@@ -1703,7 +1799,8 @@ void declaration(void) {
         store_at(width(t), 1, l_offset[i]);
         l_const[i] = 1;
         l_value[i] = value;
-    } else if (accept('=')) {
+    } else if (offset >= 0) initialize_string(l_offset[i], count, offset);
+    else if (accept('=')) {
         initializer(t, count, l_offset[i]);
     }
     expect(';');
@@ -2135,7 +2232,8 @@ void translation_unit(void) {
             function(g, t, previous);
         } else {
             if (previous || !width(t)) fail("invalid global declaration");
-            long n = extent();
+            long offset = inferred_string(t, requested ? requested : 1);
+            long n = offset < 0 ? extent() : dc - offset;
             long align = object_alignment(t, requested, n);
             long size = width(t);
             long bytes_count = size;
@@ -2144,6 +2242,11 @@ void translation_unit(void) {
             g_kind[g] = GLOBAL_OBJECT;
             if (n) g_kind[g] = GLOBAL_ARRAY;
             g_size[g] = bytes_count;
+            if (offset >= 0 && !readonly) {
+                g_address[g] = data_base + offset;
+                expect(';');
+                continue;
+            }
             if (readonly) {
                 if (n) fail("constexpr arrays are not supported");
                 expect('=');
@@ -2151,7 +2254,7 @@ void translation_unit(void) {
                 g_const[g] = 1;
                 g_value[g] = init;
             } else if (accept('=')) {
-                if ((token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+                if ((n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
                     g_address[g] = allocate(bytes_count, align, 1);
                     initializer(t, n, g_address[g]);
                     expect(';');

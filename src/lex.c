@@ -30,10 +30,25 @@ long escape(long *pos) {
     if (c != 92) return c;
     c = source[*pos];
     *pos = *pos + 1;
-    if (c == 'n') return 10;
-    if (c == 'r') return 13;
-    if (c == 't') return 9;
-    if (c == '0') return 0;
+    char *escapes = "abtnvfr";
+    long i = 0;
+    while (i < 7) {
+        if (c == escapes[i]) return i + 7;
+        i = i + 1;
+    }
+    if (c == 'x' || digit(c) < 8) {
+        long base = c == 'x' ? 16 : 8;
+        if (base == 8) *pos = *pos - 1;
+        long begin = *pos;
+        long value = 0;
+        while (digit(source[*pos]) < base && (base == 16 || *pos < begin + 3)) {
+            value = value * base + digit(source[*pos]);
+            if (value > 255) fail("escape exceeds byte range");
+            *pos = *pos + 1;
+        }
+        if (*pos == begin) fail("expected hexadecimal escape digits");
+        return value;
+    }
     if (c == 92 || c == 34 || c == 39 || c == '?') return c;
     fail("unsupported escape");
     return 0;
@@ -445,7 +460,7 @@ long scan(void) {
         literal_type = TY_INT;
         if (cursor >= limit || source[cursor] == 39 || source[cursor] == 10)
             fail("expected a character");
-        number = escape(&cursor);
+        number = (char)escape(&cursor);
         if (cursor >= limit || source[cursor] != 39) fail("unterminated character literal");
         cursor = cursor + 1;
         return NUM;
