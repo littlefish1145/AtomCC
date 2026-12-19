@@ -44,6 +44,35 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/inline"
 done
 
+# Constant arithmetic must respect the result type, including 64-bit ranks.
+for expr in '9223372036854775807L + 1' '(-9223372036854775807L-1) - 1' '9223372036854775807L * 2' '(-9223372036854775807L-1) * -1' '-((_BitInt(9))-256)' '255wb + 1wb'; do
+    printf 'constexpr long x = %s;\n' "$expr" >"$work/broken.c"
+    reject 'expected a supported integer constant expression' "$work/broken.c"
+done
+for expr in '9223372036854775807L + 1' '-(-9223372036854775807L-1)' '9223372036854775807L * 2'; do
+    printf '#if %s\n#endif\n' "$expr" >"$work/broken.c"
+    reject 'invalid arithmetic in #if' "$work/broken.c"
+done
+cat >"$work/constant-bounds.c" <<'SRC'
+constexpr long max = 9223372036854775807L;
+constexpr long min = -max-1;
+static_assert(min * 1 == min);
+static_assert(min / 2 * 2 == min);
+static_assert(max + min == -1);
+static_assert(-(-2147483649L) == 2147483649L);
+static_assert(18446744073709551615UL + 1 == 0);
+static_assert(0 && (max + 1) || 1);
+static_assert(1 || (max * 2));
+#if 0 && (9223372036854775807L + 1)
+#error skipped overflow
+#endif
+int main(void) { return 42; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/constant-bounds.c" -o "$work/constant-bounds"
+    status_is 42 "$work/constant-bounds"
+done
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

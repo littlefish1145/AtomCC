@@ -71,7 +71,7 @@ build/stage3 -lc program.c -o program
 - 支持 `float _Complex`、`double _Complex` 和 `long double _Complex`，包括十进制与十六进制虚数字面量（`i`／`j` 后缀）、声明、指针、数组、结构体成员、`sizeof`、`alignof`、`_Generic`、`constexpr`、静态初始化、实数与复数之间以及三种复数类型之间的转换、四则运算、复合赋值、自增自减、条件表达式、逻辑与真值转换、`==`／`!=`、一元共轭 `~` 和 `__builtin_complex`。复数乘法和除法按 IEEE/Annex G 规则处理无穷大、NaN、带符号零以及溢出和下溢时的缩放，常量折叠与运行时结果一致。SysV ABI 支持 `float`／`double` 复数通过一个或两个 XMM 寄存器传参和返回，`long double` 复数在栈上传参并通过 ST(0)/ST(1) 返回；变参 `va_arg` 支持三种复数类型。运行时辅助函数在首次需要时由 AtomCC 自身从内置 C 源码生成，不依赖宿主编译器。可用 `python3 tests/complex.py build/stage3` 对照宿主编译器检查运算结果。尚不支持含复数的聚合体 SSE 分类。
 - `-lc` 直接生成 Linux x86-64 glibc 的 ELF 解释器、动态表与函数重定位，适用于已声明且使用当前支持类型的函数。原生链接尚未加载外部目标文件、任意共享库或静态库。常规输出和自举版无需动态加载器。当前 AMD64 System V ABI 支持至多 16 个参数，涵盖整数、指针、标量浮点、复数及仅含整数和指针的聚合体。支持寄存器和栈传参、寄存器及隐藏指针返回，并可调用接收这些类型的外部变参函数。内置 `<stdarg.h>` 支持 `va_list`、`va_start`（可省略最后一个具名参数）、`va_copy`、`va_arg` 和 `va_end`。可读取整数、指针、`double`、`long double`、三种复数类型和整数类聚合体变参，支持仅含 `...` 的参数列表。已验证与 GCC 双向调用和向 glibc `vprintf` 转交参数。尚未实现含浮点成员的聚合体 SSE 分类 和完整的数组类型 `va_list` 语义。
 - 支持 `_Generic` 的类型匹配、默认分支、嵌套选择和左值结果。控制表达式与未选分支不执行。每次选择最多列出 128 个类型，匹配范围受现有类型系统限制。
-- 二元表达式先生成带操作数类型和常量标记的 `struct BinaryIR` 流式记录，再做整数常量折叠、恒等式化简和 x86-64 降低。`--emit-ir` 将操作符、类型编号及去向打印到标准输出。去向 `constant` 表示已折叠，`left` 表示保留左操作数，`imm8` 表示使用 8 位立即数完成比较、加减或位运算，`x64` 表示正常降低。类型编号见 `src/atom.h`。诊断保留文件名和行号，`--tokens` 可以查看词法输出。
+- 二元表达式先生成带操作数类型和常量标记的 `struct BinaryIR` 流式记录，再做整数常量折叠、恒等式化简和 x86-64 降低。`--emit-ir` 将操作符、类型编号及去向打印到标准输出。去向 `constant` 表示已折叠，`left` 表示保留左操作数，`imm8` 表示使用 8 位立即数完成比较、加减或位运算，`x64` 表示正常降低。整数折叠检查有符号加减乘和取负的表示范围，覆盖 64 位及当前支持的 `_BitInt` 精度；`#if` 使用相同二元算术检查，未求值的短路分支不因算术溢出被拒绝。类型编号见 `src/atom.h`。诊断保留文件名和行号，`--tokens` 可以查看词法输出。
 - `-Oz`（默认）还启用短指令、字符串字面量合并、跳转优化和静态 ELF 紧凑布局。ELF 仍使用独立的 RX 和 RW 映射。`-O0` 关闭可选优化，静态断言和 `constexpr` 仍在编译期求值。
 
 完整 C23 仍待实现，包括系统头文件、限定符的完整边界语义和更完整的声明语义。现有 IR 覆盖二元表达式，控制流目前通过后端布局记录处理，全函数 IR 和跨基本块数据流优化待实现。
@@ -83,14 +83,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto`，去符号 | 227,864 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 354,630 |
-| AtomCC Stage 2，`-O0` | 598,703 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 81,112 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 355,334 |
+| AtomCC Stage 2，`-O0` | 602,831 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 81,320 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 41%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 79.2 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 41%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 79.4 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

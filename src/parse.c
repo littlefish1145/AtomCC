@@ -3942,7 +3942,8 @@ void unary_inner(void) {
             return;
         }
         if ((optimize || constant_context) && constant_end == pc && result < TY_POINTER &&
-            (op == '!' || op == '~' || op == '+' || constant_value > -2147483648)) {
+            (op != '-' || unsigned_type(promote(result)) ||
+             (unsigned long)constant_value != (0ul - (1ul << (precision(promote(result)) - 1))))) {
             long value = constant_value;
             result = promote(result);
             if (op == '!') {

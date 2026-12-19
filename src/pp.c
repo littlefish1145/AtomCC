@@ -683,7 +683,11 @@ long pp_expr(long min, long evaluate) {
             scan_expanded();
         } else if (op == '+' || op == '-' || op == '!' || op == '~') {
             a = pp_expr(13, evaluate);
-            if (op == '-') a = 0ul - a;
+            if (op == '-') {
+                if (evaluate && !pp_unsigned && (unsigned long)a == (1ul << 63))
+                    fail("invalid arithmetic in #if");
+                a = 0ul - a;
+            }
             if (op == '~') a = ~a;
             if (op == '!') {
                 a = !a;

@@ -126,6 +126,19 @@ long fold_binary(long op, long a, long b, long type, long *out) {
     long bits = precision(type);
     long shift = op == SHL || op == SHR;
     if (shift && (b < 0 || b >= bits)) return 0;
+    if (!uns && (op == '+' || op == '-' || op == '*')) {
+        unsigned long limit = (1ul << (bits - 1)) - 1;
+        long high = limit;
+        long low = -high - 1;
+        if (op == '+' && ((b > 0 && a > high - b) || (b < 0 && a < low - b))) return 0;
+        if (op == '-' && ((b < 0 && a > high + b) || (b > 0 && a < low + b))) return 0;
+        if (op == '*') {
+            unsigned long ax = a < 0 ? 0ul - x : x;
+            unsigned long by = b < 0 ? 0ul - y : y;
+            if ((a < 0) != (b < 0)) limit = limit + 1;
+            if (by && ax > limit / by) return 0;
+        }
+    }
     if (uns && bits < 64) {
         x = narrow_bits(type, a);
         if (!shift) y = narrow_bits(type, b);
