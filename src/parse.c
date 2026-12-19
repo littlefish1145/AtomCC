@@ -3267,6 +3267,27 @@ void setjmp_builtin(long kind) {
     array_size = 0;
 }
 
+void round_mode_builtin(void) {
+    expect('(');
+    expect(')');
+    long slot = reserve_frame(TY_INT, 0);
+    bytes(0xae0f, 2);
+    if (slot >= -128 && slot <= 127) {
+        byte(0x5d);
+        byte(slot);
+    } else {
+        byte(0x9d);
+        bytes(slot, 4);
+    }
+    frame_operand(0x8b, 1, slot);
+    bytes(0x0de8c1, 3);
+    bytes(0x03e083, 3);
+    result = TY_INT;
+    lvalue = 0;
+    register_lvalue = 0;
+    array_size = 0;
+}
+
 void unreachable_builtin(void) {
     expect('(');
     expect(')');
@@ -3394,6 +3415,7 @@ void primary(void) {
     else if (keyword("__func__") && active_function) func_name_expression();
     else if (keyword("__builtin_complex")) builtin_complex();
     else if (keyword("__builtin_unreachable")) unreachable_builtin();
+    else if (keyword("__atom_round_mode")) round_mode_builtin();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
     else if (keyword("__atom_cx_conj")) cx_conj_builtin();
@@ -5849,8 +5871,9 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
     long count = declarator_count;
     if (count == -1) {
-        if (readonly) fail("constexpr arrays are not supported");
-        infer_array(t, object_alignment(t, requested, 1), add_local(p, n, t, -3), 0);
+        long li = add_local(p, n, t, -3);
+        infer_array(t, object_alignment(t, requested, 1), li, 0);
+        if (readonly) l_type[li] = qualify(t, 1);
         return;
     }
     long align = object_alignment(t, requested, count);
@@ -5863,8 +5886,11 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     if (storage & ST_REGISTER) l_register[i] = 1;
     frame = (frame + align - 1) & -align;
     l_offset[i] = -frame;
-    if (readonly) {
-        if (count) fail("constexpr arrays are not supported");
+    if (readonly && (count || aggregate(plain(t)))) {
+        expect('=');
+        initializer(t, count, l_offset[i]);
+        l_type[i] = qualify(t, 1);
+    } else if (readonly) {
         expect('=');
         long value = constexpr_value(t);
         if (plain(t) == TY_EXT) {
@@ -6637,7 +6663,17 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     }
     if (tls) g_tls_decl[g] = 1;
     if (n == -1) {
-        if (readonly) fail("constexpr arrays are not supported");
+        if (readonly) {
+            if (g_initialized[g]) fail("duplicate global definition");
+            long arr_align = object_alignment(t, requested, 1);
+            g_kind[g] = GLOBAL_ARRAY;
+            infer_array(t, arr_align, 0, g);
+            g_type[g] = qualify(t, 1);
+            g_allocated[g] = 1;
+            g_initialized[g] = 1;
+            g_tentative[g] = 0;
+            return 0;
+        }
         if (token != '=') {
             if (storage & ST_EXTERN) {
                 g_kind[g] = GLOBAL_ARRAY;
@@ -6667,9 +6703,18 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     if (n >= 0) g_size[g] = bytes_count;
     if ((storage & ST_EXTERN) && !has_init) return 0;
     if (readonly) {
-        if (n) fail("constexpr arrays are not supported");
         if (!has_init) fail("expected '=' in constexpr declaration");
         if (g_initialized[g]) fail("duplicate global definition");
+        if (n || aggregate(t)) {
+            long at = allocate(bytes_count, align, 1);
+            g_address[g] = at;
+            g_allocated[g] = 1;
+            initializer(t, n, at);
+            g_type[g] = qualify(t, 1);
+            g_initialized[g] = 1;
+            g_tentative[g] = 0;
+            return 0;
+        }
         long value = constexpr_value(t);
         long at = allocate(bytes_count, align, 1);
         g_address[g] = at;

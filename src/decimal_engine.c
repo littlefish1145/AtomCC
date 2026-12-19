@@ -2,6 +2,17 @@
 
 #include "decimal_core.h"
 
+static int __atom_dec_round_mode;
+
+int __atom_dec_should_round(int sign, int rdigit, int tail, int odd) {
+    int dropped = rdigit != 0 || tail;
+    int mode = __atom_dec_round_mode;
+    if (mode == 1) return sign && dropped;
+    if (mode == 2) return !sign && dropped;
+    if (mode == 3) return 0;
+    return rdigit > 5 || (rdigit == 5 && (tail || odd));
+}
+
 void __atom_dec_muldigits(unsigned char *d, int *plen, unsigned long mul) {
     unsigned long carry = 0;
     int len = *plen;
@@ -338,7 +349,7 @@ void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {
             x->len = 0;
             x->exp = x->exp + drop;
             sticky = 0;
-            if (rdigit > 5 || (rdigit == 5 && tail)) {
+            if (__atom_dec_should_round(x->sign, rdigit, tail, 0)) {
                 x->len = 1;
                 x->d[0] = 1;
             }
@@ -351,8 +362,7 @@ void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {
                 i = i + 1;
             }
             int odd = (int)x->d[drop] & 1;
-            int up = 0;
-            if (rdigit > 5 || (rdigit == 5 && (tail || odd))) up = 1;
+            int up = __atom_dec_should_round(x->sign, rdigit, tail, odd);
             i = 0;
             while (i < x->len - drop) {
                 x->d[i] = x->d[i + drop];
@@ -395,9 +405,24 @@ void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {
             x->exp = x->exp - 1;
         }
         if (x->exp > qmax) {
-            x->kind = 1;
-            x->len = 0;
-            x->exp = 0;
+            int mode = __atom_dec_round_mode;
+            int inf = 1;
+            if (mode == 3) inf = 0;
+            else if (mode == 1) inf = x->sign;
+            else if (mode == 2) inf = !x->sign;
+            if (inf) {
+                x->kind = 1;
+                x->len = 0;
+                x->exp = 0;
+            } else {
+                int i = 0;
+                while (i < p) {
+                    x->d[i] = 9;
+                    i = i + 1;
+                }
+                x->len = p;
+                x->exp = qmax;
+            }
         }
     }
 }

@@ -3397,6 +3397,8 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
 fi
 echo 'inline int bad_inline_object; int main(void){return 0;}' > "$work/broken.c"
 reject 'inline requires a function declaration' "$work/broken.c"
+echo 'constexpr int arr[2] = {1, 2}; int main(void){arr[0] = 3; return arr[0];}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
 echo 'int dup(void){return 1;} int main(void){return dup();}' > "$work/dup1.c"
 echo 'int dup(void){return 2;}' > "$work/dup2.c"
 "$compiler" "$work/dup1.c" "$work/dup2.c" -o "$work/dup" >"$work/error" 2>&1 && fail=1 || fail=0
@@ -3416,6 +3418,9 @@ cat > "$work/freestanding.c" <<'SRC'
 #include <stdint.h>
 #include <limits.h>
 #include <stdarg.h>
+struct CExprS { int a; int b; };
+constexpr int cexpr_arr[] = {10, 20, 30};
+constexpr struct CExprS cexpr_s = {4, 5};
 int g;
 static void jump_now(jmp_buf env, int v) { g = 99; longjmp(env, v); }
 noreturn void stop_here(void);
@@ -3447,6 +3452,9 @@ int main(void) {
     alignas(16) int aligned = 4;
     if (((unsigned long)&aligned & 15) != 0) return 11;
     if (__STDC_IEC_60559_COMPLEX__ != 201404L) return 12;
+    constexpr int local_arr[3] = {1, 2, 3};
+    constexpr struct CExprS local_s = {6, 7};
+    if (cexpr_arr[1] != 20 || cexpr_s.b != 5 || local_arr[2] != 3 || local_s.a != 6) return 13;
     return 42;
 }
 SRC
@@ -3589,6 +3597,52 @@ SRC
         "$compiler" "$mode" -lc "$work/libc-c23.c" -o "$work/libc-c23"
         status_is 42 "$work/libc-c23" >"$work/libc-c23-out"
         grep -Fx 'c23 ok' "$work/libc-c23-out" >/dev/null
+    done
+    cat > "$work/decround.c" <<'SRC'
+#include <fenv.h>
+int main(void) {
+    _Decimal64 a = 1.0dd, b = 3.0dd, c = 2.0dd;
+    fesetround(FE_TONEAREST);
+    _Decimal64 rn = a / b;
+    _Decimal64 qn = c / b;
+    fesetround(FE_DOWNWARD);
+    _Decimal64 rd = a / b;
+    _Decimal64 qd = c / b;
+    _Decimal64 nd = (-a) / b;
+    fesetround(FE_UPWARD);
+    _Decimal64 ru = a / b;
+    _Decimal64 qu = c / b;
+    _Decimal64 nu = (-a) / b;
+    fesetround(FE_TOWARDZERO);
+    _Decimal64 rz = a / b;
+    if (!(rd == rn && rn < ru && rd == rz)) return 1;
+    if (!(qd < qn && qn == qu)) return 2;
+    if (!(nd < rn * -1.0dd && rn * -1.0dd == nu)) return 3;
+    fesetround(FE_DOWNWARD);
+    _Decimal32 sd = 1.0df + 1e-7df;
+    fesetround(FE_UPWARD);
+    _Decimal32 su = 1.0df + 1e-7df;
+    if (!(sd == 1.0df && su > 1.0df)) return 4;
+    _Decimal32 maxv = 9.999999e96df;
+    fesetround(FE_DOWNWARD);
+    _Decimal32 od = maxv * 10.0df;
+    _Decimal32 nod = (-maxv) * 10.0df;
+    fesetround(FE_UPWARD);
+    _Decimal32 ou = maxv * 10.0df;
+    _Decimal32 nou = (-maxv) * 10.0df;
+    if (!(od == maxv && ou > maxv && nou == -maxv && nod < -maxv)) return 5;
+    fesetround(FE_UPWARD);
+    _Decimal32 uu = 1e-101df / 10.0df;
+    fesetround(FE_DOWNWARD);
+    _Decimal32 ud = 1e-101df / 10.0df;
+    if (!(uu == 1e-101df && ud == 0.0df)) return 6;
+    fesetround(FE_TONEAREST);
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -lc "$work/decround.c" -o "$work/decround"
+        status_is 42 "$work/decround"
     done
 fi
 cat > "$work/broken.c" <<'SRC'

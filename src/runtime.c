@@ -63,7 +63,7 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     dump_ir = saved_ir;
     long i = first;
     while (i <= globals) {
-        helper_global[i] = 1;
+        if (g_kind[i] == GLOBAL_FUNCTION) helper_global[i] = 1;
         i = i + 1;
     }
     if (runtime_needed) {
