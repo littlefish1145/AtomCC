@@ -1,0 +1,151 @@
+#include "atom.h"
+
+/* ELF64 image headers and executable output. */
+long page(long n) {
+    return (n + 4095) & -4096;
+}
+
+void elf_header(long kind) {
+    put(code, 0, 0x464c457f, 4);
+    put(code, 4, 0x010102, 4);
+    put(code, 16, 0x003e0000 + kind, 4);
+    put(code, 20, 1, 4);
+    put(code, 52, 64, 2);
+}
+
+void finish_output(long fd, char *temp, char *path) {
+    if (syscall(3, fd, 0, 0) < 0 || syscall(82, temp, path, 0) < 0)
+        fail("cannot finish output");
+    pending_output = 0;
+}
+
+void segment(long at, long flags, long offset, long address, long files, long memory) {
+    put(code, at, 1, 4);
+    put(code, at + 4, flags, 4);
+    put(code, at + 8, offset, 8);
+    put(code, at + 16, address, 8);
+    put(code, at + 24, address, 8);
+    put(code, at + 32, files, 8);
+    put(code, at + 40, memory, 8);
+    put(code, at + 48, 4096, 8);
+}
+
+void write_elf(char *path) {
+    long m = 1;
+    while (m <= globals && !named(g_name[m], g_len[m], "main")) m = m + 1;
+    if (m > globals || g_kind[m] != GLOBAL_FUNCTION || !g_defined[m]) fail("missing main definition");
+    long signature = g_signature[m] - TY_FUNCTION;
+    long arity = signature_arity[signature];
+    long at = signature * MAX_ARGS;
+    if (g_type[m] != TY_INT || signature_variadic[signature] || (arity != 0 && arity != 2) ||
+        (arity == 2 && (signature_args[at] != TY_INT || signature_args[at + 1] != TY_CHAR + 2 * TY_POINTER)))
+        fail("main must be int main(void) or int main(int, char **)");
+    if (libc_mode) import_stub(0);
+    long i = 0;
+    while (i < fix_count) {
+        if (fix_kind[i] == 5) {
+            i = i + 1;
+            continue;
+        }
+        long g = fix_symbol[i];
+        if (g_defined[g]) {
+            patch(fix_site[i], g_address[g]);
+        } else if (libc_mode) {
+            long stub = import_stub(g);
+            if (fix_kind[i] == 2) {
+                // Change LEA to MOV and use the stub's GOT slot.
+                code[fix_site[i] - 2] = (char)0x8b;
+                patch(fix_site[i], stub + 6 + signed_word(stub + 2));
+            } else patch(fix_site[i], stub);
+        } else {
+            say(2, "undefined function: ");
+            write_all(2, source + g_name[g], g_len[g]);
+            say(2, "\n");
+            fail("unresolved internal call");
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < data_fix_count) {
+        long g = data_fix_symbol[i];
+        if (g_defined[g]) put(data, data_fix_site[i], text_base + g_address[g], 8);
+        else if (libc_mode) import_stub(g);
+        else {
+            say(2, "undefined function: ");
+            write_all(2, source + g_name[g], g_len[g]);
+            say(2, "\n");
+            fail("unresolved function address in initializer");
+        }
+        i = i + 1;
+    }
+    long entry = pc;
+    if (arity == 2) {
+        bytes(0x243c8b48, 4);
+        bytes(0x24748d48, 4);
+        byte(8);
+    }
+    patch(jump(0xe8), g_address[m]);
+    bytes(0xc789, 2);
+    if (libc_mode) {
+        patch(jump(0xe8), g_stub[0]);
+        dynamic_metadata();
+    }
+    byte(0xb8);
+    bytes(60, 4);
+    bytes(0x050f, 2);
+
+    long has_data = dc || bss;
+    long end = pc;
+    long data_bias = 0;
+    if (has_data) {
+        end = page(pc);
+        // Match the file offset's page residue without giving the RW mapping
+        // execute permission. The loader uses separate private mappings.
+        if (optimize && !libc_mode && dc && dc + (pc & 4095) <= bss_base - data_base) {
+            end = pc;
+            data_bias = pc & 4095;
+        }
+    }
+    i = 0;
+    while (i < fix_count) {
+        if (fix_kind[i] == 5) put(code, fix_site[i], fix_symbol[i] + data_bias, 4);
+        i = i + 1;
+    }
+    elf_header(2);
+    put(code, 24, text_base + entry, 8);
+    put(code, 32, 64, 8);
+    put(code, 54, 56, 2);
+    long text_header = 64;
+    long count = 2 + has_data;
+    if (libc_mode) {
+        count = 5;
+        text_header = 120;
+        segment(64, 4, end + interp_offset, data_base + interp_offset, interp_size, interp_size);
+        put(code, 64, 3, 4);
+        put(code, 64 + 48, 1, 8);
+    }
+    put(code, 56, count, 2);
+    segment(text_header, 5, 0, text_base, pc, pc);
+    long stack_header = text_header + 56;
+    if (has_data) {
+        long memory = dc;
+        if (bss) memory = bss_base - data_base - data_bias + bss;
+        segment(stack_header, 6, end, data_base + data_bias, dc, memory);
+        stack_header = stack_header + 56;
+    }
+    if (libc_mode) {
+        segment(stack_header, 6, end + dynamic_offset, data_base + dynamic_offset,
+                dynamic_size, dynamic_size);
+        put(code, stack_header, 2, 4);
+        put(code, stack_header + 48, 8, 8);
+        stack_header = stack_header + 56;
+    }
+    put(code, stack_header, 0x6474e551, 4);
+    put(code, stack_header + 4, 6, 4);
+    prevent_input_overwrite(path);
+    char temp[4096];
+    long fd = create_output(path, temp);
+    write_all(fd, code, end);
+    write_all(fd, data, dc);
+    finish_output(fd, temp, path);
+}

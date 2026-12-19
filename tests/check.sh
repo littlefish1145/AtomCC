@@ -1,0 +1,875 @@
+#!/bin/sh
+set -eu
+
+compiler=$1
+work=$(mktemp -d build/check.XXXXXX)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+
+status_is() {
+    expected=$1
+    shift
+    actual=0
+    "$@" || actual=$?
+    if [ "$actual" -ne "$expected" ]; then
+        echo "Expected exit $expected, got $actual from $*" >&2
+        exit 1
+    fi
+}
+
+reject() {
+    diagnostic=$1
+    shift
+    status_is 1 "$compiler" "$@" -o "$work/rejected" 2>"$work/error"
+    grep -F "$diagnostic" "$work/error" >/dev/null
+    test ! -e "$work/rejected"
+}
+
+printf 'int main(void) { return 42; }\n' >"$work/answer.c"
+"$compiler" "$work/answer.c" -o "$work/answer"
+status_is 42 "$work/answer"
+test "$(wc -c <"$work/answer")" -lt 512
+cp "$work/answer.c" "$work/original.c"
+ln "$work/answer.c" "$work/alias"
+status_is 1 "$compiler" "$work/answer.c" -o "$work/alias" 2>"$work/error"
+grep -F 'output path matches an input' "$work/error" >/dev/null
+cmp "$work/answer.c" "$work/original.c"
+mkdir "$work/directory"
+status_is 1 "$compiler" "$work/answer.c" -o "$work/directory" 2>"$work/error"
+grep -F 'cannot finish output' "$work/error" >/dev/null
+test -d "$work/directory"
+test -z "$(find "$work" -name '*.atomcc-*' -print)"
+"$compiler" --tokens "$work/answer.c" >"$work/tokens"
+printf '1\tint\n1\tmain\n1\t(\n1\tvoid\n1\t)\n1\t{\n1\treturn\n1\t42\n1\t;\n1\t}\n' >"$work/expected-tokens"
+cmp "$work/expected-tokens" "$work/tokens"
+
+mkdir "$work/include"
+cat >"$work/include/api.h" <<'SRC'
+#include "types.h"
+long six(long a, long b, long c, long d, long e, long f);
+int fib(int n);
+SRC
+cat >"$work/include/types.h" <<'SRC'
+bool ready = true;
+SRC
+cat >"$work/functions.c" <<'SRC'
+long six(long a, long b, long c, long d, long e, long f) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
+}
+int fib(int n) {
+    if (n < 2) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+SRC
+cat >"$work/main.c" <<'SRC'
+#include "include/api.h"
+long global[4];
+int counter;
+int side(void) {
+    counter++;
+    return counter;
+}
+int main(int argc, char **argv) {
+    if (argc != 2 || argv[1][0] != 'x') return 1;
+    if (!ready || false || sizeof(ready) != 1) return 2;
+    bool b = -5;
+    if (b != 1) return 3;
+    long local[4];
+    long *p = local;
+    long *q = 2 + p;
+    *q = six(1, 2, 3, 4, 5, 6);
+    if (q - p != 2 || local[2] != 91) return 4;
+    *q++ = -17;
+    if (q - p != 3 || local[2] != -17 || --q != p + 2) return 5;
+    if (sizeof(side()) != 4 || sizeof(local) != 32 || sizeof global != 32
+        || sizeof("ab" "c") != 4 || sizeof (local)[0] != 8
+        || sizeof(int[3]) != 12 || counter != 0) return 6;
+    if ((0 && side()) || !(1 || side()) || counter != 0) return 7;
+    int selected = 0 ? side() : 1 ? 0b1010 : side();
+    if (selected != 10 || counter != 0) return 8;
+    char *str = "a\n" "b";
+    if (str[0] != 'a' || str[1] != '\n' || str[2] != 'b' || str[3]) return 9;
+    int sum = 0;
+    for (int i = 0; i < 9; i++) {
+        if (i == 2) continue;
+        if (i == 6) break;
+        sum = sum + i;
+    }
+    if (sum != 13) return 10;
+    int j = 0;
+    do {
+        j++;
+        if (j < 5) continue;
+        break;
+    } while (j < 7);
+    while (j > 1) j--;
+    if (j != 1 || fib(10) != 55 || 100 - fib(7) != 87) return 11;
+    if (-17 / 3 != -5 || -17 % 3 != -2 || (-4 >> 1) != -2) return 12;
+    if ((1 << 8) != 256 || (-2 + 4) != 2 || (0x35 ^ 7) != 50) return 13;
+    { int sum = 123; if (sum != 123) return 14; }
+    if (sum != 13 || global[2] != 0) return 15;
+    global[2] = 29;
+    return global[2] + sum;
+}
+SRC
+
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/main.c" "$work/functions.c" -o "$work/program"
+    status_is 42 "$work/program" xyz
+done
+
+# A GCC reference checks the observable behavior of the shared C subset.
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x -O0 "$work/main.c" "$work/functions.c" -o "$work/reference"
+    status_is 42 "$work/reference" xyz
+fi
+
+printf 'int missing(void); int main(void) { return missing(); }\n' >"$work/broken.c"
+reject 'undefined function: missing' "$work/broken.c"
+printf 'int main(void) { break; }\n' >"$work/broken.c"
+reject 'break outside a loop' "$work/broken.c"
+printf 'int main(void) { return 0x; }\n' >"$work/broken.c"
+reject 'expected a digit after base prefix' "$work/broken.c"
+printf 'int main(void) { return sizeof(void); }\n' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+printf '#include "recursive.h"\n' >"$work/recursive.h"
+reject 'include nesting exceeds' "$work/recursive.h"
+printf '#define F(x) #nope\nint main(void) { return F(1); }\n' >"$work/broken.c"
+reject 'expected macro parameter after #' "$work/broken.c"
+printf '#define F(x,y) x ## y\nint main(void) { return F(+,*); }\n' >"$work/broken.c"
+reject 'token paste does not form one preprocessing token' "$work/broken.c"
+printf '#define F(x) x ##\nint main(void) { return F(1); }\n' >"$work/broken.c"
+reject 'misplaced macro token paste' "$work/broken.c"
+printf 'int main(void) { /*\n' >"$work/broken.c"
+reject 'unterminated comment' "$work/broken.c"
+
+cat >"$work/include/guarded.h" <<'SRC'
+#ifndef TEST_HEADER
+#define TEST_HEADER
+#define PICK_FIRST(x,y) ((x) + (y))
+typedef long wide;
+#endif
+SRC
+cat >"$work/features.c" <<'SRC'
+#include "include/guarded.h"
+#include "include/guarded.h"
+#define TEN 1'0L
+#if 0
+#error skipped
+#elifdef TEST_HEADER
+#define TOTAL PICK_FIRST(TEN, (3 * (7 + 3)))
+#elifndef TEST_HEADER
+#error unexpected alternative
+#endif
+#define DISABLED 100
+#undef DISABLED
+#if defined(DISABLED)
+#error undef failed
+#endif
+static_assert(sizeof(wide) == 8);
+int main(void) {
+    static_assert(6 * 7 == 42, "integer constants");
+    wide value = TOTAL;
+    typeof(value++) copy = 2L;
+    typedef typeof_unqual(copy) result_type;
+    result_type result = value + copy;
+    return result;
+}
+SRC
+"$compiler" -E "$work/features.c" >"$work/preprocessed.c"
+"$compiler" "$work/preprocessed.c" -o "$work/reparsed"
+status_is 42 "$work/reparsed"
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/features.c" -o "$work/features"
+    status_is 42 "$work/features"
+done
+printf '#ifdef UNDEFINED\n' >"$work/broken.c"
+reject 'unterminated preprocessing conditional' "$work/broken.c"
+printf 'static_assert(2 + 2 == 5);\n' >"$work/broken.c"
+reject 'static assertion failed' "$work/broken.c"
+printf 'int f(void); static_assert(f() == 0);\n' >"$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
+cat >"$work/c23.c" <<'SRC'
+constexpr long answer = 6 * 7;
+constexpr int zero = {};
+int table[2] = {};
+static_assert(answer == 42);
+int main(void) {
+    constexpr int offset = -3;
+    constexpr auto adjustment = offset + 4;
+    auto value = answer + offset;
+    typeof(nullptr) null_value = nullptr;
+    long *pointer = null_value;
+    int scalar = {};
+    int local[4] = {};
+    bool missing = nullptr;
+    if (pointer != nullptr || nullptr != 0 || *&answer != 42 || zero || scalar ||
+        table[1] || local[3] || missing)
+        return 1;
+    return (value + adjustment + 2) * 1;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/c23.c" -o "$work/c23"
+    status_is 42 "$work/c23"
+done
+"$compiler" --emit-ir "$work/c23.c" >"$work/ir"
+grep -F 'bin * : 2,2 -> constant' "$work/ir" >/dev/null
+grep -F 'bin * : 3,2 -> left' "$work/ir" >/dev/null
+grep -F 'bin + : 3,2 -> x64' "$work/ir" >/dev/null
+"$compiler" -O0 --emit-ir "$work/c23.c" >"$work/ir-o0"
+grep -F 'bin * : 3,2 -> x64' "$work/ir-o0" >/dev/null
+printf 'constexpr int n = 7; int main(void) { n = 8; return n; }\n' >"$work/broken.c"
+reject 'assignment requires a modifiable lvalue' "$work/broken.c"
+printf 'constexpr char n = 256; int main(void) { return n; }\n' >"$work/broken.c"
+reject 'constexpr initializer is out of range' "$work/broken.c"
+printf 'int main(void) { return nullptr; }\n' >"$work/broken.c"
+reject 'nullptr requires a pointer or bool destination' "$work/broken.c"
+printf 'int main(void) { return nullptr == 5; }\n' >"$work/broken.c"
+reject 'nullptr comparison requires a null pointer constant or pointer' "$work/broken.c"
+
+cat >"$work/integers.c" <<'SRC'
+static_assert(sizeof(short) == 2);
+static_assert(sizeof(unsigned long long int) == 8);
+static_assert(0xffffffff + 1u == 0u);
+static_assert(0x8000000000000000ul >> 63 == 1ul);
+static_assert((1ul << 63) > 0ul);
+static_assert((-16 >> 2) == -4);
+constexpr unsigned long long all_bits = 18446744073709551615ULL;
+unsigned short read_arg(unsigned short value) { return value; }
+short read_signed(short value) { return value; }
+unsigned int divide(unsigned int value, int amount) { return value / amount; }
+long long signed_compare(long long value, unsigned int next) { return value < next; }
+long long unsigned_compare(long long value, unsigned long next) { return value > next; }
+unsigned long long high_shift(unsigned long long value, unsigned char amount) {
+    return value >> amount;
+}
+int check_promotion(unsigned short u, short s) { return u + s; }
+int main(void) {
+    unsigned long maximum = all_bits;
+    if (maximum / 2ul != 9223372036854775807ul || maximum % 3ul != 0ul) return 1;
+    if (divide(0xffffffffu, 2) != 2147483647u || divide(0xffffffffu, -1) != 1u) return 2;
+    if (signed_compare(-1ll, 0u) != 1 || unsigned_compare(-1ll, 0ul) != 1) return 3;
+    if (read_arg(65535u) != 65535 || read_signed(-32768) != -32768 ||
+        check_promotion(65535u, -1) != 65534) return 4;
+    unsigned char byte = 255;
+    byte++;
+    if (byte || (unsigned char)-1 != 255 || high_shift(maximum, 63) != 1ull) return 5;
+    short storage[4] = {};
+    short *end = storage + 3;
+    end[-1] = -8;
+    if (end - storage != 3 || storage[2] != -8) return 6;
+    unsigned int not_negative = 0xffffffffu;
+    int negative = -1;
+    signed long signed_wider = negative;
+    if (negative < not_negative || !(negative < 1ll) || signed_wider + not_negative != 4294967294L)
+        return 7;
+    if ((byte ? -1 : 1u) != 1u || (!byte ? -1 : 1u) != not_negative) return 8;
+    int index = 0;
+    storage[index++] += 5;
+    storage[index++] -= 4;
+    end -= 2;
+    maximum >>= 63;
+    maximum <<= 3;
+    maximum ^= 2u;
+    maximum /= 2;
+    maximum %= 3;
+    maximum |= 8;
+    maximum &= 10;
+    if (index != 2 || storage[0] != 5 || *end != -4 || maximum != 10) return 9;
+    int j = 0;
+    for (index = 0, j = 3; index < 3; index++, j--) storage[index] = j;
+    if (j || storage[0] != 3 || storage[1] != 2 || storage[2] != 1) return 10;
+    return (index += 2, index * 8 + 2);
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/integers.c" -o "$work/integers"
+    status_is 42 "$work/integers"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/integers.c" -o "$work/reference-integers"
+    status_is 42 "$work/reference-integers"
+fi
+printf 'constexpr unsigned int n = -1; int main(void) { return 0; }\n' >"$work/broken.c"
+reject 'constexpr initializer is out of range' "$work/broken.c"
+printf 'int main(void) { return 18446744073709551616ul; }\n' >"$work/broken.c"
+reject 'integer literal too large' "$work/broken.c"
+
+cat >"$work/control.c" <<'SRC'
+#define AGAIN again
+int route64(unsigned long long n) {
+    switch (n) {
+        default: return 0;
+        case 18446744073709551615ull: return 1;
+        case 0x8000000000000000ull: return 2;
+    }
+}
+int route32(unsigned n) {
+    switch (n) {
+        case -1: return 3;
+    }
+    return 0;
+}
+void no_body(void) {
+    goto done;
+    return;
+done:
+}
+int main(void) {
+    int total = 0;
+    goto begin;
+    return 1;
+begin:
+    int x;
+    for (x = 0; x < 5; ++x) {
+        switch (x) {
+            case 0:
+                int ten = 10;
+                total += ten;
+                [[fallthrough]];
+            case 1:
+                total++;
+                break;
+            case 2:
+                continue;
+            case 3:
+                switch (x) {
+                    case (1 + 2):
+                        total += 20;
+                        break;
+                    default:
+                        return 2;
+                }
+                while (1) { break; }
+                break;
+            default:
+                total += 6;
+            case 90:
+        }
+        total++;
+    }
+    no_body();
+    if (route64(~0ull) != 1 || route64(1ull << 63) != 2 ||
+        route64(7) || route32(~0u) != 3 || route32(17))
+        return 3;
+    int attempts = 0;
+AGAIN /* comments are whitespace */ :
+    attempts++;
+    if (attempts < 3) goto AGAIN;
+    if (total == 42) goto result;
+    goto result;
+result:
+    return total;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/control.c" -o "$work/control"
+    status_is 42 "$work/control"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/control.c" -o "$work/reference-control"
+    status_is 42 "$work/reference-control"
+fi
+printf 'int main(void) { switch (0u) { case -1: case 0xffffffffu: return 0; } }\n' >"$work/broken.c"
+reject 'duplicate case value' "$work/broken.c"
+printf 'int main(void) { switch (0) { default: default: ; } }\n' >"$work/broken.c"
+reject 'duplicate default label' "$work/broken.c"
+printf 'int main(void) { case 1: return 0; }\n' >"$work/broken.c"
+reject 'case or default outside a switch' "$work/broken.c"
+printf 'int main(void) { switch (nullptr) { default: return 0; } }\n' >"$work/broken.c"
+reject 'switch requires an integer' "$work/broken.c"
+printf 'int main(void) { [[fallthrough]]; return 0; }\n' >"$work/broken.c"
+reject 'fallthrough must precede a case or default' "$work/broken.c"
+printf 'int main(void) { goto missing; }\n' >"$work/broken.c"
+reject 'undefined label: missing' "$work/broken.c"
+printf 'int main(void) { same: return 0; same: ; }\n' >"$work/broken.c"
+reject 'duplicate label' "$work/broken.c"
+
+cat >"$work/enums.c" <<'SRC'
+enum State : unsigned char;
+static_assert(sizeof(enum State) == 1);
+enum State : unsigned char { EMPTY, START = 40, NEXT, DONE };
+enum Small { NEGATIVE = -2, MINUS_ONE, ZERO, COUNT = 4 };
+enum Wide { LOW = 1, HIGH = 1ull << 60, AFTER_HIGH };
+enum Flag : bool { OFF, ON };
+enum { SIZE = COUNT + 1 };
+
+static_assert(alignof(enum State) == 1);
+static_assert(_Alignof(enum Wide) == 8);
+static_assert(alignof(enum State[SIZE]) == 1);
+static_assert(sizeof(enum Small) == 4);
+static_assert(sizeof(enum Wide) == 8);
+static_assert(AFTER_HIGH == (1ull << 60) + 1);
+static_assert(MINUS_ONE == -1);
+static_assert(ZERO == 0);
+static_assert(DONE == 42);
+
+unsigned char pass(enum State);
+enum State pass(unsigned char value) { return value; }
+enum Flag enable(void) { return 50; }
+int main(void) {
+    enum State states[SIZE] = {};
+    enum State *p = states;
+    p[1] = pass(DONE);
+    if (states[0] != EMPTY || p + 3 - p != 3 || enable() != ON) return 1;
+    switch (p[1]) {
+        case DONE: {
+            enum State : unsigned short { LOCAL = 41, LOCAL_DONE };
+            enum State local = LOCAL_DONE;
+            enum { DONE = 2 };
+            if (sizeof(local) != 2 || alignof(enum State) != 2 || DONE != 2) return 2;
+            break;
+        }
+        default: return 3;
+    }
+    static_assert(sizeof(enum State) == 1);
+    return DONE;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/enums.c" -o "$work/enums"
+    status_is 42 "$work/enums"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/enums.c" -o "$work/reference-enums"
+    status_is 42 "$work/reference-enums"
+    "$compiler" -c "$work/enums.c" -o "$work/enums.o"
+    if command -v nm >/dev/null; then
+        if nm "$work/enums.o" | grep -E ' (START|DONE|AFTER_HIGH)$' >/dev/null; then
+            echo "An enumerator was emitted as an ELF symbol" >&2
+            exit 1
+        fi
+    fi
+    "${REFERENCE_CC:-cc}" "$work/enums.o" -o "$work/linked-enums"
+    status_is 42 "$work/linked-enums"
+fi
+printf 'enum Bad : unsigned char { A = 255, B };\n' >"$work/broken.c"
+reject 'enumerator is out of range' "$work/broken.c"
+printf 'enum Bad { Same, Same };\n' >"$work/broken.c"
+reject 'duplicate enumerator name' "$work/broken.c"
+printf 'enum Bad : unsigned char; enum Bad : unsigned short { A };\n' >"$work/broken.c"
+reject 'conflicting enum underlying type' "$work/broken.c"
+printf 'enum Bad { A }; enum Bad { B };\n' >"$work/broken.c"
+reject 'duplicate enum definition' "$work/broken.c"
+printf 'int main(void) { { enum Hidden { A }; } enum Hidden value; return 0; }\n' >"$work/broken.c"
+reject 'unknown enum tag' "$work/broken.c"
+
+cat >"$work/aggregate.c" <<'SRC'
+struct Link;
+struct Link { struct Link *next; long value; };
+struct Tiny { char a, b, c; };
+struct Large { char letters[129]; struct Tiny info; };
+union Word { unsigned int number; unsigned char bytes[4]; };
+typedef struct Outer {
+    char marker;
+    struct Tiny small;
+    union Word word;
+    short pair[2];
+    struct { int number; } nested;
+} Outer;
+static_assert(sizeof(struct Tiny) == 3);
+static_assert(alignof(struct Tiny) == 1);
+static_assert(sizeof(union Word) == 4);
+static_assert(alignof(union Word) == 4);
+static_assert(sizeof(Outer) == 16);
+static_assert(alignof(Outer) == 4);
+static_assert(sizeof(struct Large) == 132);
+static_assert(sizeof(struct Link) == 16);
+
+Outer shared = {};
+Outer configured = { .small.b = 4, .pair[1] = -9, .nested.number = 13 };
+union Word initial_word = { .bytes = { 1, 2, 3, 4 } };
+int write_value(Outer *p, int n) {
+    p->nested.number = n;
+    return p->nested.number;
+}
+int main(void) {
+    struct Link links[2] = {};
+    struct Link *p = links;
+    p->next = links + 1;
+    p->next->value = 7;
+    if (p->next->value != 7 || p->next - p != 1 || p - p->next != -1) return 1;
+    struct Tiny tiny[4] = {};
+    (tiny + 1)->a = 1;
+    (tiny + 3)->c = 2;
+    if (tiny[1].a != 1 || tiny[3].c != 2 || (tiny + 3) - tiny != 3) return 2;
+    struct Large items[3] = {};
+    struct Large *large = items;
+    large++;
+    large[1].info.b = 6;
+    if (large - items != 1 || items[2].info.b != 6) return 3;
+    Outer a = {};
+    a.word.number = 0x12345678;
+    a.small.c = 9;
+    a.pair[1] = -3;
+    write_value(&a, 35);
+    shared = a;
+    Outer b = shared;
+    auto copy = b;
+    if (copy.word.bytes[0] != 0x78 || copy.word.bytes[3] != 0x12 || copy.small.c != 9)
+        return 4;
+    if ((b = copy).pair[1] != -3 || (1 ? b : a).nested.number != 35) return 5;
+    if ((char *)&b.word - (char *)&b != 4 || b.marker || b.pair[0]) return 6;
+    Outer c = { .nested = { .number = b.nested.number }, .small = { 1, 2, 3 } };
+    int numbers[4] = { [1] = c.small.c, 8 };
+    struct Tiny *literal = &(struct Tiny){.c = 9};
+    if (configured.small.b != 4 || configured.pair[1] != -9 ||
+        configured.nested.number != 13 || configured.marker ||
+        initial_word.number != 0x04030201u) return 7;
+    if (c.nested.number != 35 || numbers[0] || numbers[1] != 3 || numbers[2] != 8 ||
+        numbers[3] || literal->c != 9 || (struct Tiny){.b = 6}.b != 6) return 8;
+    if ((int[3]){1,2,3}[2] != 3 || sizeof((struct Tiny){.a = 5}) != 3) return 9;
+    struct Tiny selected[3] = { [1].a = 2, [1].c = 8, [2] = {4, 5, 6} };
+    a.nested.number = 16;
+    if (selected[1].a != 2 || selected[1].b || selected[1].c != 8 ||
+        selected[2].b != 5 || (1 ? b : a).nested.number != 35 ||
+        (0 ? b : a).nested.number != 16) return 10;
+    return b.nested.number + p->next->value;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/aggregate.c" -o "$work/aggregate"
+    status_is 42 "$work/aggregate"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/aggregate.c" -o "$work/reference-aggregate"
+    status_is 42 "$work/reference-aggregate"
+    "$compiler" -c "$work/aggregate.c" -o "$work/aggregate.o"
+    "${REFERENCE_CC:-cc}" "$work/aggregate.o" -o "$work/linked-aggregate"
+    status_is 42 "$work/linked-aggregate"
+fi
+cat >"$work/layout.c" <<'SRC'
+struct Foreign { short code; char flag; long value; };
+long access_foreign(struct Foreign *p) {
+    p->flag = 5;
+    p->value += p->code;
+    return p->value;
+}
+SRC
+cat >"$work/layout-host.c" <<'SRC'
+struct Foreign { short code; char flag; long value; };
+long access_foreign(struct Foreign *);
+int main(void) {
+    struct Foreign object = { .code = 7, .value = 35 };
+    return access_foreign(&object) != 42 || object.flag != 5 || object.value != 42;
+}
+SRC
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/layout.c" -o "$work/layout.o"
+    "${REFERENCE_CC:-cc}" "$work/layout-host.c" "$work/layout.o" -o "$work/layout"
+    status_is 0 "$work/layout"
+fi
+printf 'struct Bad { struct Bad member; };\n' >"$work/broken.c"
+reject 'member requires a complete object type' "$work/broken.c"
+printf 'struct Bad { int x; short x; };\n' >"$work/broken.c"
+reject 'duplicate member name' "$work/broken.c"
+printf 'struct S { int x; }; int main(void) { struct S s; return s.y; }\n' >"$work/broken.c"
+reject 'unknown member' "$work/broken.c"
+printf 'int values[2] = {[2] = 1}; int main(void) { return 0; }\n' >"$work/broken.c"
+reject 'array initializer index out of range' "$work/broken.c"
+printf 'struct A { int x; }; struct B { int x; }; int main(void) { struct A a; struct B b; a = b; return 0; }\n' >"$work/broken.c"
+reject 'incompatible aggregate assignment' "$work/broken.c"
+printf 'struct S { int x; }; struct T { int x; }; int f(struct S x) { return x.x; } int main(void) { struct T x = {}; return f(x); }\n' >"$work/broken.c"
+reject 'incompatible aggregate argument' "$work/broken.c"
+printf 'struct S { int x; }; struct S f(void) { return 1; }\n' >"$work/broken.c"
+reject 'incompatible aggregate return' "$work/broken.c"
+
+cat >"$work/abi.h" <<'SRC'
+#ifndef ABI_TEST_H
+#define ABI_TEST_H
+struct Three { char a, b, c; };
+struct Pair { long a; int b; };
+struct Large { long slots[5]; };
+union Word { long whole; int parts[2]; };
+struct Three tiny(struct Three a, int delta);
+struct Pair pair(long a, long b, long c, long d, long e, struct Pair p, long f, long g);
+struct Large large(long a, struct Large p, long b, long c, long d, long e, long f);
+union Word flip(union Word x);
+long more(long a, long b, long c, long d, long e, long f, short g, int h);
+#endif
+SRC
+cat >"$work/abi-impl.c" <<'SRC'
+#include "abi.h"
+struct Three tiny(struct Three a, int delta) {
+    a.c += delta;
+    return a;
+}
+struct Pair pair(long a, long b, long c, long d, long e, struct Pair p, long f, long g) {
+    p.a += a + b + c + d + e + f + g;
+    p.b += f;
+    return p;
+}
+struct Large large(long a, struct Large p, long b, long c, long d, long e, long f) {
+    p.slots[0] += a + b + c + d + e + f;
+    p.slots[4] += f;
+    return p;
+}
+union Word flip(union Word x) {
+    x.whole ^= 0x1122334455667788L;
+    return x;
+}
+long more(long a, long b, long c, long d, long e, long f, short g, int h) {
+    return a + b + c + d + e + f + g + h;
+}
+SRC
+cat >"$work/abi-driver.c" <<'SRC'
+#include "abi.h"
+int main(void) {
+    struct Three t = {1, 2, 3};
+    struct Pair p = {10, -2};
+    struct Large l = {{11, 22, 33, 44, 55}};
+    union Word u = {.whole = 0x0102030405060708L};
+    p = pair(1, 2, 3, 4, 5, p, 6, 7);
+    if (p.a != 38 || p.b != 4) return 1;
+    if (100 + large(1, l, 2, 3, 4, 5, 6).slots[0] != 132) return 2;
+    l = large(1, large(1, l, 2, 3, 4, 5, 6), 2, 3, 4, 5, 6);
+    if (l.slots[0] != 53 || l.slots[2] != 33 || l.slots[4] != 67) return 3;
+    if (tiny(t, 1).a != 1 || tiny(tiny(t, 4), 5).c != 12 || t.c != 3) return 4;
+    if (flip(u).whole != 0x1020304050607080L) return 5;
+    if (more(1, 2, 3, 4, 5, 6, -7, -8) != 6) return 6;
+    return p.a + p.b;
+}
+SRC
+cat "$work/abi-impl.c" "$work/abi-driver.c" >"$work/abi-native.c"
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/abi-native.c" -o "$work/abi-native"
+    status_is 42 "$work/abi-native"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x -c "$work/abi-impl.c" -o "$work/abi-gcc-impl.o"
+    "${REFERENCE_CC:-cc}" -std=c2x -c "$work/abi-driver.c" -o "$work/abi-gcc-driver.o"
+    "${REFERENCE_CC:-cc}" "$work/abi-gcc-driver.o" "$work/abi-gcc-impl.o" -o "$work/abi-reference"
+    status_is 42 "$work/abi-reference"
+    for opt in -O0 -Oz; do
+        "$compiler" "$opt" -c "$work/abi-impl.c" -o "$work/abi-atom-impl.o"
+        "$compiler" "$opt" -c "$work/abi-driver.c" -o "$work/abi-atom-driver.o"
+        "${REFERENCE_CC:-cc}" "$work/abi-gcc-driver.o" "$work/abi-atom-impl.o" -o "$work/abi-gcc-call"
+        "${REFERENCE_CC:-cc}" "$work/abi-atom-driver.o" "$work/abi-gcc-impl.o" -o "$work/abi-atom-call"
+        status_is 42 "$work/abi-gcc-call"
+        status_is 42 "$work/abi-atom-call"
+    done
+    cat >"$work/abi-variadic.c" <<'SRC'
+#include <stdarg.h>
+#include "abi.h"
+long aggregate_varargs(long named, ...) {
+    va_list list;
+    va_start(list, named);
+    struct Three a = va_arg(list, struct Three);
+    struct Large b = va_arg(list, struct Large);
+    struct Pair c = va_arg(list, struct Pair);
+    int d = va_arg(list, int);
+    va_end(list);
+    return named + a.b + b.slots[4] + c.a + d;
+}
+SRC
+    cat >"$work/abi-vararg-driver.c" <<'SRC'
+#include "abi.h"
+long aggregate_varargs(long named, ...);
+int main(void) {
+    struct Three a = {1, 2, 3};
+    struct Large b = {{0, 1, 2, 3, 9}};
+    struct Pair c = {10, 20};
+    return aggregate_varargs(1, a, b, c, (short)20);
+}
+SRC
+    "${REFERENCE_CC:-cc}" -std=c2x -c "$work/abi-variadic.c" -o "$work/abi-varargs.o"
+    "$compiler" -c "$work/abi-vararg-driver.c" -o "$work/abi-vararg-driver.o"
+    "${REFERENCE_CC:-cc}" "$work/abi-varargs.o" "$work/abi-vararg-driver.o" -o "$work/abi-vararg-driver"
+    status_is 42 "$work/abi-vararg-driver"
+fi
+
+cat >"$work/callbacks.h" <<'SRC'
+#ifndef CALLBACKS_HEADER
+#define CALLBACKS_HEADER
+typedef int Unary(int);
+typedef Unary *Callback;
+struct State { long values[3]; };
+typedef struct State (*Transformer)(struct State, long);
+Unary add_seven;
+Callback choose(int flag);
+int apply(int (*callback)(int n), int n);
+int apply_declared(Unary callback, int n);
+int adjust_callback(int callback(int), int n);
+struct State change(struct State s, long delta);
+#endif
+SRC
+cat >"$work/callback-impl.c" <<'SRC'
+#include "callbacks.h"
+int add_seven(int n) { return n + 7; }
+int add_eight(int n) { return n + 8; }
+Callback choose(int flag) {
+    if (flag) return &add_seven;
+    return add_eight;
+}
+int apply(int (*callback)(int n), int n) { return (*callback)(n); }
+int apply_declared(Unary callback, int n) { return callback(n); }
+int adjust_callback(int callback(int), int n) { return callback(n); }
+struct State change(struct State s, long delta) {
+    s.values[2] += delta;
+    return s;
+}
+SRC
+cat >"$work/callback-driver.c" <<'SRC'
+#include "callbacks.h"
+struct Table { int (*entry)(int); Callback entries[2]; };
+Callback global_callback = &add_seven;
+struct Table static_table = {.entry = add_seven, .entries = {[0] = add_seven, [0] = 0, [1] = &add_seven}};
+int main(void) {
+    if (global_callback(35) != 42 || static_table.entry(35) != 42 ||
+        static_table.entries[0] || static_table.entries[1](35) != 42) return 6;
+    auto first = &add_seven;
+    int (*inline_callback)(int) = first;
+    Callback null_cb = nullptr;
+    null_cb = 0;
+    if (null_cb || first != add_seven || add_seven != inline_callback) return 1;
+    struct Table table = {.entry = inline_callback, .entries = {choose(0), choose(1)}};
+    if (apply(table.entries[1], 35) != 42 || table.entry(35) != 42 ||
+        apply_declared(add_seven, 35) != 42 || adjust_callback(add_seven, 35) != 42)
+        return 2;
+    if (choose(0)(34) != 42 || ((int (*)(int))table.entries[0])(34) != 42) return 3;
+    Callback *slot = &inline_callback;
+    if ((*slot)(35) != 42) return 4;
+    struct State s = {{2, 3, 35}};
+    Transformer fn = change;
+    if (fn(s, 7).values[2] != 42 || s.values[2] != 35) return 5;
+    return table.entries[1](35);
+}
+SRC
+cat "$work/callback-impl.c" "$work/callback-driver.c" >"$work/callback-native.c"
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/callback-native.c" -o "$work/callback-native"
+    status_is 42 "$work/callback-native"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x -c "$work/callback-impl.c" -o "$work/callback-gcc-impl.o"
+    "${REFERENCE_CC:-cc}" -std=c2x -c "$work/callback-driver.c" -o "$work/callback-gcc-driver.o"
+    for opt in -O0 -Oz; do
+        "$compiler" "$opt" -c "$work/callback-driver.c" -o "$work/callback-atom-driver.o"
+        "$compiler" "$opt" -c "$work/callback-impl.c" -o "$work/callback-atom-impl.o"
+        "${REFERENCE_CC:-cc}" -pie "$work/callback-atom-driver.o" "$work/callback-gcc-impl.o" -o "$work/callback-atom-call"
+        "${REFERENCE_CC:-cc}" -pie "$work/callback-gcc-driver.o" "$work/callback-atom-impl.o" -o "$work/callback-gcc-call"
+        status_is 42 "$work/callback-atom-call"
+        status_is 42 "$work/callback-gcc-call"
+    done
+fi
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    cat >"$work/callback-libc.c" <<'SRC'
+int puts(char *s);
+int (*global_output)(char *) = puts;
+int main(void) {
+    int (*output)(char *) = puts;
+    if (output != global_output) return 1;
+    global_output("address from GOT");
+    return 42;
+}
+SRC
+    "$compiler" -lc "$work/callback-libc.c" -o "$work/callback-libc"
+    status_is 42 "$work/callback-libc" >"$work/callback-libc-out"
+    grep -Fx 'address from GOT' "$work/callback-libc-out" >/dev/null
+fi
+printf 'long f(long x) { return x; } int main(void) { int (*cb)(int) = f; return 0; }\n' >"$work/broken.c"
+reject 'incompatible function pointer conversion' "$work/broken.c"
+printf 'int main(void) { int (*cb)(int) = nullptr; return cb(); }\n' >"$work/broken.c"
+reject 'wrong number of arguments' "$work/broken.c"
+printf 'int (*global_cb)(int) = 5; int main(void) { return 0; }\n' >"$work/broken.c"
+reject 'expected a function address or null pointer' "$work/broken.c"
+
+cat >"$work/macros.c" <<'SRC'
+#define CAT(a,b) a ## b
+#define EXPAND_CAT(a,b) CAT(a,b)
+#define STR(x) #x
+#define EXPAND_STR(x) STR(x)
+#define VALUE 42
+#define PREFIX item
+#define EMPTY
+#define ADD1(x) ((x) + 1)
+#define FORWARD ADD1
+#define PAIR(a,b) ((a) + (b))
+#define CALL(f, ...) f(__VA_ARGS__)
+#define SUM(first, ...) ((first) __VA_OPT__(+ (__VA_ARGS__)))
+#define PACK(fmt, ...) fmt __VA_OPT__(,) __VA_ARGS__
+#define JOINED item ## 42
+#define SHL(a,b) ((a) < ## < (b))
+
+int EXPAND_CAT(PREFIX, VALUE) = 42;
+int add(int a, int b) { return a + b; }
+int string_equal(char *a, char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+int main(void) {
+    if (JOINED != 42 || CAT(item42,) != 42 || CAT(,item42) != 42 ||
+        CAT(,)(42) != 42 || SHL(21, 1) != 42) return 1;
+    if (FORWARD(41) != 42 || ADD1(ADD1(40)) != 42) return 2;
+    if (CALL(add, 20,
+             22) != 42 || SUM(40, 2) != 42 || SUM(42, EMPTY) != 42 ||
+        SUM(42) != 42 || CALL(ADD1, 41) != 42) return 3;
+    if (add(PACK(20, 22)) != 42) return 4;
+    if (!string_equal(STR(a /* gap */ +   b), "a + b") ||
+        !string_equal(STR(VALUE), "VALUE") ||
+        !string_equal(EXPAND_STR(VALUE), "42") ||
+        !string_equal(STR("a,b"), "\"a,b\"") ||
+        !string_equal(STR(), "")) return 5;
+    return EXPAND_CAT(PREFIX, VALUE);
+}
+SRC
+"$compiler" "$work/macros.c" -o "$work/macros"
+status_is 42 "$work/macros"
+"$compiler" -E "$work/macros.c" >"$work/macro-expanded.c"
+"$compiler" "$work/macro-expanded.c" -o "$work/macro-expanded"
+status_is 42 "$work/macro-expanded"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/macros.c" -o "$work/macro-reference"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/macro-expanded.c" -o "$work/macro-reference-expanded"
+    status_is 42 "$work/macro-reference"
+    status_is 42 "$work/macro-reference-expanded"
+fi
+
+cat >"$work/interop.c" <<'SRC'
+typedef long cell;
+int host_add(int n);
+int printf(char *format, ...);
+constexpr int initialized = 7;
+cell buffer[2];
+int from_atom(int n) {
+    buffer[1] = host_add(n);
+    return *&initialized + buffer[1];
+}
+int show(int n) {
+    return printf("result: %d\n", n);
+}
+SRC
+cat >"$work/host.c" <<'SRC'
+int from_atom(int n);
+int show(int n);
+int host_add(int n) { return n + 5; }
+int main(void) {
+    int result = from_atom(30);
+    show(result);
+    return result != 42;
+}
+SRC
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for opt in -O0 -Oz; do
+        "$compiler" "$opt" -c "$work/interop.c" -o "$work/interop.o"
+        "${REFERENCE_CC:-cc}" "$work/host.c" "$work/interop.o" -o "$work/interop"
+        test "$("$work/interop")" = 'result: 42'
+    done
+fi
+
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    cat >"$work/native-libc.c" <<'SRC'
+int printf(char *format, ...);
+long strlen(char *text);
+int main(void) {
+    printf("length: %ld\n", strlen("abc"));
+    return 42;
+}
+SRC
+    "$compiler" -lc "$work/native-libc.c" -o "$work/native-libc"
+    status_is 42 "$work/native-libc" >"$work/libc-out"
+    grep -Fx 'length: 3' "$work/libc-out" >/dev/null
+fi
+
+echo "Passed AtomCC regression checks with $compiler"

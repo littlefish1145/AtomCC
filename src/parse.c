@@ -1,0 +1,2055 @@
+#include "atom.h"
+
+/* Base type in the low bits, with TY_POINTER added for each pointer level. */
+
+enum GlobalKind : unsigned char {
+    GLOBAL_OBJECT = 1, GLOBAL_FUNCTION, GLOBAL_ARRAY, GLOBAL_TYPEDEF, GLOBAL_ENUMERATOR
+};
+
+long globals;
+long g_name[4096];
+long g_len[4096];
+long g_type[4096];
+int g_signature[4096];
+long signature_count;
+int signature_result[4096];
+char signature_arity[4096];
+char signature_variadic[4096];
+int signature_args[65536];
+long declarator_name;
+long declarator_length;
+enum GlobalKind g_kind[4096];
+long g_address[4096];
+long g_defined[4096];
+long g_size[4096];
+long g_const[4096];
+long g_value[4096];
+
+long local_count;
+long l_name[4096];
+long l_len[4096];
+long l_type[4096];
+long l_array[4096];
+long l_offset[4096];
+long l_const[4096];
+long l_value[4096];
+long frame;
+long scope_start;
+long return_type;
+long return_slot;
+long active_function;
+long tag_count;
+long tag_base;
+int tag_name[4096];
+int tag_len[4096];
+int tag_type[4096];
+long next_enum = TY_ENUM;
+char enum_underlying[2048];
+char enum_fixed[2048];
+char enum_defined[2048];
+long next_aggregate = TY_AGGREGATE;
+int aggregate_size[2048];
+char aggregate_align[2048];
+char aggregate_union[2048];
+char aggregate_started[2048];
+int aggregate_first[2048];
+long member_count;
+int member_name[16384];
+int member_len[16384];
+int member_type[16384];
+int member_offset[16384];
+int member_array[16384];
+int member_next[16384];
+
+long object_mode;
+long fix_count;
+long fix_kind[16384];
+long fix_symbol[16384];
+long fix_site[16384];
+long data_fix_count;
+int data_fix_site[4096];
+int data_fix_symbol[4096];
+long result;
+long lvalue;
+long const_address;
+long const_fix;
+long const_value;
+long array_size;
+long constant_context;
+long loop_target;
+long break_count;
+long switch_type;
+long switch_base;
+long switch_default;
+long case_count;
+long case_value[8192];
+long case_target[8192];
+long label_count;
+int label_name[4096];
+int label_len[4096];
+int label_address[4096];
+int label_pending[4096];
+long nesting;
+long breaks[8192];
+
+long same(long p, long len, long q, long n) {
+    if (len != n) return 0;
+    long i = 0;
+    while (i < n && source[p+i] == source[q+i]) i = i + 1;
+    return i == n;
+}
+
+long global(long p, long n) {
+    long i = 1;
+    while (i <= globals) {
+        if (same(p, n, g_name[i], g_len[i])) return i;
+        i = i + 1;
+    }
+    return 0;
+}
+
+long new_global(long p, long n, long type) {
+    if (globals >= 4095) fail("global symbol capacity exceeded");
+    globals = globals + 1;
+    g_name[globals] = p;
+    g_len[globals] = n;
+    g_type[globals] = type;
+    return globals;
+}
+
+long local(long p, long n) {
+    long i = local_count;
+    while (i) {
+        if (same(p, n, l_name[i], l_len[i])) return i;
+        i = i - 1;
+    }
+    return 0;
+}
+
+long scalar_base(long type) {
+    if (type >= TY_ENUM && type < TY_AGGREGATE) return enum_underlying[type];
+    return type;
+}
+
+long compatible_type(long a, long b) {
+    if (a == b) return 1;
+    if (a / TY_POINTER != b / TY_POINTER) return 0;
+    a = a % TY_POINTER;
+    b = b % TY_POINTER;
+    if (a >= TY_ENUM && b >= TY_ENUM) return 0;
+    return scalar_base(a) == scalar_base(b);
+}
+
+long aggregate(long type) {
+    return type >= TY_AGGREGATE && type < TY_FUNCTION;
+}
+
+long function_type(long type) {
+    return type >= TY_FUNCTION && type < TY_POINTER;
+}
+
+long width(long type) {
+    if (type >= TY_POINTER) return 8;
+    if (aggregate(type)) return aggregate_size[type - TY_AGGREGATE];
+    if (function_type(type)) return 0;
+    type = scalar_base(type);
+    /* Four bits per scalar type, following the TY_ order in atom.h. */
+    return (0x88842218108410ul >> (type * 4)) & 15;
+}
+
+long alignment(long type) {
+    if (aggregate(type)) return aggregate_align[type - TY_AGGREGATE];
+    return width(type);
+}
+
+long unsigned_type(long type) {
+    type = scalar_base(type);
+    return type < TY_ENUM && ((0x2ea0 >> type) & 1);
+}
+
+long promote(long type) {
+    if (width(type) < 4) return TY_INT;
+    return scalar_base(type);
+}
+
+long integer_specifier(void) {
+    return word("signed") || word("unsigned") || word("char") ||
+           word("short") || word("int") || word("long");
+}
+
+long integer_specifiers(void) {
+    long sign = 0;
+    long size = 0;
+    long longs = 0;
+    long has_int = 0;
+    while (integer_specifier()) {
+        if (word("signed") || word("unsigned")) {
+            if (sign) fail("duplicate integer sign");
+            sign = 1 + word("unsigned");
+        } else if (word("long")) {
+            if (size || longs == 2) fail("invalid integer rank");
+            longs = longs + 1;
+        } else if (word("int")) {
+            if (has_int) fail("duplicate int specifier");
+            has_int = 1;
+        } else {
+            if (size || longs) fail("invalid integer rank");
+            if (word("char")) size = 1;
+            else size = 2;
+        }
+        next();
+    }
+    if (size == 1) {
+        if (has_int) fail("char cannot be combined with int");
+        if (sign == 2) return TY_UCHAR;
+        return TY_CHAR;
+    }
+    if (size == 2) {
+        if (sign == 2) return TY_USHORT;
+        return TY_SHORT;
+    }
+    if (longs == 2) {
+        if (sign == 2) return TY_ULLONG;
+        return TY_LLONG;
+    }
+    if (longs) {
+        if (sign == 2) return TY_ULONG;
+        return TY_LONG;
+    }
+    if (sign == 2) return TY_UINT;
+    return TY_INT;
+}
+
+long alias_type(void) {
+    if (token != ID) return 0;
+    long l = local(start, length);
+    if (l) {
+        if (l_array[l] == -1) return l_type[l];
+        return 0;
+    }
+    long g = global(start, length);
+    if (g && g_kind[g] == GLOBAL_TYPEDEF) return g_type[g];
+    return 0;
+}
+
+long typename(void) {
+    return integer_specifier() || word("void") ||
+           word("bool") || word("_Bool") || word("typeof") || word("typeof_unqual") ||
+           word("enum") || word("struct") || word("union") || alias_type();
+}
+
+void expression(long min);
+void expression_list(void);
+void descend(void);
+void ascend(void);
+long enum_specifier(void);
+long aggregate_specifier(long is_union);
+long integer_constant(void);
+void initializer(long t, long count, long at);
+long static_assertion(void);
+
+void mark_output(long *mark) {
+    mark[0] = pc;
+    mark[1] = dc;
+    mark[2] = fix_count;
+    mark[3] = branch_count;
+    mark[4] = last_return_end;
+    mark[5] = last_join;
+    mark[6] = literal_count;
+}
+
+void discard_output(long *mark) {
+    while (pc > mark[0]) {
+        pc = pc - 1;
+        code[pc] = 0;
+    }
+    address_end = 0;
+    constant_end = 0;
+    dc = mark[1];
+    fix_count = mark[2];
+    branch_count = mark[3];
+    last_return_end = mark[4];
+    last_join = mark[5];
+    literal_count = mark[6];
+}
+
+long type(void);
+
+long type_specifier(void) {
+    long t;
+    if (integer_specifier()) t = integer_specifiers();
+    else if (keyword("void")) t = TY_VOID;
+    else if (keyword("enum")) t = enum_specifier();
+    else if (keyword("struct")) t = aggregate_specifier(0);
+    else if (keyword("union")) t = aggregate_specifier(1);
+    else if (keyword("bool") || keyword("_Bool")) t = TY_BOOL;
+    else if (keyword("typeof") || keyword("typeof_unqual")) {
+        descend();
+        expect('(');
+        if (typename()) {
+            t = type();
+        } else {
+            long mark[7];
+            mark_output(mark);
+            expression_list();
+            if (array_size) fail("typeof of arrays is not supported");
+            t = result;
+            discard_output(mark);
+        }
+        expect(')');
+        ascend();
+    } else {
+        t = alias_type();
+        if (!t) fail("expected a supported type");
+        next();
+    }
+    return t;
+}
+
+long pointer_type(long t) {
+    while (accept('*')) t = t + TY_POINTER;
+    return t;
+}
+
+long intern_signature(long result_type, int *params, long count, long variadic) {
+    long i = 1;
+    while (i <= signature_count) {
+        if (signature_arity[i] == count && signature_variadic[i] == variadic &&
+            compatible_type(signature_result[i], result_type)) {
+            long j = 0;
+            while (j < count && compatible_type(signature_args[i * MAX_ARGS + j], params[j]))
+                j = j + 1;
+            if (j == count) return TY_FUNCTION + i;
+        }
+        i = i + 1;
+    }
+    if (signature_count >= 4095) fail("function type capacity exceeded");
+    signature_count = i;
+    signature_result[i] = result_type;
+    signature_arity[i] = count;
+    signature_variadic[i] = variadic;
+    long j = 0;
+    while (j < count) {
+        signature_args[i * MAX_ARGS + j] = params[j];
+        j = j + 1;
+    }
+    return TY_FUNCTION + i;
+}
+
+long parameter_type(void);
+
+long prototype_signature(long t) {
+    descend();
+    expect('(');
+    int params[MAX_ARGS];
+    long count = 0;
+    long variadic = 0;
+    long tags = tag_count;
+    long outside = tag_base;
+    long locals = local_count;
+    tag_base = tags + 1;
+    if (token != ')') {
+        do {
+            if (accept(DOTS)) {
+                variadic = 1;
+                break;
+            }
+            long pt = parameter_type();
+            if (!count && pt == TY_VOID && token == ')') break;
+            if (!width(pt) || count >= MAX_ARGS) fail("invalid function pointer parameter");
+            params[count] = pt;
+            count = count + 1;
+        } while (accept(','));
+    }
+    expect(')');
+    tag_count = tags;
+    tag_base = outside;
+    local_count = locals;
+    ascend();
+    return intern_signature(t, params, count, variadic);
+}
+
+long function_pointer_declarator(long t, long allow_name) {
+    declarator_length = 0;
+    if (token != '(' || peek_token() != '*') return t;
+    expect('(');
+    long pointers = pointer_type(0);
+    long pos = start;
+    long len = 0;
+    if (allow_name && token == ID) {
+        len = length;
+        next();
+    }
+    expect(')');
+    long signature = prototype_signature(t);
+    declarator_name = pos;
+    declarator_length = len;
+    return signature + pointers;
+}
+
+long type(void) {
+    return function_pointer_declarator(pointer_type(type_specifier()), 0);
+}
+
+long named_type(void) {
+    return function_pointer_declarator(pointer_type(type_specifier()), 1);
+}
+
+void declarator_identifier(void) {
+    if (declarator_length) return;
+    if (token != ID) fail("expected a declarator name");
+    declarator_name = start;
+    declarator_length = length;
+    next();
+}
+
+long parameter_type(void) {
+    long t = named_type();
+    long grouped = declarator_length;
+    if (!grouped && token == ID) declarator_identifier();
+    long pos = declarator_name;
+    long len = declarator_length;
+    if (!grouped && token == '(') t = prototype_signature(t);
+    if (function_type(t)) t = t + TY_POINTER;
+    if (accept('[')) {
+        if (token != ']') integer_constant();
+        expect(']');
+        t = t + TY_POINTER;
+    }
+    declarator_name = pos;
+    declarator_length = len;
+    return t;
+}
+
+long integer_rank(long t) {
+    if (t == TY_LLONG || t == TY_ULLONG) return 3;
+    if (t == TY_LONG || t == TY_ULONG) return 2;
+    return 1;
+}
+
+long integer_type(long a, long b) {
+    a = promote(a);
+    b = promote(b);
+    long rank_a = integer_rank(a);
+    long rank_b = integer_rank(b);
+    if (rank_a < rank_b) {
+        long swap = a;
+        a = b;
+        b = swap;
+    }
+    if (!unsigned_type(a) && unsigned_type(b) && width(a) <= width(b)) {
+        if (a == TY_LLONG) return TY_ULLONG;
+        if (a == TY_LONG) return TY_ULONG;
+        return TY_UINT;
+    }
+    return a;
+}
+
+void load_type(long t) {
+    load(width(t), unsigned_type(t));
+}
+
+void normalize_type(long t) {
+    normalize(width(t), unsigned_type(t));
+}
+
+void rvalue(void) {
+    if (function_type(result)) result = result + TY_POINTER;
+    if (lvalue == 2) {
+        erase_code(const_address);
+        fix_count = const_fix;
+        immediate(const_value);
+    } else if (lvalue && !aggregate(result)) {
+        load_type(result);
+    }
+    lvalue = 0;
+    array_size = 0;
+}
+
+void assignable(long to, long from) {
+    if (!width(to) || !width(from) || aggregate(to) || aggregate(from))
+        fail("invalid scalar conversion");
+}
+
+void convert_value(long to, long explicit_cast) {
+    rvalue();
+    assignable(to, result);
+    if (!explicit_cast && (function_type(to - TY_POINTER) ||
+                          function_type(result - TY_POINTER))) {
+        long null_pointer = result == TY_NULL ||
+            (result < TY_POINTER && constant_end == pc && !constant_value);
+        if (to != result && to != TY_BOOL && !(function_type(to - TY_POINTER) && null_pointer))
+            fail("incompatible function pointer conversion");
+    }
+    if (result == TY_NULL && !(to == TY_NULL || to == TY_BOOL || to >= TY_POINTER))
+        fail("nullptr requires a pointer or bool destination");
+    if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
+    if (scalar_base(to) == TY_BOOL && scalar_base(result) != TY_BOOL) {
+        bytes(0xc08548, 3);
+        condition(0x95);
+    } else if (!optimize || width(to) < width(result) ||
+               (width(to) == width(result) && unsigned_type(to) != unsigned_type(result))) {
+        normalize_type(to);
+    }
+    result = to;
+}
+
+void convert(long to) {
+    convert_value(to, 0);
+}
+
+long extent(void) {
+    if (!accept('[')) return 0;
+    long n = integer_constant();
+    if (n <= 0 || n > 1048576) fail("expected a positive array bound");
+    expect(']');
+    return n;
+}
+
+long reserve_frame(long t, long count) {
+    long size = width(t);
+    long align = alignment(t);
+    if (!size) fail("local object requires a complete type");
+    frame = (frame + align - 1) & -align;
+    if (count) size = size * count;
+    if (size > 1048576 - frame) fail("stack frame capacity exceeded");
+    frame = frame + size;
+    return -frame;
+}
+
+long add_local(long p, long n, long t, long count) {
+    if (local(p, n) > scope_start) fail("duplicate local declaration");
+    if (local_count >= 4095) fail("local symbol capacity exceeded");
+    long offset = 0;
+    if (count >= 0) offset = reserve_frame(t, count);
+    local_count = local_count + 1;
+    long i = local_count;
+    l_name[i] = p;
+    l_len[i] = n;
+    l_type[i] = t;
+    l_array[i] = count;
+    l_offset[i] = offset;
+    l_const[i] = 0;
+    return i;
+}
+
+void expression(long min);
+
+void descend(void) {
+    nesting = nesting + 1;
+    if (nesting > 512) fail("syntax nesting exceeds 512 levels");
+}
+
+void ascend(void) {
+    nesting = nesting - 1;
+}
+
+void relocation(long kind, long symbol, long site) {
+    if (fix_count >= 16384) fail("relocation capacity exceeded");
+    fix_kind[fix_count] = kind;
+    fix_symbol[fix_count] = symbol;
+    fix_site[fix_count] = site;
+    fix_count = fix_count + 1;
+}
+
+void object_address(long symbol, long address) {
+    if (!object_mode) {
+        if (optimize && address >= data_base && address < bss_base) {
+            byte(0xb8);
+            long site = pc;
+            bytes(address, 4);
+            relocation(5, address, site);
+        } else {
+            immediate(address);
+        }
+        return;
+    }
+    bytes(0x058d48, 3);
+    long site = pc;
+    bytes(0, 4);
+    relocation(2, symbol, site);
+}
+
+void call(long symbol, long system_call);
+void call_indirect(long signature);
+void save_parameters(long g);
+void finish_return(void);
+void save_return_pointer(long offset);
+long direct_return_size(long size);
+
+void function_address(long g) {
+    if (object_mode) bytes(0x058b48, 3);
+    else bytes(0x058d48, 3);
+    long site = pc;
+    bytes(0, 4);
+    if (object_mode) relocation(9, g, site);
+    else relocation(2, g, site);
+}
+
+void primary(void) {
+    lvalue = 0;
+    array_size = 0;
+    if (keyword("nullptr")) {
+        immediate(0);
+        result = TY_NULL;
+    } else if (word("true") || word("false")) {
+        immediate(word("true"));
+        next();
+        result = TY_BOOL;
+    } else if (token == NUM) {
+        result = literal_type;
+        immediate(number);
+        next();
+    } else if (token == STR) {
+        long address = data_base + dc;
+        while (token == STR) {
+            long p = start + 1;
+            while (p < start + length - 1) {
+                long at = allocate(1, 1, 1);
+                data[at - data_base] = escape(&p);
+            }
+            next();
+        }
+        long terminator = allocate(1, 1, 1);
+        data[terminator - data_base] = 0;
+        array_size = dc - (address - data_base);
+        address = data_base + merge_literal(address - data_base);
+        object_address(data_base - address - 1, address);
+        result = TY_CHAR + TY_POINTER;
+    } else if (token == ID) {
+        long p = start;
+        long n = length;
+        long l = local(p, n);
+        long g = global(p, n);
+        long syscall_name = named(p, n, "syscall");
+        next();
+        if (!l && (syscall_name || (g && g_kind[g] == GLOBAL_FUNCTION)) && accept('(')) {
+            call(g, syscall_name);
+        } else if (!l && g && g_kind[g] == GLOBAL_FUNCTION) {
+            function_address(g);
+            result = g_signature[g];
+        } else if (l && l_array[l] == -2) {
+            result = l_type[l];
+            immediate(l_value[l]);
+        } else if (!l && g && g_kind[g] == GLOBAL_ENUMERATOR) {
+            result = g_type[g];
+            immediate(g_value[g]);
+        } else if (l && l_array[l] != -1) {
+            const_address = pc;
+            const_fix = fix_count;
+            local_address(l_offset[l]);
+            result = l_type[l];
+            lvalue = !l_array[l];
+            if (l_const[l]) {
+                lvalue = 2;
+                const_value = l_value[l];
+            }
+            if (!lvalue) {
+                array_size = l_array[l] * width(result);
+                result = result + TY_POINTER;
+            }
+        } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
+            const_address = pc;
+            const_fix = fix_count;
+            object_address(g, g_address[g]);
+            result = g_type[g];
+            lvalue = g_kind[g] == GLOBAL_OBJECT;
+            if (g_const[g]) {
+                lvalue = 2;
+                const_value = g_value[g];
+            }
+            if (!lvalue) {
+                array_size = g_size[g];
+                result = result + TY_POINTER;
+            }
+        } else {
+            fail("undeclared object or unsupported function value");
+        }
+    } else {
+        fail("expected an expression");
+    }
+}
+
+void increment(long op, long post) {
+    if (lvalue != 1 || result == TY_NULL || aggregate(result))
+        fail("increment requires a modifiable arithmetic lvalue");
+    long amount = 1;
+    if (result >= TY_POINTER) amount = width(result - TY_POINTER);
+    if (!amount) fail("arithmetic on void pointer");
+    if (op == DEC) amount = -amount;
+    bytes(0xc18948, 3);
+    load_type(result);
+    if (post) bytes(0xc28948, 3);
+    if (amount >= -128 && amount <= 127) {
+        bytes(0xc08348, 3);
+        byte(amount);
+    } else {
+        bytes(0x0548, 2);
+        bytes(amount, 4);
+    }
+    if (scalar_base(result) == TY_BOOL) {
+        bytes(0xc08548, 3);
+        condition(0x95);
+    } else normalize_type(result);
+    store(width(result));
+    if (post) bytes(0xd08948, 3);
+    lvalue = 0;
+}
+
+long lookup_member(long t, long p, long n) {
+    long m = aggregate_first[t - TY_AGGREGATE];
+    while (m && !same(p, n, member_name[m], member_len[m])) m = member_next[m];
+    return m;
+}
+
+void member_access(long arrow) {
+    long base = result;
+    long addressable = lvalue;
+    if (arrow) {
+        rvalue();
+        base = base - TY_POINTER;
+        addressable = 1;
+    }
+    if (!aggregate(base) || !width(base)) fail("member access requires a complete struct or union");
+    if (token != ID) fail("expected a member name");
+    long m = lookup_member(base, start, length);
+    if (!m) fail("unknown member");
+    next();
+    long offset = member_offset[m];
+    if (offset) {
+        if (optimize && address_end == pc) {
+            long frame_offset = address_offset + offset;
+            erase_code(address_start);
+            local_address(frame_offset);
+        } else if (offset <= 127 && optimize) {
+            bytes(0xc08348, 3);
+            byte(offset);
+        } else {
+            bytes(0x0548, 2);
+            bytes(offset, 4);
+        }
+    }
+    result = member_type[m];
+    array_size = 0;
+    lvalue = addressable;
+    if (member_array[m]) {
+        array_size = width(result) * member_array[m];
+        result = result + TY_POINTER;
+        lvalue = 0;
+    } else if (!lvalue && !aggregate(result)) {
+        load_type(result);
+    }
+}
+
+void postfix(void) {
+    while (token == '(' || token == '[' || token == '.' || token == ARROW) {
+        if (accept('(')) {
+            rvalue();
+            if (!function_type(result - TY_POINTER)) fail("call requires a function pointer");
+            call_indirect(result - TY_POINTER - TY_FUNCTION);
+            continue;
+        }
+        if (token != '[') {
+            long arrow = token == ARROW;
+            next();
+            member_access(arrow);
+            continue;
+        }
+        next();
+        rvalue();
+        long t = result - TY_POINTER;
+        if (result < TY_POINTER || !width(t)) fail("subscript requires a pointer to a complete object");
+        push();
+        expression_list();
+        rvalue();
+        if (!width(result) || result >= TY_POINTER || aggregate(result) || result == TY_NULL)
+            fail("subscript requires integer index");
+        expect(']');
+        scale(0, width(t));
+        pop(0x59);
+        bytes(0xc80148, 3);
+        result = t;
+        lvalue = 1;
+    }
+    while (token == INC || token == DEC) {
+        long op = token;
+        next();
+        increment(op, 1);
+    }
+}
+
+void unary(void);
+
+void compound_literal(long t, long count) {
+    if (!active_function) fail("file-scope compound literals are not supported");
+    long at = reserve_frame(t, count);
+    initializer(t, count, at);
+    local_address(at);
+    result = t;
+    lvalue = 1;
+    array_size = 0;
+    if (count) {
+        array_size = count * width(t);
+        result = result + TY_POINTER;
+        lvalue = 0;
+    }
+    postfix();
+}
+
+void unary_inner(void) {
+    if (keyword("alignof") || keyword("_Alignof")) {
+        expect('(');
+        long align = alignment(type());
+        if (!align) fail("alignof requires a complete object type");
+        extent();
+        expect(')');
+        immediate(align);
+        result = TY_ULONG;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (keyword("sizeof")) {
+        long mark[7];
+        mark_output(mark);
+        long size = 0;
+        if (accept('(')) {
+            if (typename()) {
+                long t = type();
+                long count = extent();
+                expect(')');
+                if (token == '{') {
+                    long old_frame = frame;
+                    compound_literal(t, count);
+                    frame = old_frame;
+                } else {
+                    size = width(t);
+                    if (count) size = size * count;
+                    if (!size) fail("sizeof requires a complete object type");
+                }
+            } else {
+                expression_list();
+                expect(')');
+                postfix();
+            }
+        } else {
+            unary();
+        }
+        if (!size) {
+            size = array_size;
+            if (!size) size = width(result);
+            if (!size) fail("sizeof requires a complete object type");
+        }
+        discard_output(mark);
+        immediate(size);
+        result = TY_ULONG;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (token == INC || token == DEC) {
+        long op = token;
+        next();
+        unary();
+        increment(op, 0);
+        return;
+    }
+    if (accept('&')) {
+        unary();
+        if (!lvalue && !function_type(result)) fail("address requires an lvalue");
+        result = result + TY_POINTER;
+        lvalue = 0;
+        return;
+    }
+    if (accept('*')) {
+        unary();
+        rvalue();
+        if (result < TY_POINTER || (!width(result - TY_POINTER) && !function_type(result - TY_POINTER)))
+            fail("invalid pointer dereference");
+        result = result - TY_POINTER;
+        lvalue = !function_type(result);
+        return;
+    }
+    long op = token;
+    if (op == '+' || op == '-' || op == '!' || op == '~') {
+        next();
+        unary();
+        rvalue();
+        if (!width(result) || aggregate(result) || ((result >= TY_POINTER || result == TY_NULL) && op != '!'))
+            fail("invalid unary operand");
+        if ((optimize || constant_context) && constant_end == pc && result < TY_POINTER &&
+            (op == '!' || op == '~' || op == '+' || constant_value > -2147483648)) {
+            long value = constant_value;
+            result = promote(result);
+            if (op == '!') {
+                value = !value;
+                result = TY_INT;
+            }
+            if (op == '~') value = ~value;
+            if (op == '-') value = (long)(0ul - (unsigned long)value);
+            if (result == TY_UINT) value = value & 0xffffffff;
+            erase_code(constant_start);
+            immediate(value);
+            return;
+        }
+        if (op == '!') {
+            bytes(0xc08548, 3);
+            condition(0x94);
+            result = TY_INT;
+        } else {
+            result = promote(result);
+            if (op == '-') bytes(0xd8f748, 3);
+            if (op == '~') bytes(0xd0f748, 3);
+            normalize_type(result);
+        }
+        return;
+    }
+    if (accept('(')) {
+        if (typename()) {
+            long t = type();
+            long count = extent();
+            expect(')');
+            if (token == '{') {
+                compound_literal(t, count);
+                return;
+            }
+            if (count) fail("cast to array type");
+            unary();
+            rvalue();
+            if (t != TY_VOID) convert_value(t, 1);
+            result = t;
+            return;
+        }
+        expression_list();
+        expect(')');
+    } else {
+        primary();
+    }
+    postfix();
+}
+
+void unary(void) {
+    descend();
+    unary_inner();
+    ascend();
+}
+
+long precedence(long op) {
+    if (op == '=' || op >= COMPOUND) return 1;
+    if (op == '?') return 2;
+    if (op == OR) return 3;
+    if (op == AND) return 4;
+    if (op == '|') return 5;
+    if (op == '^') return 6;
+    if (op == '&') return 7;
+    if (op == EQ || op == NE) return 8;
+    if (op == '<' || op == '>' || op == LE || op == GE) return 9;
+    if (op == SHL || op == SHR) return 10;
+    if (op == '+' || op == '-') return 11;
+    if (op == '*' || op == '/' || op == '%') return 12;
+    return 0;
+}
+
+struct BinaryIR {
+    int op, lhs, rhs, flags;
+    long left_end, left_start, left_value, right_value;
+};
+
+void binary_ir(struct BinaryIR *inst);
+void lower_binary(long op, long lhs, long rhs);
+
+void expression_inner(long min) {
+    unary();
+    long op = token;
+    long p = precedence(op);
+    while (p >= min) {
+        next();
+        long lhs = result;
+        if (p == 1) {
+            if (lvalue != 1) fail("assignment requires a modifiable lvalue");
+            push();
+            if (op >= COMPOUND) {
+                if (aggregate(lhs)) fail("invalid aggregate compound assignment");
+                load_type(lhs);
+                push();
+                expression(p);
+                rvalue();
+                if (!width(result)) fail("invalid compound assignment operand");
+                pop(0x59);
+                lower_binary(op - COMPOUND, lhs, result);
+            } else {
+                expression(p);
+            }
+            if (aggregate(lhs)) {
+                if (result != lhs) fail("incompatible aggregate assignment");
+                rvalue();
+                pop(0x59);
+                copy_object(width(lhs));
+            } else {
+                convert(lhs);
+                pop(0x59);
+                store(width(lhs));
+            }
+        } else if (op == '?') {
+            rvalue();
+            lhs = result;
+            if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
+            long otherwise = branch(0);
+            expression_list();
+            rvalue();
+            long on_true = result;
+            expect(':');
+            long end = jump(0xe9);
+            patch(otherwise, pc);
+            expression(p);
+            rvalue();
+            if (aggregate(on_true) || aggregate(result)) {
+                if (on_true != result) fail("incompatible conditional aggregate operands");
+            } else if (on_true == TY_NULL && result >= TY_POINTER) {
+                /* The pointer type is already in result. */
+            } else if (on_true >= TY_POINTER && result == TY_NULL) {
+                result = on_true;
+            } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
+                       result != TY_NULL && width(on_true) && width(result)) {
+                result = integer_type(on_true, result);
+            }
+            else if (on_true != result)
+                fail("incompatible conditional operands");
+            patch(end, pc);
+            if (!aggregate(result)) normalize_type(result);
+        } else {
+            rvalue();
+            lhs = result;
+            if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
+            if (op == AND || op == OR) {
+                long short_path = branch(op == OR);
+                expression(p + 1);
+                rvalue();
+                if (!width(result) || aggregate(result)) fail("invalid logical operand");
+                bytes(0xc08548, 3);
+                condition(0x95);
+                long end = jump(0xe9);
+                patch(short_path, pc);
+                immediate(op == OR);
+                patch(end, pc);
+                result = TY_INT;
+            } else {
+                struct BinaryIR inst;
+                inst.op = op;
+                inst.lhs = lhs;
+                inst.left_end = pc;
+                inst.left_start = pc;
+                inst.flags = 0;
+                inst.left_value = constant_value;
+                if (constant_end == pc && lhs < TY_POINTER && lhs != TY_NULL) {
+                    inst.left_start = constant_start;
+                    inst.flags = 1;
+                }
+                push();
+                long right_start = pc;
+                expression(p + 1);
+                rvalue();
+                if (!width(result) || aggregate(result)) fail("invalid right operand");
+                inst.rhs = result;
+                inst.right_value = constant_value;
+                if (constant_end == pc && constant_start == right_start &&
+                    result < TY_POINTER && result != TY_NULL) inst.flags = inst.flags + 2;
+                binary_ir(&inst);
+            }
+        }
+        lvalue = 0;
+        array_size = 0;
+        op = token;
+        p = precedence(op);
+    }
+}
+
+void expression(long min) {
+    descend();
+    expression_inner(min);
+    ascend();
+}
+
+void expression_list(void) {
+    expression(1);
+    if (token != ',') return;
+    do {
+        rvalue();
+        next();
+        expression(1);
+    } while (token == ',');
+    rvalue();
+    constant_end = 0;
+}
+
+long integer_constant(void) {
+    long mark[7];
+    mark_output(mark);
+    long saved = constant_context;
+    constant_context = 1;
+    expression(1);
+    rvalue();
+    constant_context = saved;
+    if (!width(result) || result >= TY_POINTER || aggregate(result) ||
+        result == TY_NULL || constant_end != pc ||
+        constant_start != mark[0]) fail("expected a supported integer constant expression");
+    long value = constant_value;
+    discard_output(mark);
+    return value;
+}
+
+long empty_initializer(void) {
+    if (!accept('{')) return 0;
+    expect('}');
+    return 1;
+}
+
+long integer_fits(long value, long from, long to) {
+    long uns = unsigned_type(from);
+    if (scalar_base(to) == TY_BOOL) return value >= 0 && value <= 1;
+    if (unsigned_type(to)) {
+        unsigned long max = ~0ul >> (64 - width(to) * 8);
+        return (uns || value >= 0) && (unsigned long)value <= max;
+    }
+    long bits = width(to) * 8 - 1;
+    long max = 9223372036854775807 >> (63 - bits);
+    if (uns) return (unsigned long)value <= (unsigned long)max;
+    return value >= -1 - max && value <= max;
+}
+
+long constexpr_value(long t) {
+    if (t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
+        fail("constexpr requires a supported integer type");
+    if (empty_initializer()) return 0;
+    long value = integer_constant();
+    if (!integer_fits(value, result, t)) fail("constexpr initializer is out of range");
+    return value;
+}
+
+long lookup_tag(long p, long n) {
+    long i = tag_count;
+    while (i && !same(p, n, tag_name[i], tag_len[i])) i = i - 1;
+    return i;
+}
+
+long new_enum(long p, long n, long base) {
+    if (next_enum >= TY_AGGREGATE) fail("enum type capacity exceeded");
+    long t = next_enum;
+    next_enum = next_enum + 1;
+    enum_underlying[t] = base;
+    enum_fixed[t] = base != 0;
+    if (n) {
+        if (tag_count >= 4095) fail("tag capacity exceeded");
+        tag_count = tag_count + 1;
+        tag_name[tag_count] = p;
+        tag_len[tag_count] = n;
+        tag_type[tag_count] = t;
+    }
+    return t;
+}
+
+long aggregate_specifier(long is_union) {
+    long p = start;
+    long n = 0;
+    if (token == ID) {
+        n = length;
+        next();
+    }
+    long definition = token == '{';
+    if (!n && !definition) fail("expected a struct or union tag or definition");
+    long tag = 0;
+    if (n) tag = lookup_tag(p, n);
+    if ((definition || token == ';') && tag < tag_base) tag = 0;
+    long t;
+    if (tag) {
+        t = tag_type[tag];
+        if (!aggregate(t) || aggregate_union[t - TY_AGGREGATE] != is_union)
+            fail("conflicting struct or union tag");
+    } else {
+        if (next_aggregate >= TY_FUNCTION) fail("aggregate type capacity exceeded");
+        t = next_aggregate;
+        next_aggregate = next_aggregate + 1;
+        aggregate_union[t - TY_AGGREGATE] = is_union;
+        if (n) {
+            if (tag_count >= 4095) fail("tag capacity exceeded");
+            tag_count = tag_count + 1;
+            tag_name[tag_count] = p;
+            tag_len[tag_count] = n;
+            tag_type[tag_count] = t;
+        }
+    }
+    if (!accept('{')) return t;
+    long index = t - TY_AGGREGATE;
+    if (aggregate_started[index]) fail("duplicate struct or union definition");
+    aggregate_started[index] = 1;
+    descend();
+    if (token == '}') fail("struct or union requires a member");
+
+    long align = 1;
+    long size = 0;
+    long last = 0;
+    while (token != '}') {
+        if (static_assertion()) continue;
+        long specifier = type_specifier();
+        do {
+            long field = function_pointer_declarator(pointer_type(specifier), 1);
+            declarator_identifier();
+            long field_size = width(field);
+            long field_align = alignment(field);
+            if (!field_size) fail("member requires a complete object type");
+            if (lookup_member(t, declarator_name, declarator_length)) fail("duplicate member name");
+            if (member_count >= 16383) fail("member capacity exceeded");
+            member_count = member_count + 1;
+            long m = member_count;
+            member_name[m] = declarator_name;
+            member_len[m] = declarator_length;
+            member_type[m] = field;
+            long count = extent();
+            member_array[m] = count;
+            if (count) field_size = field_size * count;
+            if (field_align > align) align = field_align;
+            if (is_union) {
+                if (size < field_size) size = field_size;
+            } else {
+                long offset = (size + field_align - 1) & -field_align;
+                member_offset[m] = offset;
+                size = offset + field_size;
+            }
+            if (size > 1048576) fail("struct or union size exceeds capacity");
+            if (last) member_next[last] = m;
+            else aggregate_first[index] = m;
+            last = m;
+        } while (accept(','));
+        expect(';');
+    }
+    expect('}');
+    if (!last) fail("struct or union requires a member");
+    aggregate_size[index] = (size + align - 1) & -align;
+    aggregate_align[index] = align;
+    ascend();
+    return t;
+}
+
+void enumerator(long p, long n, long owner, long member, long value) {
+    if (tag_base) {
+        long l = add_local(p, n, member, -2);
+        l_offset[l] = owner;
+        l_value[l] = value;
+    } else {
+        if (global(p, n)) fail("duplicate enumerator name");
+        long g = new_global(p, n, member);
+        g_kind[g] = GLOBAL_ENUMERATOR;
+        g_size[g] = owner;
+        g_value[g] = value;
+    }
+}
+
+long enum_specifier(void) {
+    long p = start;
+    long n = 0;
+    if (token == ID) {
+        n = length;
+        next();
+    }
+    long base = 0;
+    if (accept(':')) {
+        base = type_specifier();
+        if (base == TY_NULL || base >= TY_ENUM || !width(base))
+            fail("enum requires an integer underlying type");
+    }
+    long definition = token == '{';
+    if (!n && !definition) fail("expected an enum tag or definition");
+    long tag = 0;
+    if (n) tag = lookup_tag(p, n);
+    if ((definition || base) && tag < tag_base) tag = 0;
+    long owner;
+    if (!tag) {
+        if (!definition && !base) fail("unknown enum tag");
+        owner = new_enum(p, n, base);
+    } else {
+        owner = tag_type[tag];
+        if (aggregate(owner)) fail("tag kind conflicts with enum");
+        if (base && (!enum_fixed[owner] || enum_underlying[owner] != base))
+            fail("conflicting enum underlying type");
+        if (definition && enum_fixed[owner] && !base)
+            fail("enum definition must repeat its fixed underlying type");
+    }
+    if (!accept('{')) return owner;
+    if (enum_defined[owner]) fail("duplicate enum definition");
+    if (token == '}') fail("enum definition requires an enumerator");
+    enum_defined[owner] = 1;
+
+    long first_local = local_count + 1;
+    long first_global = globals + 1;
+    long fits_int = 1;
+    long negative = 0;
+    long source_type = TY_INT;
+    long value = -1;
+    unsigned long maximum = 0;
+    long minimum = 0;
+    do {
+        if (token != ID) fail("expected an enumerator name");
+        long enumerator_name = start;
+        long enumerator_len = length;
+        next();
+        if (accept('=')) {
+            value = integer_constant();
+            source_type = result;
+        } else {
+            if (unsigned_type(source_type) && (unsigned long)value == ~0ul)
+                fail("implicit enumerator overflows");
+            if (!unsigned_type(source_type) && value == 9223372036854775807)
+                source_type = TY_ULONG;
+            value = (long)((unsigned long)value + 1ul);
+        }
+        if (base && !integer_fits(value, source_type, base))
+            fail("enumerator is out of range for its underlying type");
+        long member = source_type;
+        if (base) member = owner;
+        else if (integer_fits(value, source_type, TY_INT)) member = TY_INT;
+        else {
+            fits_int = 0;
+            if (!integer_fits(value, source_type, source_type)) {
+                if (unsigned_type(source_type)) member = TY_ULONG;
+                else member = TY_LONG;
+            }
+        }
+        enumerator(enumerator_name, enumerator_len, owner, member, value);
+        if (!unsigned_type(source_type) && value < 0) {
+            negative = 1;
+            if (value < minimum) minimum = value;
+        } else if ((unsigned long)value > maximum) {
+            maximum = value;
+        }
+        if (base) source_type = base;
+        else source_type = member;
+    } while (accept(',') && token != '}');
+    expect('}');
+    if (base) return owner;
+    if (negative) {
+        if (maximum > 9223372036854775807ul) fail("enum has no representable underlying type");
+        if (minimum >= -2147483648 && maximum <= 2147483647ul) enum_underlying[owner] = TY_INT;
+        else enum_underlying[owner] = TY_LONG;
+    } else if (maximum <= 0xfffffffful) {
+        enum_underlying[owner] = TY_UINT;
+    } else {
+        enum_underlying[owner] = TY_ULONG;
+    }
+    if (!fits_int) {
+        while (first_local <= local_count) {
+            if (l_array[first_local] == -2 && l_offset[first_local] == owner)
+                l_type[first_local] = owner;
+            first_local = first_local + 1;
+        }
+        while (first_global <= globals) {
+            if (g_kind[first_global] == GLOBAL_ENUMERATOR && g_size[first_global] == owner)
+                g_type[first_global] = owner;
+            first_global = first_global + 1;
+        }
+    }
+    return owner;
+}
+
+long static_assertion(void) {
+    if (!keyword("static_assert") && !keyword("_Static_assert")) return 0;
+    expect('(');
+    if (!integer_constant()) fail("static assertion failed");
+    if (accept(',')) {
+        if (token != STR) fail("expected a static assertion message");
+        while (token == STR) next();
+    }
+    expect(')');
+    expect(';');
+    return 1;
+}
+
+void clear_data_fixes(long at, long size) {
+    long start_offset = at - data_base;
+    long i = 0;
+    while (i < data_fix_count) {
+        long site = data_fix_site[i];
+        if (site >= start_offset && site < start_offset + size) {
+            data_fix_count = data_fix_count - 1;
+            data_fix_site[i] = data_fix_site[data_fix_count];
+            data_fix_symbol[i] = data_fix_symbol[data_fix_count];
+        } else {
+            i = i + 1;
+        }
+    }
+}
+
+long static_callback(long t) {
+    long address_of = accept('&');
+    long g = 0;
+    if (token == ID) g = global(start, length);
+    if (g && g_kind[g] == GLOBAL_FUNCTION) {
+        if (g_signature[g] + TY_POINTER != t) fail("incompatible function pointer conversion");
+        next();
+        return g;
+    }
+    if (address_of) fail("expected a function address");
+    return 0;
+}
+
+void zero_object(long at, long size) {
+    if (at >= data_base) {
+        clear_data_fixes(at, size);
+        long i = 0;
+        while (i < size) {
+            data[at - data_base + i] = 0;
+            i = i + 1;
+        }
+    } else {
+        local_address(at);
+        bytes(0xc78948, 3);
+        immediate(size);
+        bytes(0xc18948, 3);
+        bytes(0xc031, 2);
+        bytes(0xaaf3, 2);
+    }
+}
+
+void designated_initializer(long t, long count, long at) {
+    if (accept('[')) {
+        long index = integer_constant();
+        expect(']');
+        if (index < 0 || index >= count) fail("array initializer index out of range");
+        descend();
+        designated_initializer(t, 0, at + index * width(t));
+        ascend();
+    } else if (accept('.')) {
+        if (count || !aggregate(t) || token != ID) fail("expected an initializer member");
+        long m = lookup_member(t, start, length);
+        if (!m) fail("unknown member");
+        next();
+        descend();
+        designated_initializer(member_type[m], member_array[m], at + member_offset[m]);
+        ascend();
+    } else {
+        expect('=');
+        initializer(t, count, at);
+    }
+}
+
+void initializer_list(long t, long count, long at) {
+    long base = aggregate(t);
+    long members = 0;
+    if (base) members = aggregate_first[t - TY_AGGREGATE];
+    long i = 0;
+    long done = 0;
+    while (!done) {
+        if (count) {
+            long designated = accept('[');
+            if (designated) {
+                i = integer_constant();
+                expect(']');
+            }
+            if (i < 0 || i >= count) fail("array initializer index out of range");
+            long place = at + i * width(t);
+            if (designated) designated_initializer(t, 0, place);
+            else initializer(t, 0, place);
+            i = i + 1;
+        } else if (base) {
+            long designated = accept('.');
+            if (designated) {
+                if (token != ID) fail("expected an initializer member");
+                members = lookup_member(t, start, length);
+                if (!members) fail("unknown member");
+                next();
+            }
+            if (!members) fail("too many member initializers");
+            long place = at + member_offset[members];
+            long member = member_type[members];
+            long elements = member_array[members];
+            if (designated) designated_initializer(member, elements, place);
+            else initializer(member, elements, place);
+            members = member_next[members];
+            if (aggregate_union[t - TY_AGGREGATE]) done = 1;
+        } else {
+            initializer(t, 0, at);
+            done = 1;
+        }
+        if (!accept(',') || token == '}') done = 1;
+    }
+}
+
+void initializer(long t, long count, long at) {
+    if (accept('{')) {
+        long size = width(t);
+        if (count) size = size * count;
+        zero_object(at, size);
+        if (token != '}') {
+            descend();
+            initializer_list(t, count, at);
+            ascend();
+        }
+        expect('}');
+        return;
+    }
+    if (count) fail("array initializer requires braces");
+    if (at >= data_base) {
+        if (aggregate(t)) fail("static aggregate initializer requires braces");
+        long callback = function_type(t - TY_POINTER);
+        if (callback) {
+            clear_data_fixes(at, 8);
+            long g = static_callback(t);
+            if (g) {
+                if (data_fix_count >= 4096) fail("data relocation capacity exceeded");
+                data_fix_site[data_fix_count] = at - data_base;
+                data_fix_symbol[data_fix_count] = g;
+                data_fix_count = data_fix_count + 1;
+                put(data, at - data_base, 0, 8);
+                return;
+            }
+        }
+        long value = 0;
+        if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
+            if (t == TY_NULL) fail("expected nullptr_t value");
+            value = integer_constant();
+        }
+        if (callback && value) fail("expected a function address or null pointer");
+        if (scalar_base(t) == TY_BOOL) value = value != 0;
+        put(data, at - data_base, value, width(t));
+        return;
+    }
+    local_address(at);
+    push();
+    expression(1);
+    if (aggregate(t)) {
+        if (result != t) fail("incompatible aggregate initializer");
+        rvalue();
+        pop(0x59);
+        copy_object(width(t));
+    } else {
+        convert(t);
+        pop(0x59);
+        store(width(t));
+    }
+}
+
+void statement(void);
+
+long declaration_start(void) {
+    return typename() || word("typedef") || word("constexpr") || word("auto");
+}
+
+void declaration(void) {
+    long alias = keyword("typedef");
+    long readonly = keyword("constexpr");
+    long inferred = keyword("auto");
+    long t = 0;
+    long tag_decl = word("enum") || word("struct") || word("union");
+    declarator_length = 0;
+    if (!inferred) t = named_type();
+    if (tag_decl && !declarator_length && !alias && !readonly && t < TY_POINTER && accept(';')) return;
+    declarator_identifier();
+    long p = declarator_name;
+    long n = declarator_length;
+    if (inferred) {
+        expect('=');
+        long value = 0;
+        if (readonly) {
+            value = integer_constant();
+            t = result;
+            immediate(value);
+        } else {
+            expression(1);
+            rvalue();
+            t = result;
+        }
+        long i = add_local(p, n, t, 0);
+        push();
+        local_address(l_offset[i]);
+        bytes(0xc18948, 3);
+        pop(0x58);
+        if (aggregate(t)) copy_object(width(t));
+        else store(width(t));
+        l_const[i] = readonly;
+        l_value[i] = value;
+        expect(';');
+        return;
+    }
+    if (alias) {
+        add_local(p, n, t, -1);
+        expect(';');
+        return;
+    }
+    long count = extent();
+    long i = add_local(p, n, t, count);
+    if (readonly) {
+        if (count) fail("constexpr arrays are not supported");
+        expect('=');
+        long value = constexpr_value(t);
+        local_address(l_offset[i]);
+        bytes(0xc18948, 3);
+        immediate(value);
+        store(width(t));
+        l_const[i] = 1;
+        l_value[i] = value;
+    } else if (accept('=')) {
+        initializer(t, count, l_offset[i]);
+    }
+    expect(';');
+}
+
+long label_index(void) {
+    long i = 0;
+    while (i < label_count) {
+        if (same(start, length, label_name[i], label_len[i])) return i;
+        i = i + 1;
+    }
+    if (label_count >= 4096) fail("label capacity exceeded");
+    label_count = label_count + 1;
+    label_name[i] = start;
+    label_len[i] = length;
+    label_address[i] = 0;
+    label_pending[i] = 0;
+    return i;
+}
+
+long named_label(void) {
+    if (token != ID || peek_token() != ':') return 0;
+    long i = label_index();
+    if (label_address[i]) fail("duplicate label");
+    label_address[i] = pc;
+    long site = label_pending[i];
+    while (site) {
+        long next_site = signed_word(site);
+        patch(site, pc);
+        site = next_site;
+    }
+    label_pending[i] = 0;
+    next();
+    expect(':');
+    return 1;
+}
+
+void go_to(void) {
+    if (token != ID) fail("expected a label name");
+    long i = label_index();
+    next();
+    expect(';');
+    long site = jump(0xe9);
+    if (label_address[i]) {
+        patch(site, label_address[i]);
+    } else {
+        put(code, site, label_pending[i], 4);
+        label_pending[i] = site;
+    }
+}
+
+long case_label(void) {
+    long is_case = keyword("case");
+    if (!is_case && !keyword("default")) return 0;
+    if (!switch_type) fail("case or default outside a switch");
+    if (is_case) {
+        long value = integer_constant();
+        if (switch_type == TY_UINT) value = (unsigned int)value;
+        if (switch_type == TY_INT) value = (int)value;
+        long i = switch_base;
+        while (i < case_count) {
+            if (case_value[i] == value) fail("duplicate case value");
+            i = i + 1;
+        }
+        if (case_count >= 8192) fail("case label capacity exceeded");
+        case_value[case_count] = value;
+        case_target[case_count] = pc;
+        case_count = case_count + 1;
+    } else {
+        if (switch_default) fail("duplicate default label");
+        switch_default = pc;
+    }
+    expect(':');
+    return 1;
+}
+
+void block(long function_body) {
+    long saved = scope_start;
+    long count = local_count;
+    long saved_tag_base = tag_base;
+    long tags = tag_count;
+    if (!function_body) {
+        scope_start = count;
+        tag_base = tags + 1;
+    }
+    expect('{');
+    while (token && token != '}') {
+        if (case_label() || named_label() || static_assertion()) continue;
+        if (declaration_start()) declaration();
+        else statement();
+    }
+    expect('}');
+    local_count = count;
+    scope_start = saved;
+    tag_base = saved_tag_base;
+    tag_count = tags;
+}
+
+void test(void) {
+    expression_list();
+    rvalue();
+    if (!width(result) || aggregate(result)) fail("invalid condition");
+}
+
+void loop_body(long target) {
+    long previous = loop_target;
+    loop_target = target;
+    statement();
+    patch(jump(0xe9), target);
+    loop_target = previous;
+}
+
+void patch_breaks(long base) {
+    while (break_count > base) {
+        break_count = break_count - 1;
+        patch(breaks[break_count], pc);
+    }
+}
+
+void switch_statement(void) {
+    expect('(');
+    test();
+    if (result >= TY_POINTER || result == TY_NULL) fail("switch requires an integer");
+    long t = promote(result);
+    expect(')');
+    long dispatch = jump(0xe9);
+    long previous_type = switch_type;
+    long previous_base = switch_base;
+    long previous_default = switch_default;
+    long base = case_count;
+    long break_base = break_count;
+    switch_type = t;
+    switch_base = base;
+    switch_default = 0;
+    statement();
+    long exit = jump(0xe9);
+    patch(dispatch, pc);
+
+    // The controlling expression reaches dispatch in RAX.
+    long wide = width(t) == 8;
+    long i = base;
+    while (i < case_count) {
+        long value = case_value[i];
+        if (optimize && value >= -128 && value <= 127) {
+            if (wide) byte(0x48);
+            bytes(0xf883, 2);
+            byte(value);
+        } else if (!wide || (optimize && value >= -2147483648 && value <= 2147483647)) {
+            if (wide) byte(0x48);
+            byte(0x3d);
+            bytes(value, 4);
+        } else {
+            if (optimize && value >= 0 && (unsigned long)value <= 0xfffffffful) {
+                byte(0xb9);
+                bytes(value, 4);
+            } else {
+                bytes(0xb948, 2);
+                bytes(value, 8);
+            }
+            bytes(0xc83948, 3);
+        }
+        patch(jump(0x840f), case_target[i]);
+        i = i + 1;
+    }
+    if (switch_default) patch(jump(0xe9), switch_default);
+    patch(exit, pc);
+    patch_breaks(break_base);
+    case_count = base;
+    switch_type = previous_type;
+    switch_base = previous_base;
+    switch_default = previous_default;
+}
+
+void statement_inner(void) {
+    if (case_label() || named_label()) {
+        statement();
+    } else if (token == '{') {
+        block(0);
+    } else if (keyword("return")) {
+        if (token != ';') {
+            expression_list();
+            if (return_type == TY_VOID) fail("void function returns a value");
+            else if (aggregate(return_type)) finish_return();
+            else convert(return_type);
+        } else if (return_type != TY_VOID) {
+            fail("missing return value");
+        }
+        expect(';');
+        ret();
+    } else if (keyword("if")) {
+        expect('(');
+        test();
+        expect(')');
+        long skip = branch(0);
+        statement();
+        if (keyword("else")) {
+            long end = jump(0xe9);
+            patch(skip, pc);
+            statement();
+            patch(end, pc);
+        } else {
+            patch(skip, pc);
+        }
+    } else if (keyword("goto")) {
+        go_to();
+    } else if (accept('[')) {
+        expect('[');
+        if (!keyword("fallthrough")) fail("unsupported statement attribute");
+        expect(']');
+        expect(']');
+        expect(';');
+        if (!switch_type || (!word("case") && !word("default")))
+            fail("fallthrough must precede a case or default");
+    } else if (keyword("switch")) {
+        switch_statement();
+    } else if (keyword("while")) {
+        expect('(');
+        long head = pc;
+        test();
+        expect(')');
+        long end = branch(0);
+        long base = break_count;
+        loop_body(head);
+        patch(end, pc);
+        patch_breaks(base);
+    } else if (keyword("do")) {
+        long first = jump(0xe9);
+        long target = pc;
+        long condition_site = jump(0xe9);
+        patch(first, pc);
+        long head = pc;
+        long base = break_count;
+        loop_body(target);
+        patch(condition_site, pc);
+        if (!keyword("while")) fail("expected while after do body");
+        expect('(');
+        test();
+        expect(')');
+        expect(';');
+        patch(branch(1), head);
+        patch_breaks(base);
+    } else if (keyword("for")) {
+        expect('(');
+        long count = local_count;
+        long saved = scope_start;
+        long tags = tag_count;
+        long saved_tag_base = tag_base;
+        scope_start = count;
+        tag_base = tags + 1;
+        if (declaration_start()) declaration();
+        else {
+            if (token != ';') {
+                expression_list();
+                rvalue();
+            }
+            expect(';');
+        }
+        long head = pc;
+        long end = 0;
+        if (token != ';') {
+            test();
+            end = branch(0);
+        }
+        expect(';');
+        long body = jump(0xe9);
+        long increment = pc;
+        if (token != ')') {
+            expression_list();
+            rvalue();
+        }
+        expect(')');
+        patch(jump(0xe9), head);
+        patch(body, pc);
+        long base = break_count;
+        loop_body(increment);
+        if (end) patch(end, pc);
+        patch_breaks(base);
+        local_count = count;
+        scope_start = saved;
+        tag_count = tags;
+        tag_base = saved_tag_base;
+    } else if (keyword("break")) {
+        if (!loop_target && !switch_type) fail("break outside a loop or switch");
+        expect(';');
+        if (break_count >= 8192) fail("break relocation capacity exceeded");
+        breaks[break_count] = jump(0xe9);
+        break_count = break_count + 1;
+    } else if (keyword("continue")) {
+        if (!loop_target) fail("continue outside a loop");
+        expect(';');
+        patch(jump(0xe9), loop_target);
+    } else if (!accept(';')) {
+        expression_list();
+        rvalue();
+        expect(';');
+    }
+}
+
+void statement(void) {
+    descend();
+    statement_inner();
+    ascend();
+}
+
+void function(long g, long t, long previous) {
+    if (aggregate(t) && !width(t)) fail("incomplete function return type");
+    int params[MAX_ARGS];
+    long argc = 0;
+    long variadic = 0;
+    long tags = tag_count;
+    tag_base = tags + 1;
+    frame = 0;
+    scope_start = 0;
+    local_count = 0;
+    return_type = t;
+    if (token != ')') {
+        do {
+            if (accept(DOTS)) {
+                variadic = 1;
+                break;
+            }
+            long pt = parameter_type();
+            if (!argc && pt == TY_VOID && token == ')') break;
+            if (!width(pt) || argc >= MAX_ARGS) fail("invalid parameter list");
+            params[argc] = pt;
+            if (declarator_length || token == ID) {
+                declarator_identifier();
+                long l = add_local(declarator_name, declarator_length, pt, 0);
+                // Register aggregates occupy whole eightbytes on entry.
+                if (aggregate(pt)) {
+                    frame = (frame + 7) & -8;
+                    l_offset[l] = -frame;
+                }
+            }
+            argc = argc + 1;
+        } while (accept(','));
+    }
+    expect(')');
+    long signature = intern_signature(t, params, argc, variadic);
+    if (previous && signature != g_signature[g]) fail("conflicting function declaration");
+    g_kind[g] = GLOBAL_FUNCTION;
+    g_signature[g] = signature;
+    if (accept(';')) {
+        local_count = 0;
+        tag_count = tags;
+        tag_base = 0;
+        return;
+    }
+    if (g_defined[g] || argc != local_count) fail("invalid function definition");
+    g_defined[g] = 1;
+    g_address[g] = pc;
+    bytes(0xe5894855, 4);
+    layout_record(0, 7);
+    bytes(0xec8148, 3);
+    long frame_site = pc;
+    bytes(0, 4);
+    return_slot = 0;
+    if (aggregate(t) && !direct_return_size(width(t))) {
+        long slots = 1;
+        if (width(t) > 8 && width(t) <= 16) slots = 2;
+        return_slot = reserve_frame(TY_LONG, slots);
+        if (width(t) > 16) save_return_pointer(return_slot);
+    }
+    save_parameters(g);
+    label_count = 0;
+    active_function = 1;
+    block(1);
+    active_function = 0;
+    long i = 0;
+    while (i < label_count) {
+        if (label_pending[i]) {
+            say(2, "undefined label: ");
+            write_all(2, source + label_name[i], label_len[i]);
+            say(2, "\n");
+            fail("unresolved goto");
+        }
+        i = i + 1;
+    }
+    if (depth) fail("unbalanced expression stack");
+    if (!optimize || last_return_end != pc || last_join == pc) {
+        immediate(0);
+        ret();
+    }
+    put(code, frame_site, (frame + 15) & -16, 4);
+    local_count = 0;
+    tag_count = tags;
+    tag_base = 0;
+}
+
+void translation_unit(void) {
+    while (token) {
+        if (static_assertion()) continue;
+        long alias = keyword("typedef");
+        long readonly = keyword("constexpr");
+        long tag_decl = word("enum") || word("struct") || word("union");
+        long t = named_type();
+        if (tag_decl && !declarator_length && !alias && !readonly && t < TY_POINTER && accept(';')) continue;
+        declarator_identifier();
+        long pos = declarator_name;
+        long len = declarator_length;
+        if (alias && token == '(') t = prototype_signature(t);
+        long signature = 0;
+        if (!alias && function_type(t)) {
+            signature = t - TY_FUNCTION;
+            t = signature_result[signature];
+        }
+        long g = global(pos, len);
+        long previous = g != 0;
+        if (!g) {
+            g = new_global(pos, len, t);
+        } else if (!compatible_type(g_type[g], t)) {
+            fail("conflicting global type");
+        }
+        if (alias) {
+            if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
+            g_kind[g] = GLOBAL_TYPEDEF;
+            expect(';');
+        } else if (signature) {
+            if (readonly || (previous && (g_kind[g] != GLOBAL_FUNCTION ||
+                g_signature[g] != signature + TY_FUNCTION))) fail("conflicting function declaration");
+            g_signature[g] = signature + TY_FUNCTION;
+            g_kind[g] = GLOBAL_FUNCTION;
+            expect(';');
+        } else if (accept('(')) {
+            if (readonly) fail("constexpr functions are not supported");
+            if (previous && g_kind[g] != GLOBAL_FUNCTION) fail("conflicting global declaration");
+            function(g, t, previous);
+        } else {
+            if (previous || !width(t)) fail("invalid global declaration");
+            long n = extent();
+            long size = width(t);
+            long bytes_count = size;
+            if (n) bytes_count = n * size;
+            long init = 0;
+            g_kind[g] = GLOBAL_OBJECT;
+            if (n) g_kind[g] = GLOBAL_ARRAY;
+            g_size[g] = bytes_count;
+            if (readonly) {
+                if (n) fail("constexpr arrays are not supported");
+                expect('=');
+                init = constexpr_value(t);
+                g_const[g] = 1;
+                g_value[g] = init;
+            } else if (accept('=')) {
+                if ((token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+                    g_address[g] = allocate(bytes_count, alignment(t), 1);
+                    initializer(t, n, g_address[g]);
+                    expect(';');
+                    continue;
+                }
+                if (!empty_initializer()) {
+                    if (n || aggregate(t)) fail("static aggregate initializer requires braces");
+                    if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
+                    else {
+                        if (t == TY_NULL) fail("expected nullptr_t value");
+                        init = integer_constant();
+                    }
+                    if (scalar_base(t) == TY_BOOL) init = init != 0;
+                }
+            }
+            g_address[g] = allocate(bytes_count, alignment(t), init != 0);
+            if (init) put(data, g_address[g] - data_base, init, size);
+            expect(';');
+        }
+    }
+}

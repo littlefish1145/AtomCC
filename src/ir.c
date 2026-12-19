@@ -1,0 +1,205 @@
+#include "atom.h"
+
+/* A streamed, typed binary IR instruction has two evaluated inputs. Its
+ * left operand is saved on the machine stack until the right operand finishes.
+ * Its record carries the opcode, operand types, left span, and constant facts.
+ */
+long dump_ir;
+
+void lower_binary(long op, long lhs, long rhs) {
+    if (aggregate(lhs) || aggregate(rhs)) fail("invalid aggregate operand");
+    long pointer = lhs >= TY_POINTER || rhs >= TY_POINTER;
+    if ((lhs == TY_NULL || rhs == TY_NULL) && op != EQ && op != NE)
+        fail("invalid operation on nullptr");
+    result = integer_type(lhs, rhs);
+    if (op == SHL || op == SHR) result = promote(lhs);
+    long uns = unsigned_type(result) || pointer;
+    if (result == TY_UINT) {
+        bytes(0xc089, 2);
+        bytes(0xc989, 2);
+    }
+    if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE) {
+        bytes(0xc13948, 3);
+        if (op == EQ) condition(0x94);
+        if (op == NE) condition(0x95);
+        if (op == '<') condition(0x9c - 10 * uns);
+        if (op == '>') condition(0x9f - 8 * uns);
+        if (op == LE) condition(0x9e - 8 * uns);
+        if (op == GE) condition(0x9d - 10 * uns);
+        result = TY_INT;
+        return;
+    }
+    if (pointer) {
+        if (lhs >= TY_POINTER && rhs < TY_POINTER && (op == '+' || op == '-')) {
+            if (!width(lhs - TY_POINTER)) fail("arithmetic on void pointer");
+            scale(0, width(lhs - TY_POINTER));
+            result = lhs;
+        } else if (rhs >= TY_POINTER && lhs < TY_POINTER && op == '+') {
+            if (!width(rhs - TY_POINTER)) fail("arithmetic on void pointer");
+            scale(1, width(rhs - TY_POINTER));
+            result = rhs;
+        } else if (lhs == rhs && op == '-' && width(lhs - TY_POINTER)) {
+            bytes(0xc12948, 3);
+            bytes(0xc88948, 3);
+            long elem = width(lhs - TY_POINTER);
+            if (elem == 2 || elem == 4 || elem == 8) {
+                bytes(0xf8c148, 3);
+                if (elem == 8) byte(3);
+                else if (elem == 4) byte(2);
+                else byte(1);
+            } else if (elem > 1) {
+                byte(0xb9);
+                bytes(elem, 4);
+                bytes(0x9948, 2);
+                bytes(0xf9f748, 3);
+            }
+            result = TY_LONG;
+            return;
+        } else {
+            fail("invalid pointer arithmetic");
+        }
+    }
+    if (op == '+') bytes(0xc80148, 3);
+    if (op == '-') {
+        bytes(0xc12948, 3);
+        bytes(0xc88948, 3);
+    }
+    if (op == '*') bytes(0xc1af0f48, 4);
+    if (op == '&') bytes(0xc82148, 3);
+    if (op == '^') bytes(0xc83148, 3);
+    if (op == '|') bytes(0xc80948, 3);
+    if (op == '/' || op == '%' || op == SHL || op == SHR) {
+        bytes(0x9148, 2);
+        if (op == '/' || op == '%') {
+            if (uns) {
+                bytes(0xd231, 2);
+                bytes(0xf1f748, 3);
+            } else {
+                bytes(0x9948, 2);
+                bytes(0xf9f748, 3);
+            }
+            if (op == '%') bytes(0xd08948, 3);
+        }
+        if (op == SHL || op == SHR) {
+            if (op == SHL) bytes(0xe0d348, 3);
+            else if (uns) bytes(0xe8d348, 3);
+            else bytes(0xf8d348, 3);
+        }
+    }
+    normalize_type(result);
+}
+
+long fold_binary(long op, long a, long b, long type, long *out) {
+    long uns = unsigned_type(type);
+    unsigned long x = a;
+    unsigned long y = b;
+    unsigned long value;
+    long bits = width(type) * 8;
+    long shift = op == SHL || op == SHR;
+    if (shift && (b < 0 || b >= bits)) return 0;
+    if (type == TY_UINT) {
+        x = x & 0xfffffffful;
+        y = y & 0xfffffffful;
+    }
+
+    if (op == EQ) value = x == y;
+    else if (op == NE) value = x != y;
+    else if (op == LE) value = uns ? x <= y : a <= b;
+    else if (op == GE) value = uns ? x >= y : a >= b;
+    else if (op == '<') value = uns ? x < y : a < b;
+    else if (op == '>') value = uns ? x > y : a > b;
+    else if (op == '&') value = x & y;
+    else if (op == '|') value = x | y;
+    else if (op == '^') value = x ^ y;
+    else if (op == SHR) {
+        if (uns) value = x >> y;
+        else value = a >> b;
+    } else if (op == SHL) {
+        if (!uns) {
+            long max = 9223372036854775807 >> (64 - bits);
+            if (a < 0 || a > (max >> b)) return 0;
+        }
+        value = x << y;
+    } else {
+        /* Constrain signed arithmetic before evaluating in the host. */
+        if (!uns && (a < -1000000000 || a > 1000000000 ||
+                     b < -1000000000 || b > 1000000000)) return 0;
+        if (op == '+') value = x + y;
+        else if (op == '-') value = x - y;
+        else if (op == '*') value = x * y;
+        else if (op == '/' && y) {
+            if (uns) value = x / y;
+            else value = a / b;
+        } else if (op == '%' && y) {
+            if (uns) value = x % y;
+            else value = a % b;
+        } else return 0;
+    }
+    if (type == TY_UINT) value = value & 0xfffffffful;
+    long signed_value = (long)value;
+    if (type == TY_INT && (signed_value < -2147483648 || signed_value > 2147483647))
+        return 0;
+    *out = signed_value;
+    return 1;
+}
+
+void ir_record(struct BinaryIR *inst, char *action) {
+    if (!dump_ir) return;
+    say(1, "bin ");
+    long op = inst->op;
+    if (op >= EQ && op <= SHR) {
+        char *operators = "==!=<=>=<<>>";
+        write_all(1, operators + (op - EQ) * 2, 2);
+    } else {
+        char spelling[1];
+        spelling[0] = op;
+        write_all(1, spelling, 1);
+    }
+    say(1, " : ");
+    decimal(1, inst->lhs);
+    say(1, ",");
+    decimal(1, inst->rhs);
+    say(1, " -> ");
+    say(1, action);
+    say(1, "\n");
+}
+
+void binary_ir(struct BinaryIR *inst) {
+    long op = inst->op;
+    long lhs = inst->lhs;
+    long rhs = inst->rhs;
+    long a = inst->left_value;
+    long b = inst->right_value;
+    long flags = inst->flags;
+    if ((lhs == TY_NULL && rhs < TY_POINTER && rhs != TY_NULL && (!(flags & 2) || b)) ||
+        (rhs == TY_NULL && lhs < TY_POINTER && lhs != TY_NULL && (!(flags & 1) || a)))
+        fail("nullptr comparison requires a null pointer constant or pointer");
+    long common = integer_type(lhs, rhs);
+    if (op == SHL || op == SHR) common = promote(lhs);
+    long output;
+    if ((optimize || constant_context) && inst->flags == 3 &&
+        fold_binary(op, a, b, common, &output)) {
+        ir_record(inst, "constant");
+        depth = depth - 1;
+        erase_code(inst->left_start);
+        immediate(output);
+        if (precedence(op) == precedence(EQ) || precedence(op) == precedence('<')) result = TY_INT;
+        else result = common;
+        return;
+    }
+
+    if (optimize && !constant_context && (inst->flags & 2) && lhs < TY_POINTER && lhs != TY_NULL &&
+        ((!b && (op == '+' || op == '-' || op == '|' || op == '^')) ||
+         (b == 1 && (op == '*' || op == '/')))) {
+        ir_record(inst, "left");
+        depth = depth - 1;
+        erase_code(inst->left_end);
+        if (unsigned_type(lhs) != unsigned_type(common)) normalize_type(common);
+        result = common;
+        return;
+    }
+
+    ir_record(inst, "x64");
+    pop(0x59);
+    lower_binary(op, lhs, rhs);
+}

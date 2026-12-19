@@ -1,0 +1,61 @@
+int main(int argc, char **argv) {
+    long i = 1;
+    long files = 0;
+    long explicit_output = 0;
+    char *output = "a.out";
+    while (i < argc) {
+        char *arg = argv[i];
+        if (equal(arg, "-o")) {
+            i = i + 1;
+            if (i == argc) fail("-o requires an output path");
+            output = argv[i];
+            explicit_output = 1;
+        } else if (equal(arg, "-O0")) optimize = 0;
+        else if (equal(arg, "-c")) object_mode = 1;
+        else if (equal(arg, "-lc")) libc_mode = 1;
+        else if (equal(arg, "-Oz")) optimize = 1;
+        else if (equal(arg, "--tokens")) dump_tokens = 1;
+        else if (equal(arg, "-E")) dump_tokens = 2;
+        else if (equal(arg, "--emit-ir")) dump_ir = 1;
+        else if (equal(arg, "--help")) {
+            say(1, "Usage: atomcc [-c|-lc] [-O0|-Oz] [-o output] source.c...\n       atomcc [-E|--tokens|--emit-ir] source.c...\n");
+            return 0;
+        } else if (arg[0] == '-') fail("unknown option");
+        else files = files + 1;
+        i = i + 1;
+    }
+    if (dump_ir && (dump_tokens || object_mode || libc_mode || explicit_output))
+        fail("--emit-ir cannot be combined with another output mode");
+    if (!files) fail("no input files");
+    if (dump_tokens && !equal(output, "a.out")) fail("--tokens writes to stdout");
+    if (object_mode && dump_tokens) fail("-c cannot be combined with --tokens");
+    if (object_mode && !explicit_output) output = "a.o";
+    if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
+    pc = 232;
+    if (libc_mode) pc = 344;
+    i = 1;
+    while (i < argc) {
+        if (equal(argv[i], "-o")) i = i + 1;
+        else if (argv[i][0] != '-') {
+            if (!dump_tokens && equal(argv[i], output)) fail("output path matches an input");
+            macro_count = 0;
+            input_name = argv[i];
+            scan_line = 1;
+            input_line = 1;
+            cursor = read_input(argv[i]);
+            limit = source_size - 1;
+            next();
+            if (dump_tokens) {
+                while (token) next();
+            } else translation_unit();
+        }
+        i = i + 1;
+    }
+    if (dump_tokens == 2) say(1, "\n");
+    input_name = 0;
+    if (dump_ir) return 0;
+    if (optimize && !dump_tokens) relax_code();
+    if (object_mode) write_object(output);
+    else if (!dump_tokens) write_elf(output);
+    return 0;
+}

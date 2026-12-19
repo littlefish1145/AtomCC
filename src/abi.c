@@ -1,0 +1,304 @@
+#include "atom.h"
+
+/* The supported data types have only INTEGER and MEMORY ABI classes. */
+struct Argument {
+    int words, staged, reg, stack;
+};
+
+long arg_words(long t) {
+    return (width(t) + 7) / 8;
+}
+
+long direct_return_size(long size) {
+    return size == 1 || size == 2 || size == 4 || size == 8 || size == 16;
+}
+
+long arg_reg(long slot) {
+    return (0x981267 >> (4 * slot)) & 15;
+}
+
+/* Frame and stack operands share the displacement selection and REX rules. */
+void abi_mem(long opcode, long reg, long size, long stack, long offset) {
+    long rex = 0x40 + ((reg & 8) >> 1);
+    long rm = 5 - stack + (reg & 7) * 8;
+    if (size == 2) byte(0x66);
+    if (size == 8) rex = rex + 8;
+    if (rex != 0x40 || (size == 1 && reg >= 4)) byte(rex);
+    byte(opcode);
+    if (stack && !offset && optimize) {
+        byte(rm);
+        byte(0x24);
+    } else if (offset >= -128 && offset <= 127 && optimize) {
+        byte(0x40 + rm);
+        if (stack) byte(0x24);
+        byte(offset);
+    } else {
+        byte(0x80 + rm);
+        if (stack) byte(0x24);
+        bytes(offset, 4);
+    }
+}
+
+void save_return_pointer(long offset) {
+    abi_mem(0x89, 7, 8, 0, offset);
+}
+
+void change_stack(long amount) {
+    if (!amount) return;
+    long opcode = 0xec;
+    if (amount < 0) {
+        opcode = 0xc4;
+        amount = -amount;
+    }
+    if (amount <= 127) {
+        bytes(0x8348, 2);
+        byte(opcode);
+        byte(amount);
+    } else {
+        bytes(0x8148, 2);
+        byte(opcode);
+        bytes(amount, 4);
+    }
+}
+
+/* Return the outgoing stack area in eightbytes, without alignment padding. */
+long place_arguments(struct Argument *args, long argc, long hidden) {
+    long reg = hidden;
+    long stack = 0;
+    long i = 0;
+    while (i < argc) {
+        long words = args[i].words;
+        if (words <= 2 && reg + words <= 6) {
+            args[i].reg = reg;
+            reg = reg + words;
+        } else {
+            args[i].reg = -1;
+            args[i].stack = stack;
+            stack = stack + words;
+        }
+        i = i + 1;
+    }
+    return stack;
+}
+
+void stage_object(long size, long words) {
+    if (optimize && (size == 8 || size == 16)) {
+        if (size == 16) bytes(0x0870ff, 3);
+        bytes(0x30ff, 2);
+        depth = depth + words;
+        return;
+    }
+    if (optimize && (size == 1 || size == 2 || size == 4)) {
+        load(size, 1);
+        push();
+        return;
+    }
+    change_stack(words * 8);
+    bytes(0xc68948, 3);
+    bytes(0xe78948, 3);
+    byte(0xb9);
+    bytes(size, 4);
+    bytes(0xa4f3, 2);
+    depth = depth + words;
+}
+
+void pop_argument(long slot) {
+    long reg = arg_reg(slot);
+    if (reg >= 8) byte(0x41);
+    pop(0x58 + (reg & 7));
+}
+
+void call_signature(long symbol, long system_call, long signature) {
+    long indirect = !symbol && !system_call;
+    if (indirect) push();
+    long expected = signature_arity[signature];
+    long variadic = signature_variadic[signature];
+    struct Argument args[MAX_ARGS];
+    long argc = 0;
+    long staged = 0;
+    long has_aggregate = 0;
+    if (token != ')') {
+        do {
+            if (argc == MAX_ARGS) fail("too many arguments");
+            expression(1);
+            long t = result;
+            if (system_call) {
+                convert(TY_LONG);
+                t = TY_LONG;
+            } else if (argc < expected) {
+                t = signature_args[signature * MAX_ARGS + argc];
+                if (aggregate(t)) {
+                    if (result != t) fail("incompatible aggregate argument");
+                    rvalue();
+                } else convert(t);
+            } else {
+                rvalue();
+                t = result;
+                if (!width(t)) fail("invalid variadic argument");
+                if (!aggregate(t) && width(t) < 4) {
+                    convert(TY_INT);
+                    t = TY_INT;
+                }
+            }
+            long words = 1;
+            if (aggregate(t)) {
+                has_aggregate = 1;
+                words = arg_words(t);
+                stage_object(width(t), words);
+            } else push();
+            args[argc].words = words;
+            staged = staged + words;
+            args[argc].staged = staged;
+            argc = argc + 1;
+        } while (accept(','));
+    }
+    expect(')');
+    if (system_call) {
+        if (argc != 4) fail("syscall requires a number and three arguments");
+        pop(0x5a);
+        pop(0x5e);
+        pop(0x5f);
+        pop(0x58);
+        bytes(0x050f, 2);
+        result = TY_LONG;
+        return;
+    }
+    if (argc < expected || (argc != expected && !variadic))
+        fail("wrong number of arguments");
+
+    long t = signature_result[signature];
+    long hidden = aggregate(t) && width(t) > 16;
+    long out = 0;
+    long temporary = 0;
+    if (aggregate(t)) temporary = reserve_frame(TY_LONG, arg_words(t));
+    if (!has_aggregate && argc <= 6 && !hidden && !indirect) {
+        long i = argc;
+        while (i) {
+            i = i - 1;
+            pop_argument(i);
+        }
+        staged = 0;
+        out = depth & 1;
+        change_stack(out * 8);
+    } else {
+        long stack = place_arguments(args, argc, hidden);
+        out = stack + ((depth + stack) & 1);
+        change_stack(out * 8);
+
+        long i = 0;
+        while (i < argc) {
+            long from = (out + staged - args[i].staged) * 8;
+            if (args[i].reg < 0) {
+                abi_mem(0x8d, 6, 8, 1, from);
+                abi_mem(0x8d, 7, 8, 1, args[i].stack * 8);
+                byte(0xb9);
+                bytes(args[i].words, 4);
+                bytes(0xa548f3, 3);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < argc) {
+            long from = (out + staged - args[i].staged) * 8;
+            long slot = args[i].reg;
+            if (slot >= 0) {
+                abi_mem(0x8b, arg_reg(slot), 8, 1, from);
+                if (args[i].words == 2) abi_mem(0x8b, arg_reg(slot + 1), 8, 1, from + 8);
+            }
+            i = i + 1;
+        }
+        if (hidden) abi_mem(0x8d, 7, 8, 0, temporary);
+    }
+
+    if (variadic) bytes(0xc031, 2);
+    if (indirect) {
+        abi_mem(0x8b, 11, 8, 1, (out + staged) * 8);
+        bytes(0xd3ff41, 3);
+    } else relocation(4, symbol, jump(0xe8));
+    change_stack(-(out + staged + indirect) * 8);
+    depth = depth - staged - indirect;
+    result = t;
+    if (aggregate(t)) {
+        if (!hidden) {
+            abi_mem(0x89, 0, 8, 0, temporary);
+            if (width(t) > 8) abi_mem(0x89, 2, 8, 0, temporary + 8);
+        }
+        local_address(temporary);
+    } else normalize_type(result);
+}
+
+void call(long symbol, long system_call) {
+    long signature = 0;
+    if (!system_call) signature = g_signature[symbol] - TY_FUNCTION;
+    call_signature(symbol, system_call, signature);
+}
+
+void call_indirect(long signature) {
+    call_signature(0, 0, signature);
+}
+
+void save_parameters(long g) {
+    struct Argument args[MAX_ARGS];
+    long argc = signature_arity[g_signature[g] - TY_FUNCTION];
+    long i = 0;
+    while (i < argc) {
+        args[i].words = arg_words(l_type[i + 1]);
+        i = i + 1;
+    }
+    place_arguments(args, argc, aggregate(return_type) && width(return_type) > 16);
+    i = 0;
+    while (i < argc) {
+        long slot = args[i].reg;
+        long t = l_type[i + 1];
+        long offset = l_offset[i + 1];
+        if (slot >= 0) {
+            long size = width(t);
+            if (aggregate(t)) size = 8;
+            long opcode = 0x89;
+            if (size == 1) opcode = 0x88;
+            abi_mem(opcode, arg_reg(slot), size, 0, offset);
+            if (args[i].words == 2) abi_mem(0x89, arg_reg(slot + 1), 8, 0, offset + 8);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < argc) {
+        if (args[i].reg < 0) {
+            long from = 16 + args[i].stack * 8;
+            long t = l_type[i + 1];
+            long offset = l_offset[i + 1];
+            if (aggregate(t)) {
+                abi_mem(0x8d, 6, 8, 0, from);
+                abi_mem(0x8d, 7, 8, 0, offset);
+                byte(0xb9);
+                bytes(width(t), 4);
+                bytes(0xa4f3, 2);
+            } else {
+                abi_mem(0x8b, 0, 8, 0, from);
+                long opcode = 0x89;
+                if (width(t) == 1) opcode = 0x88;
+                abi_mem(opcode, 0, width(t), 0, offset);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+void finish_return(void) {
+    if (result != return_type) fail("incompatible aggregate return");
+    rvalue();
+    long size = width(return_type);
+    if (size > 16) {
+        abi_mem(0x8b, 1, 8, 0, return_slot);
+        copy_object(size);
+    } else if (direct_return_size(size)) {
+        if (size == 16) bytes(0x08508b48, 4);
+        if (size == 16) load(8, 1);
+        else load(size, 1);
+    } else {
+        abi_mem(0x8d, 1, 8, 0, return_slot);
+        copy_object(size);
+        abi_mem(0x8b, 0, 8, 0, return_slot);
+        if (size > 8) abi_mem(0x8b, 2, 8, 0, return_slot + 8);
+    }
+}

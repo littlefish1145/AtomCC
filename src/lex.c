@@ -1,0 +1,599 @@
+#include "atom.h"
+
+/* Tokens above ASCII. Identifiers are slices of the original source. */
+
+long cursor;
+long limit;
+long token;
+long start;
+long length;
+long number;
+long literal_type;
+long token_line;
+long scan_line;
+long dump_tokens;
+
+long alpha(long c) {
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+long digit(long c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 99;
+}
+
+long escape(long *pos) {
+    long c = source[*pos];
+    *pos = *pos + 1;
+    if (c != 92) return c;
+    c = source[*pos];
+    *pos = *pos + 1;
+    if (c == 'n') return 10;
+    if (c == 'r') return 13;
+    if (c == 't') return 9;
+    if (c == '0') return 0;
+    if (c == 92 || c == 34 || c == 39 || c == '?') return c;
+    fail("unsupported escape");
+    return 0;
+}
+
+/* Quoted includes have their own source slice and diagnostic context. */
+long include_depth;
+long parent_cursor[32];
+long parent_limit[32];
+long parent_line[32];
+long parent_cond_floor[32];
+long cond_floor;
+char *parent_name[32];
+char include_paths[131072];
+
+void horizontal_space(void) {
+    while (source[cursor] == ' ' || source[cursor] == 9) cursor = cursor + 1;
+}
+
+long named(long pos, long len, char *s);
+
+long cond_depth;
+long cond_active[128];
+long cond_taken[128];
+long cond_else[128];
+
+long macro_count;
+long macro_name[2048];
+long macro_len[2048];
+long macro_begin[2048];
+long macro_end[2048];
+char macro_variadic[2048];
+char macro_has_hash[2048];
+long macro_arity[2048]; /* Zero denotes an object-like macro, otherwise arity + 1. */
+long macro_parameter[16384];
+long macro_parameter_len[16384];
+long macro_active[2048];
+long macro_depth;
+long macro_floor;
+long prescan_depth;
+long macro_stack[128];
+long macro_cursor[128];
+long macro_limit[128];
+
+long identifier_end(long pos) {
+    while (alpha(source[pos]) || (source[pos] >= '0' && source[pos] <= '9'))
+        pos = pos + 1;
+    return pos;
+}
+
+long macro_lookup(long pos, long n) {
+    long i = macro_count;
+    while (i) {
+        if (macro_len[i] == n) {
+            long j = 0;
+            while (j < n && source[macro_name[i]+j] == source[pos+j]) j = j + 1;
+            if (j == n) return i;
+        }
+        i = i - 1;
+    }
+    return 0;
+}
+
+long macro_operand(void) {
+    horizontal_space();
+    long pos = cursor;
+    if (!alpha(source[pos])) fail("expected a macro identifier");
+    cursor = identifier_end(pos);
+    return macro_lookup(pos, cursor - pos);
+}
+
+void directive_end(void) {
+    horizontal_space();
+    if (source[cursor] == 13) cursor = cursor + 1;
+    if (source[cursor] == '/' && source[cursor+1] == '/') {
+        while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
+    }
+    if (cursor < limit && source[cursor] != 10) fail("unexpected text after directive");
+}
+
+void directive_skip(void) {
+    while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
+}
+
+long active_cond(void) {
+    return !cond_depth || cond_active[cond_depth - 1];
+}
+
+long condition_value(void) {
+    horizontal_space();
+    long negated = source[cursor] == '!';
+    if (negated) {
+        cursor = cursor + 1;
+        horizontal_space();
+    }
+    long p = cursor;
+    long n = identifier_end(p) - p;
+    long value;
+    if (named(p, n, "defined")) {
+        cursor = p + n;
+        horizontal_space();
+        long parens = source[cursor] == '(';
+        if (parens) cursor = cursor + 1;
+        value = macro_operand() != 0;
+        if (parens) {
+            horizontal_space();
+            if (source[cursor] != ')') fail("expected ')' after defined");
+            cursor = cursor + 1;
+        }
+    } else if (n == 1 && (source[p] == '0' || source[p] == '1')) {
+        value = source[p] == '1';
+        cursor = p + 1;
+    } else {
+        fail("expected 0, 1 or defined in preprocessing condition");
+        value = 0;
+    }
+    if (negated) return !value;
+    return value;
+}
+
+void include_file(void) {
+    horizontal_space();
+    if (source[cursor] != 34) fail("expected a quoted include path");
+    cursor = cursor + 1;
+    long name = cursor;
+    while (cursor < limit && source[cursor] != 34 && source[cursor] != 10)
+        cursor = cursor + 1;
+    long len = cursor - name;
+    if (cursor >= limit || source[cursor] != 34 || !len) fail("invalid include path");
+    cursor = cursor + 1;
+    horizontal_space();
+    if (source[cursor] == 13) cursor = cursor + 1;
+    if (cursor < limit && source[cursor] != 10) fail("unexpected text after include path");
+    if (include_depth >= 32) fail("include nesting exceeds 32 files");
+    long i = include_depth;
+    char *path = include_paths + i * 4096;
+    long prefix = 0;
+    if (source[name] != '/') {
+        long j = 0;
+        while (input_name[j]) {
+            if (input_name[j] == '/') prefix = j + 1;
+            j = j + 1;
+        }
+    }
+    if (prefix + len >= 4096) fail("include path is too long");
+    long j = 0;
+    while (j < prefix) {
+        path[j] = input_name[j];
+        j = j + 1;
+    }
+    j = 0;
+    while (j < len) {
+        path[prefix + j] = source[name + j];
+        j = j + 1;
+    }
+    path[prefix + len] = 0;
+    parent_cursor[i] = cursor;
+    parent_limit[i] = limit;
+    parent_line[i] = scan_line;
+    parent_name[i] = input_name;
+    parent_cond_floor[i] = cond_floor;
+    cond_floor = cond_depth;
+    include_depth = i + 1;
+    cursor = read_input(path);
+    input_name = path;
+    limit = source_size - 1;
+    scan_line = 1;
+}
+
+long same_token(long a, long b, long len) {
+    long i = 0;
+    while (i < len && source[a+i] == source[b+i]) i = i + 1;
+    return i == len;
+}
+
+long parameter_index(long id, long name, long len) {
+    long i = 0;
+    while (i < macro_arity[id] - 1) {
+        long at = id * 8 + i;
+        if (len == macro_parameter_len[at] && same_token(name, macro_parameter[at], len))
+            return i;
+        i = i + 1;
+    }
+    if (macro_variadic[id] && named(name, len, "__VA_ARGS__")) return i;
+    return -1;
+}
+
+void macro_parameters(long id) {
+    macro_arity[id] = 0;
+    macro_variadic[id] = 0;
+    if (source[cursor] != '(') return;
+    cursor = cursor + 1;
+    macro_arity[id] = 1;
+    horizontal_space();
+    while (source[cursor] != ')') {
+        if (source[cursor] == '.' && source[cursor+1] == '.' && source[cursor+2] == '.') {
+            macro_variadic[id] = 1;
+            cursor = cursor + 3;
+            horizontal_space();
+            if (source[cursor] != ')') fail("ellipsis must end a macro parameter list");
+            break;
+        }
+        long name = cursor;
+        if (!alpha(source[name])) fail("expected macro parameter name");
+        cursor = identifier_end(name);
+        long len = cursor - name;
+        if (macro_arity[id] >= 9) fail("at most eight macro parameters are supported");
+        if (parameter_index(id, name, len) >= 0) fail("duplicate macro parameter");
+        long at = id * 8 + macro_arity[id] - 1;
+        macro_parameter[at] = name;
+        macro_parameter_len[at] = len;
+        macro_arity[id] = macro_arity[id] + 1;
+        horizontal_space();
+        if (source[cursor] == ')') break;
+        if (source[cursor] != ',') fail("expected ',' in macro parameter list");
+        cursor = cursor + 1;
+        horizontal_space();
+        if (source[cursor] == ')') fail("expected macro parameter after ','");
+    }
+    cursor = cursor + 1;
+}
+
+void directive(void) {
+    input_line = scan_line;
+    long left = cursor;
+    while (left > 0 && (source[left-1] == ' ' || source[left-1] == 9 ||
+          source[left-1] == 11 || source[left-1] == 12)) left = left - 1;
+    if (left > 0 && source[left-1] && source[left-1] != 10)
+        fail("preprocessing directive must start the line");
+    cursor = cursor + 1;
+    horizontal_space();
+    long p = cursor;
+    cursor = identifier_end(p);
+    long n = cursor - p;
+    long active = active_cond();
+    long negative = named(p, n, "ifndef") || named(p, n, "elifndef");
+    long plain = named(p, n, "if") || named(p, n, "elif");
+    if (named(p, n, "ifdef") || named(p, n, "ifndef") || named(p, n, "if")) {
+        if (cond_depth >= 128) fail("conditional nesting capacity exceeded");
+        long selected = 0;
+        if (active) {
+            if (plain) selected = condition_value();
+            else selected = (macro_operand() != 0) != negative;
+            directive_end();
+        } else directive_skip();
+        cond_active[cond_depth] = active && selected;
+        cond_taken[cond_depth] = selected;
+        cond_else[cond_depth] = 0;
+        cond_depth = cond_depth + 1;
+    } else if (named(p, n, "else") || named(p, n, "elif") ||
+               named(p, n, "elifdef") || named(p, n, "elifndef")) {
+        if (cond_depth <= cond_floor) fail("unmatched conditional branch");
+        long i = cond_depth - 1;
+        if (cond_else[i]) fail("conditional branch follows #else");
+        long otherwise = named(p, n, "else");
+        long parent = !i || cond_active[i-1];
+        long selected = 0;
+        if (otherwise) {
+            cond_else[i] = 1;
+            directive_end();
+            selected = 1;
+        } else if (parent && !cond_taken[i]) {
+            if (plain) selected = condition_value();
+            else selected = (macro_operand() != 0) != negative;
+            directive_end();
+        } else directive_skip();
+        cond_active[i] = parent && !cond_taken[i] && selected;
+        if (selected) cond_taken[i] = 1;
+    } else if (named(p, n, "endif")) {
+        if (cond_depth <= cond_floor) fail("unmatched #endif");
+        directive_end();
+        cond_depth = cond_depth - 1;
+    } else if (!active) {
+        directive_skip();
+    } else if (named(p, n, "include")) {
+        include_file();
+    } else if (named(p, n, "define")) {
+        horizontal_space();
+        long name = cursor;
+        if (!alpha(source[name])) fail("expected a macro identifier");
+        cursor = identifier_end(name);
+        long len = cursor - name;
+        long id = macro_lookup(name, len);
+        if (!id) {
+            if (macro_count >= 2047) fail("macro capacity exceeded");
+            macro_count = macro_count + 1;
+            id = macro_count;
+        }
+        macro_name[id] = name;
+        macro_len[id] = len;
+        macro_parameters(id);
+        horizontal_space();
+        macro_begin[id] = cursor;
+        directive_skip();
+        macro_end[id] = cursor;
+        macro_has_hash[id] = 0;
+        long i = macro_begin[id];
+        while (i < cursor && source[i] != '#') i = i + 1;
+        if (i < cursor) macro_has_hash[id] = 1;
+    } else if (named(p, n, "undef")) {
+        macro_len[macro_operand()] = 0;
+        directive_end();
+    } else if (named(p, n, "error")) {
+        fail("active #error directive");
+    } else if (!n) {
+        directive_end();
+    } else {
+        fail("unsupported preprocessing directive");
+    }
+}
+
+void pop_macro(void) {
+    macro_depth = macro_depth - 1;
+    macro_active[macro_stack[macro_depth]] = 0;
+    cursor = macro_cursor[macro_depth];
+    limit = macro_limit[macro_depth];
+}
+
+void space(void) {
+    long more = 1;
+    while (more) {
+        if (cursor >= limit && macro_depth > macro_floor) {
+            pop_macro();
+        } else if (cursor >= limit && prescan_depth) {
+            more = 0;
+        } else if (cursor >= limit && cond_depth != cond_floor) {
+            input_line = scan_line;
+            fail("unterminated preprocessing conditional");
+        } else if (cursor >= limit && include_depth) {
+            include_depth = include_depth - 1;
+            cursor = parent_cursor[include_depth];
+            limit = parent_limit[include_depth];
+            scan_line = parent_line[include_depth];
+            input_name = parent_name[include_depth];
+            cond_floor = parent_cond_floor[include_depth];
+        } else if (cursor >= limit) {
+            more = 0;
+        } else if (!macro_depth && !prescan_depth && source[cursor] == '#') {
+            directive();
+        } else {
+            long c = source[cursor];
+            if (c == ' ' || c == 9 || c == 13 || c == 10 || c == 12 || c == 11) {
+                if (c == 10) scan_line = scan_line + 1;
+                cursor = cursor + 1;
+            } else if (c == '/' && source[cursor + 1] == '/') {
+                while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
+            } else if (c == '/' && source[cursor + 1] == '*') {
+                input_line = scan_line;
+                cursor = cursor + 2;
+                while (cursor + 1 < limit &&
+                       (source[cursor] != '*' || source[cursor + 1] != '/')) {
+                    if (source[cursor] == 10) scan_line = scan_line + 1;
+                    cursor = cursor + 1;
+                }
+                if (cursor + 1 >= limit) fail("unterminated comment");
+                cursor = cursor + 2;
+            } else if (!active_cond()) {
+                directive_skip();
+            } else {
+                more = 0;
+            }
+        }
+    }
+}
+
+long scan(void) {
+    space();
+    token_line = scan_line;
+    input_line = scan_line;
+    start = cursor;
+    if (cursor >= limit) return 0;
+    long c = source[cursor];
+    cursor = cursor + 1;
+    if (alpha(c)) {
+        while (alpha(source[cursor]) ||
+               (source[cursor] >= '0' && source[cursor] <= '9')) cursor = cursor + 1;
+        return ID;
+    }
+    if (c >= '0' && c <= '9') {
+        long base = 10;
+        unsigned long value = c - '0';
+        if (c == '0') {
+            base = 8;
+            long prefix = source[cursor];
+            if (prefix == 'x' || prefix == 'X') base = 16;
+            if (prefix == 'b' || prefix == 'B') base = 2;
+            if (base != 8) {
+                cursor = cursor + 1;
+                if (digit(source[cursor]) >= base) fail("expected a digit after base prefix");
+            }
+        }
+        while (digit(source[cursor]) < base || source[cursor] == 39) {
+            if (source[cursor] == 39) {
+                cursor = cursor + 1;
+                if (digit(source[cursor]) >= base) fail("expected digit after separator");
+            }
+            unsigned long d = digit(source[cursor]);
+            if (value > (~0ul - d) / base) fail("integer literal too large");
+            value = value * base + d;
+            cursor = cursor + 1;
+        }
+        long uns = 0;
+        long longs = 0;
+        long suffix = source[cursor];
+        if (suffix == 'u' || suffix == 'U') {
+            uns = 1;
+            cursor = cursor + 1;
+        }
+        suffix = source[cursor];
+        if (suffix == 'l' || suffix == 'L') {
+            longs = 1;
+            cursor = cursor + 1;
+            if (source[cursor] == suffix) {
+                longs = 2;
+                cursor = cursor + 1;
+            }
+        }
+        if (!uns && (source[cursor] == 'u' || source[cursor] == 'U')) {
+            uns = 1;
+            cursor = cursor + 1;
+        }
+        if (alpha(source[cursor]) || (source[cursor] >= '0' && source[cursor] <= '9'))
+            fail("unsupported integer literal");
+        if (!uns && base == 10 && value > 9223372036854775807ul)
+            fail("decimal literal too large for a signed integer");
+        if (uns || value > 9223372036854775807ul) {
+            if (!longs && value <= 0xfffffffful) literal_type = TY_UINT;
+            else if (longs == 2) literal_type = TY_ULLONG;
+            else literal_type = TY_ULONG;
+        } else if (longs == 2) literal_type = TY_LLONG;
+        else if (!longs && value <= 2147483647ul) literal_type = TY_INT;
+        else if (!longs && base != 10 && value <= 0xfffffffful) literal_type = TY_UINT;
+        else literal_type = TY_LONG;
+        number = (long)value;
+        return NUM;
+    }
+    if (c == 39) {
+        literal_type = TY_INT;
+        if (cursor >= limit || source[cursor] == 39 || source[cursor] == 10)
+            fail("expected a character");
+        number = escape(&cursor);
+        if (cursor >= limit || source[cursor] != 39) fail("unterminated character literal");
+        cursor = cursor + 1;
+        return NUM;
+    }
+    if (c == 34) {
+        while (cursor < limit && source[cursor] != 34 && source[cursor] != 10) {
+            escape(&cursor);
+        }
+        if (cursor >= limit || source[cursor] != 34) fail("unterminated string literal");
+        cursor = cursor + 1;
+        return STR;
+    }
+    long b = source[cursor];
+    if (c == '.' && b == '.' && source[cursor+1] == '.') {
+        cursor = cursor + 2;
+        return DOTS;
+    }
+    if (c == '-' && b == '>') {
+        cursor = cursor + 1;
+        return ARROW;
+    }
+    char *pairs = "==!=<=>=<<>>&&||++--";
+    long i = 0;
+    while (i <= DEC - EQ) {
+        if (c == pairs[i*2] && b == pairs[i*2+1]) {
+            c = EQ + i;
+            cursor = cursor + 1;
+            break;
+        }
+        i = i + 1;
+    }
+    if (source[cursor] == '=') {
+        char *compound = "%&*+-/^|";
+        i = 0;
+        while (compound[i] && compound[i] != c) i = i + 1;
+        if (compound[i] || c == SHL || c == SHR) {
+            cursor = cursor + 1;
+            return c + COMPOUND;
+        }
+    }
+    if (!c) fail("embedded NUL in source");
+    return c;
+}
+
+void scan_expanded(void);
+
+long have_lookahead;
+long lookahead_fields[6];
+
+void token_fields(long *fields, long restore) {
+    if (restore) {
+        token = fields[0];
+        start = fields[1];
+        length = fields[2];
+        number = fields[3];
+        literal_type = fields[4];
+        input_line = fields[5];
+    } else {
+        fields[0] = token;
+        fields[1] = start;
+        fields[2] = length;
+        fields[3] = number;
+        fields[4] = literal_type;
+        fields[5] = input_line;
+    }
+}
+
+void next(void) {
+    if (have_lookahead) {
+        token_fields(lookahead_fields, 1);
+        have_lookahead = 0;
+        return;
+    }
+    scan_expanded();
+    if (dump_tokens && token) {
+        if (dump_tokens == 1) {
+            decimal(1, token_line);
+            say(1, "\t");
+        }
+        write_all(1, source + start, length);
+        if (dump_tokens == 1) say(1, "\n");
+        else say(1, " ");
+    }
+}
+
+long peek_token(void) {
+    if (!have_lookahead) {
+        long saved[6];
+        token_fields(saved, 0);
+        next();
+        token_fields(lookahead_fields, 0);
+        token_fields(saved, 1);
+        have_lookahead = 1;
+    }
+    return lookahead_fields[0];
+}
+
+long named(long pos, long len, char *s) {
+    long i = 0;
+    while (i < len && s[i] && s[i] == source[pos + i]) i = i + 1;
+    return i == len && !s[i];
+}
+
+long word(char *s) {
+    return token == ID && named(start, length, s);
+}
+
+long accept(long t) {
+    if (token != t) return 0;
+    next();
+    return 1;
+}
+
+long keyword(char *s) {
+    if (!word(s)) return 0;
+    next();
+    return 1;
+}
+
+void expect(long t) {
+    if (!accept(t)) fail("unexpected token");
+}

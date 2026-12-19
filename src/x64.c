@@ -1,0 +1,273 @@
+/* Machine code and initialized data. The ELF writer resolves internal calls. */
+char code[1048576];
+char data[1048576];
+long pc;
+long dc;
+long bss;
+long literal_count;
+int literal_offsets[16384];
+int literal_sizes[16384];
+long depth;
+long address_start;
+long address_offset;
+long address_end;
+long constant_start;
+long constant_end;
+long constant_value;
+long last_return_end;
+long last_join;
+int optimize = 1;
+/* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
+long branch_count;
+int branch_position[65536];
+char branch_width[65536];
+char branch_opcode[65536];
+int text_base = 4194304;
+int data_base = 8388608;
+int bss_base = 9437184;
+
+void byte(long n) {
+    address_end = 0;
+    constant_end = 0;
+    if (pc >= 1048575) fail("machine code capacity exceeded");
+    code[pc] = n;
+    pc = pc + 1;
+}
+
+void bytes(long n, long count) {
+    while (count) {
+        byte(n);
+        n = n >> 8;
+        count = count - 1;
+    }
+}
+
+void put(char *buf, long at, long n, long count) {
+    while (count) {
+        buf[at] = n;
+        at = at + 1;
+        n = n >> 8;
+        count = count - 1;
+    }
+}
+
+long allocate(long n, long align, long initialized) {
+    long pos;
+    if (initialized) pos = dc;
+    else pos = bss;
+    pos = (pos + align - 1) & -align;
+    long capacity = 16777216;
+    if (initialized) capacity = 1048576;
+    if (n > capacity - pos) fail("global storage capacity exceeded");
+    if (initialized) {
+        dc = pos + n;
+        return data_base + pos;
+    }
+    bss = pos + n;
+    return bss_base + pos;
+}
+
+void immediate(long n) {
+    long begin = pc;
+    if (optimize && !n) {
+        bytes(0xc031, 2);
+    } else if (optimize && n >= -128 && n <= 127) {
+        byte(0x6a);
+        byte(n);
+        byte(0x58);
+    } else if (optimize && n >= 0 && n <= 2147483647) {
+        byte(0xb8);
+        bytes(n, 4);
+    } else if (optimize && n >= -2147483648 && n < 0) {
+        bytes(0xc0c748, 3);
+        bytes(n, 4);
+    } else {
+        bytes(0xb848, 2);
+        bytes(n, 8);
+    }
+    constant_start = begin;
+    constant_end = pc;
+    constant_value = n;
+}
+
+void frame_operand(long opcode, long count, long offset) {
+    bytes(opcode, count);
+    if (optimize && offset >= -128 && offset <= 127) {
+        byte(0x45);
+        byte(offset);
+    } else {
+        byte(0x85);
+        bytes(offset, 4);
+    }
+}
+
+void local_address(long offset) {
+    address_start = pc;
+    address_offset = offset;
+    frame_operand(0x8d48, 2, offset);
+    address_end = pc;
+}
+
+void push(void) {
+    byte(0x50);
+    depth = depth + 1;
+}
+
+void pop(long opcode) {
+    byte(opcode);
+    depth = depth - 1;
+}
+
+void load(long width, long uns) {
+    long opcode;
+    long n;
+    if (width == 1 || width == 2) {
+        opcode = 0xbe0f48;
+        if (uns) opcode = 0xb60f48;
+        if (width == 2) opcode = opcode + 65536;
+        n = 3;
+    } else if (width == 4 && !uns) {
+        opcode = 0x6348;
+        n = 2;
+    } else if (width == 4 && uns) {
+        opcode = 0x8b;
+        n = 1;
+    } else if (width == 8) {
+        opcode = 0x8b48;
+        n = 2;
+    } else {
+        fail("cannot read void");
+        return;
+    }
+    if (optimize && address_end == pc) {
+        pc = address_start;
+        frame_operand(opcode, n, address_offset);
+    } else {
+        bytes(opcode, n);
+        byte(0);
+    }
+}
+
+/* rcx is the address, rax is the value. */
+void store(long width) {
+    if (width == 1) bytes(0x0188, 2);
+    else if (width == 2) bytes(0x018966, 3);
+    else if (width == 4) bytes(0x0189, 2);
+    else if (width == 8) bytes(0x018948, 3);
+    else fail("cannot store void");
+}
+
+void normalize(long width, long uns) {
+    if (width == 1 || width == 2) {
+        long opcode = 0xc0be0f48;
+        if (uns) opcode = 0xc0b60f48;
+        if (width == 2) opcode = opcode + 65536;
+        bytes(opcode, 4);
+    }
+    if (width == 4 && uns) bytes(0xc089, 2);
+    if (width == 4 && !uns) bytes(0x9848, 2);
+}
+
+void layout_record(long opcode, long size) {
+    if (!optimize) return;
+    if (branch_count >= 65536) fail("code layout IR capacity exceeded");
+    branch_position[branch_count] = pc;
+    branch_width[branch_count] = size;
+    branch_opcode[branch_count] = opcode;
+    branch_count = branch_count + 1;
+}
+
+long jump(long opcode) {
+    if (opcode > 255) layout_record((opcode >> 8) - 16, 6);
+    else if (opcode != 0xe8) layout_record(0xeb, 5);
+    if (opcode > 255) bytes(opcode, 2);
+    else byte(opcode);
+    long at = pc;
+    bytes(0, 4);
+    return at;
+}
+
+long signed_word(long pos) {
+    return (code[pos] & 255) + ((code[pos+1] & 255) << 8)
+           + ((code[pos+2] & 255) << 16) + ((long)code[pos+3] * 16777216);
+}
+
+void patch(long at, long target) {
+    if (target == pc && target >= at + 4) {
+        last_join = target;
+        constant_end = 0;
+        address_end = 0;
+    }
+    put(code, at, target - at - 4, 4);
+}
+
+long branch(long nonzero) {
+    bytes(0xc08548, 3);
+    if (nonzero) return jump(0x850f);
+    return jump(0x840f);
+}
+
+void condition(long opcode) {
+    bytes(0xc0000f + opcode * 256, 3);
+    bytes(0xc0b60f, 3);
+}
+
+void scale(long reg, long amount) {
+    if (amount > 127) {
+        bytes(0xc06948 + reg * 0x90000, 3);
+        bytes(amount, 4);
+    } else if (amount > 1) {
+        bytes(0xc06b48 + reg * 0x90000, 3);
+        byte(amount);
+    }
+}
+
+/* Copy an aggregate from RAX to RCX, leaving its destination in RAX. */
+void copy_object(long size) {
+    bytes(0xc68948, 3);
+    bytes(0xcf8948, 3);
+    bytes(0xc88948, 3);
+    byte(0xb9);
+    bytes(size, 4);
+    bytes(0xa4f3, 2);
+}
+
+void ret(void) {
+    bytes(0xc3c9, 2);
+    last_return_end = pc;
+}
+
+/* C string literals may share storage, including strings with embedded NULs. */
+long merge_literal(long offset) {
+    if (!optimize) return offset;
+    long size = dc - offset;
+    long i = 0;
+    while (i < literal_count) {
+        long old_size = literal_sizes[i];
+        if (old_size >= size) {
+            long old = literal_offsets[i] + old_size - size;
+            long j = 0;
+            while (j < size && data[old+j] == data[offset+j]) j = j + 1;
+            if (j == size) {
+                dc = offset;
+                return old;
+            }
+        }
+        i = i + 1;
+    }
+    if (literal_count < 16384) {
+        literal_offsets[literal_count] = offset;
+        literal_sizes[literal_count] = size;
+        literal_count = literal_count + 1;
+    }
+    return offset;
+}
+
+void erase_code(long end) {
+    while (pc > end) {
+        pc = pc - 1;
+        code[pc] = 0;
+    }
+    address_end = 0;
+    constant_end = 0;
+}
