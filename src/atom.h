@@ -43,6 +43,7 @@
 #define TY_DEC128 154
 #define TY_ENUM 155
 #define TY_AGGREGATE 2048
+#define TY_VA_STATE 2049
 #define TY_FUNCTION 4096
 #define TY_ARRAY 8192
 #define TY_QUAL 16384

@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
     if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
     aggregate_size[0] = 32;
     aggregate_align[0] = 16;
+    aggregate_size[1] = 24;
+    aggregate_align[1] = 8;
     long definitions = predefined_text();
     long definitions_end = source_size - 1;
     pc = object_mode ? 232 : 288;

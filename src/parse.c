@@ -103,7 +103,7 @@ int enumerator_name[16384];
 int enumerator_len[16384];
 long enumerator_value[16384];
 int enumerator_next[16384];
-long next_aggregate = TY_AGGREGATE + 1;
+long next_aggregate = TY_AGGREGATE + 2;
 int aggregate_size[2048];
 int aggregate_unit[2048];
 int aggregate_name[2048];
@@ -603,7 +603,7 @@ long integer_specifiers(long *q) {
 long alias_type(void) {
     if (token != ID) return 0;
     if (word("__atom_max_align")) return TY_AGGREGATE;
-    if (word("__builtin_va_list")) return TY_VA;
+    if (word("__builtin_va_list")) return array_of(TY_VA_STATE, 1);
     long l = local(start, length);
     if (l) {
         if (l_array[l] == -1) return l_type[l];

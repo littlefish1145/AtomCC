@@ -458,7 +458,7 @@ void finish_return(void) {
 void va_operand(void) {
     expression(1);
     rvalue();
-    if (result != TY_VA + TY_POINTER) fail("expected va_list");
+    if (result != TY_VA_STATE + TY_POINTER) fail("expected va_list");
 }
 
 /* SysV va_list: gp_offset, fp_offset, overflow_arg_area, reg_save_area. */

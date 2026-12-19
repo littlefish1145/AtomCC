@@ -389,6 +389,40 @@ echo 'extern inline int explicit_inline(int n){return n;} int main(void){return 
 "$compiler" "$work/inlink-explicit.c" -o "$work/inlink"
 status_is 42 "$work/inlink"
 
+cat >"$work/va-array.c" <<'SRC'
+#include <stdarg.h>
+static_assert(sizeof(va_list)==24 && _Alignof(va_list)==8);
+long take_pointer(va_list *p) { return va_arg(*p,long); }
+long take_parameter(va_list ap) { return va_arg(ap,long); }
+long inspect(int n, ...) {
+    va_list ap, cp;
+    va_start(ap,n);
+    va_copy(cp,ap);
+    cp[0] = ap[0];
+    if (sizeof ap != 24 || sizeof &ap != 8) return 1;
+    if (!_Generic(&ap, va_list *:1, default:0)) return 2;
+    if (_Generic(ap, va_list:1, default:0)) return 3;
+    long sum = take_pointer(&ap);
+    sum += take_parameter(ap);
+    if (take_parameter(cp) != 20) return 4;
+    va_end(cp);
+    va_end(ap);
+    return sum;
+}
+int main(void) { return inspect(2,20L,22L); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/va-array.c" -o "$work/va-array"
+    status_is 42 "$work/va-array"
+done
+echo '#include <stdarg.h>
+void f(void){va_list a,b; a=b;}' >"$work/broken.c"
+reject 'assignment requires a modifiable lvalue' "$work/broken.c"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/va-array.c" -o "$work/va-reference"
+    status_is 42 "$work/va-reference"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
