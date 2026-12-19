@@ -11,6 +11,7 @@ long number;
 long literal_type;
 long token_line;
 long scan_line;
+long in_line_directive;
 long dump_tokens;
 
 long alpha(long c) {
@@ -62,6 +63,7 @@ long parent_line[32];
 long parent_cond_floor[32];
 long cond_floor;
 char *parent_name[32];
+char *parent_path[32];
 char include_paths[135168];
 
 void horizontal_space(void) {
@@ -76,6 +78,7 @@ long cond_taken[128];
 long cond_else[128];
 
 long macro_count;
+long predefined_count;
 long macro_name[2048];
 long macro_len[2048];
 long macro_begin[2048];
@@ -95,6 +98,12 @@ long in_condition;
 long macro_stack[128];
 long macro_cursor[128];
 long macro_limit[128];
+long macro_line[128];
+
+long current_line(void) {
+    if (macro_depth > macro_floor) return scan_line;
+    return scan_line + splices_before(cursor);
+}
 
 long identifier_end(long pos) {
     while (alpha(source[pos]) || (source[pos] >= '0' && source[pos] <= '9'))
@@ -119,12 +128,16 @@ long probe_name(long p, long n) {
     return named(p, n, "__has_c_attribute") || named(p, n, "__has_include") || named(p, n, "__has_embed");
 }
 
+long location_macro(long p, long n) {
+    return named(p, n, "__FILE__") || named(p, n, "__LINE__");
+}
+
 long macro_operand(void) {
     horizontal_space();
     long pos = cursor;
     if (!alpha(source[pos])) fail("expected a macro identifier");
     cursor = identifier_end(pos);
-    if (probe_name(pos, cursor - pos)) return -1;
+    if (probe_name(pos, cursor - pos) || location_macro(pos, cursor - pos)) return -1;
     return macro_lookup(pos, cursor - pos);
 }
 
@@ -148,6 +161,7 @@ long active_cond(void) {
 long condition_value(void);
 
 void file_directive(long embed);
+void line_directive(void);
 
 char *include_dirs[128];
 long dir_count;
@@ -213,7 +227,7 @@ long resolve_path(char *path, long name, long len, long angle, long embed) {
     if (absolute) i = dir_count;
     while (i <= dir_count) {
         long n = 0;
-        char *dir = input_name;
+        char *dir = physical_name;
         if (i < 0) {
             n = slen(dir);
             while (n && dir[n-1] != '/') n = n - 1;
@@ -255,14 +269,15 @@ void include_file(char *path) {
     parent_limit[i] = limit;
     parent_line[i] = scan_line;
     parent_name[i] = input_name;
+    parent_path[i] = physical_name;
     parent_cond_floor[i] = cond_floor;
     cond_floor = cond_depth;
     include_depth = i + 1;
+    scan_line = 1 - splice_count;
     if (builtin_text) cursor = expand_header(builtin_text);
     else cursor = read_input(path);
-    input_name = path;
+    physical_name = input_name = path;
     limit = source_size - 1;
-    scan_line = 1;
 }
 
 long same_token(long a, long b, long len) {
@@ -326,7 +341,7 @@ void macro_parameters(long id) {
 void validate_replacement(long id);
 
 void directive(void) {
-    input_line = scan_line;
+    input_line = current_line();
     long left = cursor;
     while (left > 0 && (source[left-1] == ' ' || source[left-1] == 9 ||
           source[left-1] == 11 || source[left-1] == 12)) left = left - 1;
@@ -377,6 +392,10 @@ void directive(void) {
         cond_depth = cond_depth - 1;
     } else if (!active) {
         directive_skip();
+    } else if (named(p, n, "line")) {
+        line_directive();
+    } else if (named(p, n, "pragma")) {
+        directive_skip();
     } else if (named(p, n, "include")) {
         file_directive(0);
     } else if (named(p, n, "embed")) {
@@ -387,7 +406,9 @@ void directive(void) {
         if (!alpha(source[name])) fail("expected a macro identifier");
         cursor = identifier_end(name);
         long len = cursor - name;
+        if (location_macro(name, len)) fail("cannot redefine predefined macro");
         long id = macro_lookup(name, len);
+        if (id && id <= predefined_count) fail("cannot redefine predefined macro");
         if (!id) {
             if (macro_count >= 2047) fail("macro capacity exceeded");
             macro_count = macro_count + 1;
@@ -407,6 +428,7 @@ void directive(void) {
         validate_replacement(id);
     } else if (named(p, n, "undef")) {
         long id = macro_operand();
+        if (id && id <= predefined_count) fail("cannot undefine predefined macro");
         if (id > 0) macro_len[id] = 0;
         directive_end();
     } else if (named(p, n, "warning")) {
@@ -429,6 +451,7 @@ void directive(void) {
 void pop_macro(void) {
     macro_depth = macro_depth - 1;
     macro_active[macro_stack[macro_depth]] = 0;
+    scan_line = macro_line[macro_depth];
     cursor = macro_cursor[macro_depth];
     limit = macro_limit[macro_depth];
 }
@@ -457,7 +480,7 @@ void space(void) {
         } else if (cursor >= limit && prescan_depth) {
             more = 0;
         } else if (cursor >= limit && cond_depth != cond_floor) {
-            input_line = scan_line;
+            input_line = current_line();
             fail("unterminated preprocessing conditional");
         } else if (cursor >= limit && include_depth) {
             include_depth = include_depth - 1;
@@ -465,6 +488,7 @@ void space(void) {
             limit = parent_limit[include_depth];
             scan_line = parent_line[include_depth];
             input_name = parent_name[include_depth];
+            physical_name = parent_path[include_depth];
             cond_floor = parent_cond_floor[include_depth];
         } else if (cursor >= limit) {
             more = 0;
@@ -480,7 +504,7 @@ void space(void) {
                 while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
             } else if (c == '/' && source[cursor + 1] == '*') {
                 scan_gap = 1;
-                input_line = scan_line;
+                input_line = current_line();
                 cursor = cursor + 2;
                 while (cursor + 1 < limit &&
                        (source[cursor] != '*' || source[cursor + 1] != '/')) {
@@ -620,8 +644,8 @@ long real_token(void) {
 
 long scan(void) {
     space();
-    token_line = scan_line;
-    input_line = scan_line;
+    token_line = current_line();
+    input_line = token_line;
     start = cursor;
     if (cursor >= limit) return 0;
     long c = source[cursor];
@@ -635,7 +659,7 @@ long scan(void) {
         if (real_token()) return NUM;
         long base = 10;
         unsigned long value = c - '0';
-        if (c == '0') {
+        if (c == '0' && (!in_line_directive || digit(source[cursor]) > 9)) {
             base = 8;
             long prefix = source[cursor];
             if (prefix == 'x' || prefix == 'X') base = 16;

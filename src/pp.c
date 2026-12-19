@@ -9,7 +9,7 @@ unsigned char buffer_flags[262144];
 long scan_blocked;
 
 struct MacroArg {
-    long begin, end;
+    long begin, end, line;
     long expanded_begin, expanded_end;
 };
 
@@ -122,11 +122,19 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
     long count = 0;
     long p = opening + 1;
     long first = pp_skip(p, limit);
+    long line = scan_line;
+    if (macro_depth > macro_floor) line = line - splices_before(opening);
+    long previous = cursor;
     if (!fixed && !variadic && first < limit && source[first] == ')') return first + 1;
 
     long done = 0;
     while (!done) {
         if (count >= fixed + variadic) fail("wrong number of macro arguments");
+        while (previous < p) {
+            if (source[previous] == 10) line = line + 1;
+            previous = previous + 1;
+        }
+        args[count].line = line;
         args[count].begin = p;
         long depth = 0;
         long rest = variadic && count == fixed;
@@ -148,6 +156,7 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
     }
     if (count < fixed) fail("wrong number of macro arguments");
     if (variadic && count == fixed) {
+        args[count].line = line;
         args[count].begin = p - 1;
         args[count].end = p - 1;
         args[count].expanded_begin = -1;
@@ -164,8 +173,9 @@ void expand_argument(struct MacroArg *arg) {
     long save_line = scan_line;
     long save_input_line = input_line;
     long scratch = pp_size;
-    cursor = pp_source(source, arg->begin, arg->end);
-    limit = source_size - 1;
+    cursor = arg->begin;
+    limit = arg->end;
+    scan_line = arg->line;
     macro_floor = macro_depth;
     prescan_depth = prescan_depth + 1;
     scan_expanded();
@@ -375,6 +385,7 @@ void spanning_arguments(long id, long opening, struct MacroArg *args) {
     long saved = pp_size;
     long depth = 0;
     long p = opening;
+    long invocation = current_line();
     while (1) {
         long begin = p;
         while (p < limit) {
@@ -399,8 +410,15 @@ void spanning_arguments(long id, long opening, struct MacroArg *args) {
     long outer = limit;
     long joined = pp_source(pp_buffer, saved, pp_size);
     pp_size = saved;
+    long resume = cursor;
+    long line = scan_line;
+    cursor = joined;
+    scan_line = invocation;
+    if (macro_depth == macro_floor) scan_line = scan_line - splices_before(joined);
     limit = source_size - 1;
     if (read_macro_arguments(id, joined, args) < 0) fail("unterminated macro argument list");
+    cursor = resume;
+    scan_line = line;
     limit = outer;
 }
 
@@ -425,12 +443,47 @@ void push_macro(long id, long begin, long end) {
     if (macro_depth >= 128) fail("macro expansion depth exceeded");
     macro_active[id] = 1;
     macro_stack[macro_depth] = id;
+    macro_line[macro_depth] = scan_line;
     macro_cursor[macro_depth] = cursor;
     macro_limit[macro_depth] = limit;
     macro_depth = macro_depth + 1;
     cursor = begin;
     limit = end;
 }
+
+void byte_digits(long n);
+
+void expand_location(void) {
+    long saved = pp_size;
+    if (word("__LINE__")) {
+        token = NUM;
+        number = token_line;
+        literal_type = TY_INT;
+        byte_digits(number);
+    } else {
+        token = STR;
+        pp_char(34);
+        char *p = input_name;
+        while (*p) {
+            long c = *p & 255;
+            if (c == 34 || c == 92) pp_char(92);
+            if (c < 32 || c == 127) {
+                pp_char(92);
+                pp_char('0' + (c >> 6));
+                pp_char('0' + ((c >> 3) & 7));
+                c = '0' + (c & 7);
+            }
+            pp_char(c);
+            p = p + 1;
+        }
+        pp_char(34);
+    }
+    start = pp_source(pp_buffer, saved, pp_size);
+    length = pp_size - saved;
+    pp_size = saved;
+}
+
+long pragma_depth;
 
 void scan_expanded(void) {
     long gap = 0;
@@ -442,6 +495,23 @@ void scan_expanded(void) {
         scan_gap = gap;
         length = cursor - start;
         if (token != ID) return;
+        if (word("_Pragma")) {
+            if (pragma_depth == 128) fail("excessive _Pragma nesting");
+            pragma_depth = pragma_depth + 1;
+            scan_expanded();
+            if (token != '(') fail("expected '(' after _Pragma");
+            scan_expanded();
+            if (token != STR) fail("expected a string literal in _Pragma");
+            scan_expanded();
+            if (token != ')') fail("expected ')' after _Pragma");
+            pragma_depth = pragma_depth - 1;
+            continue;
+        }
+        if (location_macro(start, length)) {
+            expand_location();
+            return;
+        }
+        long invocation = token_line;
         long id = macro_lookup(start, length);
         if (!id || (pp_flags(source_flags, start) & 2)) return;
         if (macro_active[id]) {
@@ -460,6 +530,7 @@ void scan_expanded(void) {
             end = source_size - 1;
         }
         push_macro(id, begin, end);
+        scan_line = invocation;
     }
 }
 
@@ -504,7 +575,8 @@ long pp_expr(long min, long evaluate) {
         long parens = t == '(';
         if (parens) t = scan();
         if (t != ID) fail("expected a macro identifier");
-        a = macro_lookup(start, cursor - start) || probe_name(start, cursor - start);
+        a = macro_lookup(start, cursor - start) || probe_name(start, cursor - start) ||
+            location_macro(start, cursor - start);
         if (parens && scan() != ')') fail("expected ')' after defined");
         scan_expanded();
     } else if (op == NUM || op == ID) {
@@ -566,6 +638,38 @@ long directive_begin(void) {
     prescan_depth = 1;
     scan_expanded();
     return end;
+}
+
+void line_directive(void) {
+    in_line_directive = 1;
+    long end = directive_begin();
+    in_line_directive = 0;
+    if (token != NUM || number < 1 || number > 2147483647) fail("invalid #line number");
+    long i = 0;
+    while (i < length) {
+        if (!pp_digit(source[start + i])) fail("invalid #line number");
+        i = i + 1;
+    }
+    long line = number;
+    scan_expanded();
+    char *name = input_name;
+    if (token == STR) {
+        long p = start + 1;
+        long saved = pp_size;
+        while (p < start + length - 1) {
+            long c = escape(&p);
+            if (!c) fail("null character in #line filename");
+            pp_char(c);
+        }
+        name = source + pp_source(pp_buffer, saved, pp_size);
+        pp_size = saved;
+        scan_expanded();
+    }
+    if (token) fail("unexpected text after #line");
+    prescan_depth = 0;
+    limit = end;
+    input_name = name;
+    scan_line = line - 1 - splices_before(cursor);
 }
 
 long condition_value(void) {
@@ -697,6 +801,62 @@ void header_text(char *s) {
         pp_char(*s);
         s = s + 1;
     }
+}
+
+void two_digits(long n, long pad) {
+    pp_char(n < 10 ? pad : '0' + n / 10);
+    pp_char('0' + n % 10);
+}
+
+/* Generate the date and time once per compiler invocation, in UTC. */
+long predefined_text(void) {
+    header_text("#define __STDC__ 1\n#define __STDC_VERSION__ 202311L\n#define __STDC_HOSTED__ 0\n"
+        "#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n"
+        "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
+        "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
+    long now = syscall(201, 0, 0, 0);
+    if (now < 0 || now > 253402300799) {
+        header_text("#define __DATE__ \"??? ?? ????\"\n#define __TIME__ \"??:??:??\"\n");
+    } else {
+        long days = now / 86400;
+        long year = 1970;
+        long leap = 0;
+        while (1) {
+            leap = !(year % 4) && (year % 100 || !(year % 400));
+            if (days < 365 + leap) break;
+            days = days - 365 - leap;
+            year = year + 1;
+        }
+        long month = 0;
+        char *names = "JanFebMarAprMayJunJulAugSepOctNovDec";
+        while (1) {
+            long span = 31 - (month + (month >= 7)) % 2;
+            if (month == 1) span = 28 + leap;
+            if (days < span) break;
+            days = days - span;
+            month = month + 1;
+        }
+        header_text("#define __DATE__ \"");
+        long i = 0;
+        while (i < 3) {
+            pp_char(names[month * 3 + i]);
+            i = i + 1;
+        }
+        pp_char(' ');
+        two_digits(days + 1, ' ');
+        pp_char(' ');
+        byte_digits(year);
+        header_text("\"\n#define __TIME__ \"");
+        two_digits(now / 3600 % 24, '0');
+        pp_char(':');
+        two_digits(now / 60 % 60, '0');
+        pp_char(':');
+        two_digits(now % 60, '0');
+        header_text("\"\n");
+    }
+    long begin = pp_source(pp_buffer, 0, pp_size);
+    pp_size = 0;
+    return begin;
 }
 
 long expand_header(char *text) {

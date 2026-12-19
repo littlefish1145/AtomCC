@@ -2,6 +2,22 @@
 char source[1048576];
 long source_size;
 char *input_name;
+char *physical_name;
+long splice_count;
+int splice_position[65536];
+
+/* Splicing preserves token adjacency. Count removed newlines separately
+ * so line numbers still refer to the original physical source. */
+long splices_before(long pos) {
+    long low = 0;
+    long high = splice_count;
+    while (low < high) {
+        long mid = (low + high) / 2;
+        if (splice_position[mid] <= pos) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
 long input_line;
 long input_count;
 long input_devices[4096];
@@ -99,6 +115,9 @@ long read_input(char *path) {
             long next = r + 1;
             if (next < source_size && source[next] == 13) next = next + 1;
             if (next < source_size && source[next] == 10) {
+                if (splice_count == 65536) fail("line splice capacity exceeded");
+                splice_position[splice_count] = w;
+                splice_count = splice_count + 1;
                 r = next + 1;
                 continue;
             }

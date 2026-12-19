@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
     if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
     aggregate_size[0] = 32;
     aggregate_align[0] = 16;
+    long definitions = predefined_text();
+    long definitions_end = source_size - 1;
     pc = 232;
     if (libc_mode) pc = 344;
     i = 1;
@@ -51,12 +53,13 @@ int main(int argc, char **argv) {
             if (!dump_tokens && equal(argv[i], output)) fail("output path matches an input");
             macro_count = 0;
             parameter_used = 0;
-            char *defs = "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n";
-            cursor = pp_source(defs, 0, slen(defs));
-            limit = source_size - 1;
+            predefined_count = 0;
+            cursor = definitions;
+            limit = definitions_end;
             space();
-            input_name = argv[i];
-            scan_line = 1;
+            predefined_count = macro_count;
+            physical_name = input_name = argv[i];
+            scan_line = 1 - splice_count;
             input_line = 1;
             cursor = read_input(argv[i]);
             limit = source_size - 1;

@@ -960,6 +960,85 @@ SRC
     grep -Fx '1 two 3 4 5 6 7' "$work/libc-out" >/dev/null
 fi
 
+cat > "$work/where.h" <<'SRC'
+#line 90 "synthetic-header.h"
+static_assert(__LINE__ == 90);
+char header_file[] = __FILE__;
+#define HERE __LINE__
+SRC
+cat > "$work/where.c" <<'SRC'
+#define SET 008
+#define NAME "virtual/parent.c"
+#define S(x) #x
+#define STR(x) S(x)
+#define BOTH(x) __LINE__,x
+#if !defined(__LINE__) || !defined(__FILE__) || !defined(__DATE__) || !defined(__TIME__)
+#error missing location macros
+#endif
+#line SET NAME
+static_assert(__LINE__ == 8);
+#include "where.h"
+static_assert(HERE == 10);
+int pairs[] = { BOTH(
+    __LINE__
+), __LINE__, \
+   __LINE__ };
+#line 200
+char filename[] = __FILE__;
+char number_text[] = STR(HERE);
+#define IGNORE(x) _Pragma(#x)
+IGNORE(vendor test)
+#pragma vendor other
+#if __LINE__ != 205
+#error line mismatch
+#endif
+int same(char *x, char *y) { while (*x && *x == *y) { x++; y++; } return *x == *y; }
+int main(void) {
+    if (!same(filename, "virtual/parent.c") || !same(header_file, "synthetic-header.h")) return 1;
+    if (!same(number_text, "201")) return 2;
+    if (pairs[0]!=11 || pairs[1]!=12 || pairs[2]!=13 || pairs[3]!=14) return 3;
+    if (sizeof __DATE__ != 12 || sizeof __TIME__ != 9) return 4;
+    return 42;
+}
+SRC
+"$compiler" "$work/where.c" -o "$work/where"
+status_is 42 "$work/where"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/where.c" -o "$work/where-host"
+    status_is 42 "$work/where-host"
+fi
+cat > "$work/predefined.c" <<'SRC'
+#if __STDC__ != 1 || __STDC_VERSION__ != 202311L || __STDC_HOSTED__ != 0
+#error unexpected language profile
+#endif
+#ifndef __LINE__
+#error missing line
+#endif
+#ifdef __FILE__
+static_assert(sizeof(__FILE__) > 1);
+#endif
+int main(void) { return 42; }
+SRC
+"$compiler" "$work/predefined.c" -o "$work/predefined"
+status_is 42 "$work/predefined"
+printf '#line 700 "alias.c"\n#error intentional\n' > "$work/broken.c"
+reject 'alias.c:700:' "$work/broken.c"
+printf '#line 2147483647\n__LINE__\n' > "$work/max-line.c"
+"$compiler" -E "$work/max-line.c" > "$work/max-line.out"
+grep -Fw 2147483647 "$work/max-line.out" >/dev/null
+for n in 0 2147483648 12L 0x10; do
+    echo "#line $n" > "$work/broken.c"
+    reject 'invalid #line number' "$work/broken.c"
+done
+echo '#line 40 3' > "$work/broken.c"
+reject 'unexpected text after #line' "$work/broken.c"
+echo '#undef __FILE__' > "$work/broken.c"
+reject 'cannot undefine predefined macro' "$work/broken.c"
+echo '#define __LINE__ 4' > "$work/broken.c"
+reject 'cannot redefine predefined macro' "$work/broken.c"
+echo '_Pragma(12)' > "$work/broken.c"
+reject 'expected a string literal in _Pragma' "$work/broken.c"
+
 cat > "$work/splice.c" <<'SRC'
 #define CHECK(a,b) ((a) < \
 (b))
