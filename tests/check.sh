@@ -216,7 +216,7 @@ done
 "$compiler" --emit-ir "$work/c23.c" >"$work/ir"
 grep -F 'bin * : 2,2 -> constant' "$work/ir" >/dev/null
 grep -F 'bin * : 3,2 -> left' "$work/ir" >/dev/null
-grep -F 'bin + : 3,2 -> x64' "$work/ir" >/dev/null
+grep -F 'bin + : 3,2 -> imm8' "$work/ir" >/dev/null
 "$compiler" -O0 --emit-ir "$work/c23.c" >"$work/ir-o0"
 grep -F 'bin * : 3,2 -> x64' "$work/ir-o0" >/dev/null
 printf 'constexpr int n = 7; int main(void) { n = 8; return n; }\n' >"$work/broken.c"
@@ -894,5 +894,31 @@ done
 sed 's/$/\r/' "$work/splice.c" > "$work/crlf.c"
 "$compiler" "$work/crlf.c" -o "$work/crlf"
 status_is 42 "$work/crlf"
+
+cat > "$work/generic.c" <<'SRC'
+static_assert(_Generic(0, int: 1, default: 0));
+static_assert(_Generic(0L, default: 2, int: 3) == 2);
+int main(void) {
+    int x = 0;
+    unsigned u = 0;
+    long n = -128;
+    int y = 0;
+    _Generic(y++, default: y++, int: x, long: y++) = 40;
+    if (y) return 3;
+    if (x != 40 || (u - 1) < 127 || (x - 42) >= 0) return 1;
+    if (n != -128 || ((n & 127) | 3) != 3 || (n ^ -1) != 127) return 2;
+    return x + _Generic("a", char *: _Generic(u, unsigned: 2), default: x++);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/generic.c" -o "$work/generic"
+    status_is 42 "$work/generic"
+done
+echo 'int f(void){return _Generic(1, long: 0);}' > "$work/broken.c"
+reject 'no matching generic type' "$work/broken.c"
+echo 'int f(void){return _Generic(1, int: 0, signed int: 1);}' > "$work/broken.c"
+reject 'duplicate generic type' "$work/broken.c"
+echo 'int f(void){return _Generic(1, default: 0, default: 1);}' > "$work/broken.c"
+reject 'duplicate generic default' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"

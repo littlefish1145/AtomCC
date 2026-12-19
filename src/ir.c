@@ -6,6 +6,16 @@
  */
 long dump_ir;
 
+void comparison(long op, long uns) {
+    if (op == EQ) condition(0x94);
+    if (op == NE) condition(0x95);
+    if (op == '<') condition(0x9c - 10 * uns);
+    if (op == '>') condition(0x9f - 8 * uns);
+    if (op == LE) condition(0x9e - 8 * uns);
+    if (op == GE) condition(0x9d - 10 * uns);
+    result = TY_INT;
+}
+
 void lower_binary(long op, long lhs, long rhs) {
     if (aggregate(lhs) || aggregate(rhs)) fail("invalid aggregate operand");
     long pointer = lhs >= TY_POINTER || rhs >= TY_POINTER;
@@ -20,13 +30,7 @@ void lower_binary(long op, long lhs, long rhs) {
     }
     if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE) {
         bytes(0xc13948, 3);
-        if (op == EQ) condition(0x94);
-        if (op == NE) condition(0x95);
-        if (op == '<') condition(0x9c - 10 * uns);
-        if (op == '>') condition(0x9f - 8 * uns);
-        if (op == LE) condition(0x9e - 8 * uns);
-        if (op == GE) condition(0x9d - 10 * uns);
-        result = TY_INT;
+        comparison(op, uns);
         return;
     }
     if (pointer) {
@@ -199,6 +203,25 @@ void binary_ir(struct BinaryIR *inst) {
         return;
     }
 
+    /* Group 1 ALU extensions in x86 encoding order. */
+    char *ops = "+|  &-^";
+    long ext = 0;
+    while (ext < 7 && ops[ext] != op) ext = ext + 1;
+    if (optimize && (flags & 2) && b >= -128 && b <= 127 &&
+        lhs < TY_POINTER && lhs != TY_NULL && !aggregate(lhs) &&
+        (ext < 7 || precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
+        ir_record(inst, "imm8");
+        depth = depth - 1;
+        erase_code(inst->left_end);
+        if (width(common) == 8) byte(0x48);
+        byte(0x83);
+        byte(0xc0 + ext * 8);
+        byte(b);
+        result = common;
+        if (ext == 7) comparison(op, unsigned_type(common));
+        else if (common == TY_INT) normalize_type(common);
+        return;
+    }
     ir_record(inst, "x64");
     pop(0x59);
     lower_binary(op, lhs, rhs);

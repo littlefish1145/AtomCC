@@ -587,10 +587,80 @@ void function_address(long g) {
     else relocation(2, g, site);
 }
 
+/* Retain only the selected expression. A leading default is provisional. */
+void generic_selection(void) {
+    long base[7];
+    long seen[128];
+    long count = 0;
+    long matched = 0;
+    long fallback = 0;
+    expect('(');
+    mark_output(base);
+    expression(1);
+    rvalue();
+    long control = result;
+    discard_output(base);
+    expect(',');
+    do {
+        long take;
+        if (keyword("default")) {
+            if (fallback) fail("duplicate generic default");
+            fallback = 1;
+            take = !matched;
+        } else {
+            long t = type();
+            if (!width(t)) fail("incomplete generic type");
+            long i = 0;
+            while (i < count) {
+                if (compatible_type(t, seen[i])) fail("duplicate generic type");
+                i = i + 1;
+            }
+            if (count == 128) fail("too many generic associations");
+            seen[count] = t;
+            count = count + 1;
+            take = compatible_type(control, t);
+            if (take) {
+                if (matched) fail("ambiguous generic selection");
+                matched = 1;
+                discard_output(base);
+            }
+        }
+        expect(':');
+        if (take) expression(1);
+        else {
+            long mark[7];
+            mark_output(mark);
+            long t = result;
+            long lv = lvalue;
+            long size = array_size;
+            long addr = const_address;
+            long fix = const_fix;
+            long value = const_value;
+            long begin = constant_start;
+            long end = constant_end;
+            long imm = constant_value;
+            expression(1);
+            discard_output(mark);
+            result = t;
+            lvalue = lv;
+            array_size = size;
+            const_address = addr;
+            const_fix = fix;
+            const_value = value;
+            constant_start = begin;
+            constant_end = end;
+            constant_value = imm;
+        }
+    } while (accept(','));
+    expect(')');
+    if (!matched && !fallback) fail("no matching generic type");
+}
+
 void primary(void) {
     lvalue = 0;
     array_size = 0;
-    if (keyword("nullptr")) {
+    if (keyword("_Generic")) generic_selection();
+    else if (keyword("nullptr")) {
         immediate(0);
         result = TY_NULL;
     } else if (word("true") || word("false")) {
