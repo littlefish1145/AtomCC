@@ -2,7 +2,7 @@
 
 /* The supported data types have only INTEGER and MEMORY ABI classes. */
 struct Argument {
-    int words, staged, reg, stack;
+    int words, staged, reg, stack, align;
 };
 
 long arg_words(long t) {
@@ -67,7 +67,7 @@ void change_stack(long amount) {
 }
 
 /* Return the outgoing stack area in eightbytes, without alignment padding. */
-long place_arguments(struct Argument *args, long argc, long hidden) {
+long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long reg = hidden;
     long stack = 0;
     long i = 0;
@@ -78,11 +78,13 @@ long place_arguments(struct Argument *args, long argc, long hidden) {
             reg = reg + words;
         } else {
             args[i].reg = -1;
+            if (args[i].align > 8) stack = (stack + 1) & -2;
             args[i].stack = stack;
             stack = stack + words;
         }
         i = i + 1;
     }
+    if (gp) *gp = reg * 8;
     return stack;
 }
 
@@ -119,6 +121,10 @@ void stage_scalar(void) {
         pc = constant_start;
         byte(0x6a);
         byte(constant_value);
+    } else if (optimize && constant_end == pc && constant_value == (int)constant_value) {
+        pc = constant_start;
+        byte(0x68);
+        bytes(constant_value, 4);
     } else if (frame_load) {
         pc = address_start;
         frame_operand(0xff, 1, address_offset);
@@ -164,6 +170,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 words = arg_words(t);
                 stage_object(width(t), words);
             } else stage_scalar();
+            args[argc].align = alignment(t);
             args[argc].words = words;
             staged = staged + words;
             args[argc].staged = staged;
@@ -199,7 +206,7 @@ void call_signature(long symbol, long system_call, long signature) {
         out = depth & 1;
         change_stack(out * 8);
     } else {
-        long stack = place_arguments(args, argc, hidden);
+        long stack = place_arguments(args, argc, hidden, 0);
         out = stack + ((depth + stack) & 1);
         change_stack(out * 8);
 
@@ -255,15 +262,31 @@ void call_indirect(long signature) {
     call_signature(0, 0, signature);
 }
 
+long va_save;
+long va_stack;
+long va_gp;
+
 void save_parameters(long g) {
     struct Argument args[MAX_ARGS];
     long argc = signature_arity[g_signature[g] - TY_FUNCTION];
     long i = 0;
     while (i < argc) {
+        args[i].align = alignment(l_type[i + 1]);
         args[i].words = arg_words(l_type[i + 1]);
         i = i + 1;
     }
-    place_arguments(args, argc, aggregate(return_type) && width(return_type) > 16);
+    long hidden = aggregate(return_type) && width(return_type) > 16;
+    long stack = place_arguments(args, argc, hidden, &va_gp);
+    va_save = 0;
+    if (signature_variadic[g_signature[g] - TY_FUNCTION]) {
+        va_save = reserve_frame(TY_LONG, 6);
+        va_stack = 16 + stack * 8;
+        i = va_gp / 8;
+        while (i < 6) {
+            abi_mem(0x89, arg_reg(i), 8, 0, va_save + i * 8);
+            i = i + 1;
+        }
+    }
     i = 0;
     while (i < argc) {
         long slot = args[i].reg;
@@ -319,4 +342,67 @@ void finish_return(void) {
         abi_mem(0x8b, 0, 8, 0, return_slot);
         if (size > 8) abi_mem(0x8b, 2, 8, 0, return_slot + 8);
     }
+}
+
+void va_operand(void) {
+    expression(1);
+    rvalue();
+    if (result != TY_VA + TY_POINTER) fail("expected va_list");
+}
+
+/* SysV va_list: gp_offset, fp_offset, overflow_arg_area, reg_save_area. */
+void va_builtin(long op) {
+    expect('(');
+    va_operand();
+    long t = TY_VOID;
+    if (!op) {
+        if (!active_function || !va_save) fail("va_start requires a variadic function");
+        bytes(0xc18948, 3);
+        bytes(0x01c7, 2);
+        bytes(va_gp, 4);
+        bytes(0x0441c7, 3);
+        bytes(48, 4);
+        local_address(va_stack);
+        bytes(0x08418948, 4);
+        local_address(va_save);
+        bytes(0x10418948, 4);
+    } else {
+        expect(',');
+        if (op == 2) {
+            push();
+            va_operand();
+            pop(0x59);
+            copy_object(24);
+        } else {
+            t = type();
+            if (!width(t) || t == TY_VA) fail("invalid va_arg type");
+            long size = arg_words(t) * 8;
+            long done = 0;
+            bytes(0xc18948, 3);
+            if (size <= 16) {
+                bytes(0x018b, 2);
+                bytes(0xf883, 2);
+                byte(48 - size);
+                long overflow = jump(0x870f);
+                bytes(0x0183, 2);
+                byte(size);
+                bytes(0x10410348, 4);
+                done = jump(0xe9);
+                patch(overflow, pc);
+            }
+            bytes(0x08418b48, 4);
+            if (alignment(t) > 8) {
+                bytes(0x0fc08348, 4);
+                bytes(0xf0e08348, 4);
+                bytes(0x08418948, 4);
+            }
+            bytes(0x08418148, 4);
+            bytes(size, 4);
+            if (done) patch(done, pc);
+            if (!aggregate(t)) load_type(t);
+        }
+    }
+    expect(')');
+    result = t;
+    lvalue = 0;
 }

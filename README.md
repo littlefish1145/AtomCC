@@ -50,12 +50,12 @@ build/stage3 -lc program.c -o program
 - 支持用普通字符串初始化局部、全局及成员字符数组，支持相邻字面量拼接、八进制及十六进制字节转义。局部和全局字符数组可从字符串推导长度。
 - 支持普通枚举和 C23 固定底层类型枚举，包括命名和匿名枚举、固定底层类型的前置声明、作用域遮蔽、显式及递增枚举常量。枚举可用于数组长度、`switch`、指针和标量调用。可用 `alignof`／`_Alignof` 查询当前支持的完整对象类型。
 - 已实现受支持类型上的 `typeof` 和 `typeof_unqual`，部分整数常量表达式中的 `static_assert` 和 `_Static_assert`，以及 C23 的二进制字面量、数字分隔符、`true` 和 `false`。支持整数标量 `constexpr`、块作用域的 `auto` 推导、`nullptr` 和固定大小数组或标量的空初始化器 `{}`。
-- 支持双引号路径及展开为双引号路径的宏，可用于 `#include`、`#embed`、`__has_include` 和 `__has_embed`。嵌入支持 `limit`、`prefix`、`suffix`、`if_empty` 和三个标准状态宏。二进制资源按原始字节展开为十进制整数列表，受 1 MiB 共享源码缓冲区限制。尚不支持尖括号搜索和厂商扩展参数。
+- 支持双引号路径及展开为双引号路径的宏，可用于 `#include`、`#embed`、`__has_include` 和 `__has_embed`。嵌入支持 `limit`、`prefix`、`suffix`、`if_empty` 和三个标准状态宏。二进制资源按原始字节展开为十进制整数列表，受 1 MiB 共享源码缓冲区限制。尖括号形式目前仅支持内置的 `<stdarg.h>`，尚不支持通用系统头搜索和厂商扩展参数。
 - `__has_c_attribute` 可探测 `fallthrough`、`maybe_unused`、`deprecated`、`nodiscard` 和 `noreturn`。支持属性列表和带命名空间的未知属性跳过。基础警告覆盖弃用的全局标识符、直接调用语句丢弃返回值和不返回函数中的显式返回。尚未覆盖所有属性位置、诊断及控制流分析。
 - 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。支持 `#warning`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，诊断行号按拼接后的逻辑行计算。完整重扫描及 `__VA_OPT__` 与拼接组合仍待完善。
 - 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。复杂嵌套声明符仍待实现。
 - `-c` 生成包含符号表和 x86-64 重定位的 ELF64 `ET_REL`。已验证 GCC 与 AtomCC 双向调用，以及由系统链接器解析的函数、全局变量和字符串引用。
-- `-lc` 直接生成 Linux x86-64 glibc 的 ELF 解释器、动态表与函数重定位，适用于已声明且使用当前支持类型的函数。原生链接尚未加载外部目标文件、任意共享库或静态库。常规输出和自举版无需动态加载器。当前 AMD64 System V ABI 支持至多 16 个参数，涵盖整数、指针及由这些类型组成的聚合体。支持寄存器和栈传参、寄存器及隐藏指针返回，并可调用接收这些类型的外部变参函数。浮点 ABI 和 AtomCC 原生变参读取仍待实现。
+- `-lc` 直接生成 Linux x86-64 glibc 的 ELF 解释器、动态表与函数重定位，适用于已声明且使用当前支持类型的函数。原生链接尚未加载外部目标文件、任意共享库或静态库。常规输出和自举版无需动态加载器。当前 AMD64 System V ABI 支持至多 16 个参数，涵盖整数、指针及由这些类型组成的聚合体。支持寄存器和栈传参、寄存器及隐藏指针返回，并可调用接收这些类型的外部变参函数。内置 `<stdarg.h>` 支持 `va_list`、`va_start`（可省略最后一个具名参数）、`va_copy`、`va_arg` 和 `va_end`。可读取整数、指针和现有聚合体变参，支持仅含 `...` 的参数列表。已验证与 GCC 双向调用和向 glibc `vprintf` 转交参数。尚未实现浮点 ABI 和完整的数组类型 `va_list` 语义。
 - 支持 `_Generic` 的类型匹配、默认分支、嵌套选择和左值结果。控制表达式与未选分支不执行。每次选择最多列出 128 个类型，匹配范围受现有类型系统限制。
 - 二元表达式先生成带操作数类型和常量标记的 `struct BinaryIR` 流式记录，再做整数常量折叠、恒等式化简和 x86-64 降低。`--emit-ir` 将操作符、类型编号及去向打印到标准输出。去向 `constant` 表示已折叠，`left` 表示保留左操作数，`imm8` 表示使用 8 位立即数完成比较、加减或位运算，`x64` 表示正常降低。类型编号见 `src/atom.h`。诊断保留文件名和行号，`--tokens` 可以查看词法输出。
 - `-Oz`（默认）还启用短指令、字符串字面量合并、跳转优化和静态 ELF 紧凑布局。ELF 仍使用独立的 RX 和 RW 映射。`-O0` 关闭可选优化，静态断言和 `constexpr` 仍在编译期求值。
@@ -68,15 +68,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto`，去符号 | 67,664 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 104,167 |
-| AtomCC Stage 2，`-O0` | 206,527 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 26,500 |
+| AtomCC 宿主种子，`-Oz -flto`，去符号 | 71,760 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 106,463 |
+| AtomCC Stage 2，`-O0` | 211,111 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 27,240 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 50%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 25.9 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 50%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 26.6 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

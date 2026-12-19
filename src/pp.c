@@ -477,6 +477,17 @@ void byte_digits(long n) {
 
 /* Parameter token lists are expanded once, then replayed around raw bytes. */
 long resource(char *path, long embed, long probe, long run) {
+    if (!embed && token == '<') {
+        scan_expanded();
+        long first = start;
+        while (token && token != '>') scan_expanded();
+        if (!token) fail("unterminated header name");
+        long found = named(first, start - first, "stdarg.h");
+        if (!probe && !found) fail("unsupported system header");
+        path[0] = 0;
+        scan_expanded();
+        return found;
+    }
     if (token != STR) fail("expected a quoted include path");
     long name = start + 1;
     long len = length - 2;

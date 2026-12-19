@@ -171,6 +171,8 @@ void resolve_path(char *path, long name, long len) {
     path[prefix + len] = 0;
 }
 
+long pp_source(char *buffer, long begin, long end);
+
 void include_file(char *path) {
     long i = include_depth;
     parent_cursor[i] = cursor;
@@ -180,7 +182,16 @@ void include_file(char *path) {
     parent_cond_floor[i] = cond_floor;
     cond_floor = cond_depth;
     include_depth = i + 1;
-    cursor = read_input(path);
+    if (!path[0]) {
+        path = "<stdarg.h>";
+        char *header = "#ifndef __ATOM_STDARG\n#define __ATOM_STDARG\n"
+            "#define __STDC_VERSION_STDARG_H__ 202311L\n"
+            "typedef __builtin_va_list va_list;\n"
+            "#define va_start(ap,...) __builtin_va_start(ap)\n"
+            "#define va_arg __builtin_va_arg\n#define va_copy __builtin_va_copy\n"
+            "#define va_end(ap) ((void)(ap))\n#endif\n";
+        cursor = pp_source(header, 0, slen(header));
+    } else cursor = read_input(path);
     input_name = path;
     limit = source_size - 1;
     scan_line = 1;

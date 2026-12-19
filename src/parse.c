@@ -160,6 +160,7 @@ long bitint(long t) {
 }
 
 long width(long type) {
+    if (type == TY_VA) return 24;
     if (bitint(type)) {
         long n = (type - TY_BIT) >> 1;
         if (n <= 8) return 1;
@@ -181,6 +182,7 @@ long precision(long t) {
 }
 
 long alignment(long type) {
+    if (type == TY_VA) return 8;
     if (aggregate(type)) return aggregate_align[type - TY_AGGREGATE];
     return width(type);
 }
@@ -261,6 +263,7 @@ long integer_specifiers(void) {
 
 long alias_type(void) {
     if (token != ID) return 0;
+    if (word("__builtin_va_list")) return TY_VA;
     long l = local(start, length);
     if (l) {
         if (l_array[l] == -1) return l_type[l];
@@ -497,7 +500,7 @@ long parameter_type(void) {
     long len = declarator_length;
     if (declarator_count) t = t + TY_POINTER;
     if (!grouped && token == '(') t = prototype_signature(t);
-    if (function_type(t)) t = t + TY_POINTER;
+    if (function_type(t) || t == TY_VA) t = t + TY_POINTER;
     if (accept('[')) {
         if (token != ']') integer_constant();
         expect(']');
@@ -557,6 +560,10 @@ void load_type(long t) {
 }
 
 void rvalue(void) {
+    if (result == TY_VA) {
+        result = TY_VA + TY_POINTER;
+        lvalue = 0;
+    }
     if (function_type(result)) result = result + TY_POINTER;
     if (lvalue == 2) {
         erase_code(const_address);
@@ -570,7 +577,7 @@ void rvalue(void) {
 }
 
 void assignable(long to, long from) {
-    if (!width(to) || !width(from) || aggregate(to) || aggregate(from))
+    if (to == TY_VA || !width(to) || !width(from) || aggregate(to) || aggregate(from))
         fail("invalid scalar conversion");
 }
 
@@ -808,10 +815,15 @@ long string_data(void) {
     return offset;
 }
 
+void va_builtin(long op);
+
 void primary(void) {
     lvalue = 0;
     array_size = 0;
-    if (keyword("_Generic")) generic_selection();
+    if (keyword("__builtin_va_start")) va_builtin(0);
+    else if (keyword("__builtin_va_arg")) va_builtin(1);
+    else if (keyword("__builtin_va_copy")) va_builtin(2);
+    else if (keyword("_Generic")) generic_selection();
     else if (keyword("nullptr")) {
         immediate(0);
         result = TY_NULL;
@@ -1387,7 +1399,7 @@ long integer_fits(long value, long from, long to) {
 }
 
 long constexpr_value(long t) {
-    if (t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
+    if (t == TY_VA || t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
         fail("constexpr requires a supported integer type");
     if (empty_initializer()) return 0;
     long value = integer_constant();
@@ -1545,7 +1557,7 @@ long enum_specifier(void) {
     long base = 0;
     if (accept(':')) {
         base = type_specifier();
-        if (base == TY_NULL || base >= TY_BIT || !width(base))
+        if (base == TY_NULL || base >= TY_VA || !width(base))
             fail("enum requires an integer underlying type");
     }
     long definition = token == '{';
@@ -1829,7 +1841,7 @@ void initializer(long t, long count, long at) {
     }
     if (count) fail("array initializer requires braces");
     if (at >= data_base) {
-        if (aggregate(t)) fail("static aggregate initializer requires braces");
+        if (aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
         long callback = function_type(t - TY_POINTER);
         if (callback) {
             clear_data_fixes(at, 8);
@@ -2287,7 +2299,7 @@ long parameter_list(long t, long bind) {
 }
 
 long function(long g, long t, long previous) {
-    if (aggregate(t) && !width(t)) fail("incomplete function return type");
+    if (t == TY_VA || (aggregate(t) && !width(t))) fail("incomplete function return type");
     long tags = tag_count;
     tag_base = tags + 1;
     frame = 0;
@@ -2406,7 +2418,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 return 0;
             }
             if (!empty_initializer()) {
-                if (n || aggregate(t)) fail("static aggregate initializer requires braces");
+                if (n || aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
                 if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
                 else {
                     if (t == TY_NULL) fail("expected nullptr_t value");

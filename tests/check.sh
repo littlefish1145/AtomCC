@@ -886,6 +886,21 @@ SRC
     "$compiler" -lc "$work/native-libc.c" -o "$work/native-libc"
     status_is 42 "$work/native-libc" >"$work/libc-out"
     grep -Fx 'length: 3' "$work/libc-out" >/dev/null
+    cat >"$work/vprintf.c" <<'SRC'
+#include <stdarg.h>
+int vprintf(char *fmt,va_list ap);
+int emit(char *fmt,...) {
+    va_list ap;
+    va_start(ap);
+    int n=vprintf(fmt,ap);
+    va_end(ap);
+    return n;
+}
+int main(void){return emit("%d %s %ld %d %d %d %d\n",1,"two",3L,4,5,6,7);}
+SRC
+    "$compiler" -lc "$work/vprintf.c" -o "$work/vprintf"
+    status_is 16 "$work/vprintf" >"$work/libc-out"
+    grep -Fx '1 two 3 4 5 6 7' "$work/libc-out" >/dev/null
 fi
 
 cat > "$work/splice.c" <<'SRC'
@@ -1295,5 +1310,87 @@ if "${REFERENCE_CC:-cc}" -std=c2x -c "$work/bitcallee.c" -o "$work/ref.o" 2>/dev
     "${REFERENCE_CC:-cc}" -std=c2x "$work/bitcaller.c" "$work/atom.o" -o "$work/cross"
     status_is 42 "$work/cross"
 fi
+
+cat > "$work/va.c" <<'SRC'
+#include <stdarg.h>
+#include <stdarg.h>
+struct Pair { long a,b; };
+struct Large { long a,b,c; };
+struct Aligned { _Alignas(16) long x; long y; };
+long take(va_list ap) { return va_arg(ap,long); }
+long sum(int n,...) {
+    va_list ap,cp;
+    va_start(ap,n);
+    va_copy(cp,ap);
+    long total=0;
+    for(int i=0;i<n;i++) total+=take(ap);
+    if(va_arg(cp,long)!=1) return -1;
+    va_end(cp);
+    va_end(ap);
+    return total;
+}
+long pair(int a,int b,int c,int d,int e,...) {
+    va_list ap;
+    va_start(ap,e);
+    struct Pair p=va_arg(ap,struct Pair);
+    long val=va_arg(ap,long);
+    struct Large q=va_arg(ap,struct Large);
+    struct Aligned r=va_arg(ap,struct Aligned);
+    long *last=va_arg(ap,long *);
+    va_end(ap);
+    return p.a+p.b+val+q.c+r.y+*last;
+}
+SRC
+cat > "$work/va-main.c" <<'SRC'
+struct Pair { long a,b; };
+struct Large { long a,b,c; };
+struct Aligned { _Alignas(16) long x; long y; };
+long sum(int,...);
+long pair(int,int,int,int,int,...);
+int main(void) {
+    struct Pair p={12,10};
+    struct Large q={1,2,5};
+    struct Aligned r={1,2};
+    long last=3;
+    if(sum(8,1L,2L,3L,4L,5L,6L,7L,8L)!=36) return 1;
+    return pair(1,2,3,4,5,p,10L,q,r,&last);
+}
+SRC
+# The native driver shares tag definitions across its inputs.
+sed '/^struct /d' "$work/va-main.c" > "$work/va-driver.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/va.c" "$work/va-driver.c" -o "$work/var"
+    status_is 42 "$work/var"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/va.c" -o "$work/va.o"
+    "${REFERENCE_CC:-cc}" "$work/va-main.c" "$work/va.o" -o "$work/var"
+    status_is 42 "$work/var"
+    "$compiler" -c "$work/va-main.c" -o "$work/va-main.o"
+    "${REFERENCE_CC:-cc}" "$work/va.c" "$work/va-main.o" -o "$work/var"
+    status_is 42 "$work/var"
+fi
+cat > "$work/va23.c" <<'SRC'
+#if !__has_include(<stdarg.h>)
+#error missing stdarg
+#endif
+#include <stdarg.h>
+static_assert(sizeof(va_list) == 24);
+int first(...) {
+    va_list ap;
+    va_start(ap);
+    int value=va_arg(ap,int);
+    va_end(ap);
+    return value;
+}
+int main(void){return first((short)42);}
+SRC
+"$compiler" -E "$work/va23.c" > "$work/va23.i"
+"$compiler" "$work/va23.i" -o "$work/var"
+status_is 42 "$work/var"
+printf '#include <stdarg.h>\nvoid f(void){va_list ap; va_start(ap);}\n' >"$work/broken.c"
+reject 'va_start requires a variadic function' "$work/broken.c"
+printf '#include <stdarg.h>\nint f(int x){return va_arg(x,int);}\n' >"$work/broken.c"
+reject 'expected va_list' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"
