@@ -3,7 +3,7 @@ TCC ?= tcc
 XZ ?= xz
 CFLAGS ?= -Oz -flto -Wall -Wextra -Wpedantic
 SIZEFLAGS = -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections
-HEADERS = src/atom.h src/decimal_helpers.h src/decimal_runtime_text.h
+HEADERS = src/atom.h src/decimal_helpers.h src/decimal_runtime_text.h src/header_text.h
 SOURCES = src/core.c src/decimal_engine.c src/decimal_helpers.c src/lex.c src/pp.c src/x64.c src/parse.c src/abi.c src/ir.c src/opt.c src/dynamic.c src/elf.c src/object.c src/runtime.c src/main.c
 
 .PHONY: all test sanitize bootstrap size dist clean

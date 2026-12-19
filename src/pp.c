@@ -916,9 +916,15 @@ long predefined_text(void) {
         "#define __DEC128_MAX__ 9.999999999999999999999999999999999E6144DL\n"
         "#define __DEC128_EPSILON__ 1E-33DL\n"
         "#define __DEC128_SUBNORMAL_MIN__ 0.000000000000000000000000000000001E-6143DL\n"
-        "#define __STDC_NO_THREADS__ 1\n"
         "#define __STDC_UTF_8__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
         "#define __STDC_ISO_10646__ 201706L\n"
+        "#define __STDC_IEC_60559_BFP__ 201404L\n"
+        "#define __STDC_IEC_559__ 1\n#define __STDC_IEC_559_COMPLEX__ 1\n"
+        "#define __STDC_IEC_60559_COMPLEX__ 201404L\n"
+        "#define __DECIMAL_DIG__ 21\n"
+        "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
+        "#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__\n"
+        "#define __FLOAT_WORD_ORDER__ __ORDER_LITTLE_ENDIAN__\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     long now = syscall(201, 0, 0, 0);

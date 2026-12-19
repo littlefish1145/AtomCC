@@ -4,6 +4,7 @@
 #define ST_STATIC 1
 #define ST_EXTERN 2
 #define ST_REGISTER 4
+extern long libc_mode;
 
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
 
@@ -2593,10 +2594,17 @@ void relocation(long kind, long symbol, long site) {
 void object_address(long symbol, long address) {
     if (!object_mode) {
         if (symbol > 0) {
-            bytes(0x058d48, 3);
-            long site = pc;
-            bytes(0, 4);
-            relocation(26, symbol, site);
+            if (libc_mode) {
+                bytes(0x058d48, 3);
+                long site = pc;
+                bytes(0, 4);
+                relocation(26, symbol, site);
+            } else {
+                byte(0xb8);
+                long site = pc;
+                bytes(0, 4);
+                relocation(24, symbol, site);
+            }
             return;
         }
         if (optimize && address >= data_base && address < bss_base) {
@@ -3182,6 +3190,16 @@ void setjmp_builtin(long kind) {
     array_size = 0;
 }
 
+void unreachable_builtin(void) {
+    expect('(');
+    expect(')');
+    bytes(0x0b0f, 2);
+    result = TY_VOID;
+    lvalue = 0;
+    register_lvalue = 0;
+    array_size = 0;
+}
+
 void type_bits_builtin(void) {
     expect('(');
     long mark[7];
@@ -3298,6 +3316,7 @@ void primary(void) {
     else if (keyword("__atom_ckd_mul")) ckd_builtin(2);
     else if (keyword("__func__") && active_function) func_name_expression();
     else if (keyword("__builtin_complex")) builtin_complex();
+    else if (keyword("__builtin_unreachable")) unreachable_builtin();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
     else if (keyword("__atom_cx_conj")) cx_conj_builtin();

@@ -48,7 +48,7 @@ void write_elf(char *path) {
     if (libc_mode) import_stub(0);
     long i = 0;
     while (i < fix_count) {
-        if (fix_kind[i] == 5) {
+        if (fix_kind[i] == 5 || fix_kind[i] == 24) {
             i = i + 1;
             continue;
         }
@@ -216,6 +216,17 @@ void write_elf(char *path) {
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 5) put(code, fix_site[i], fix_symbol[i] + data_bias, 4);
+        if (fix_kind[i] == 24) {
+            long dg = fix_symbol[i];
+            if (!global_value_defined(dg) || g_kind[dg] == GLOBAL_FUNCTION) {
+                say(2, "undefined object: ");
+                write_all(2, source + g_name[dg], g_len[dg]);
+                say(2, "\n");
+                fail("unresolved internal object address");
+            }
+            long target = g_address[dg] >= bss_base ? g_address[dg] : g_address[dg] + data_bias;
+            put(code, fix_site[i], target, 4);
+        }
         if (fix_kind[i] == 26) {
             long dg = fix_symbol[i];
             if (global_value_defined(dg) && g_kind[dg] != GLOBAL_FUNCTION) {

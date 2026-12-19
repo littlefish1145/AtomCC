@@ -3351,6 +3351,7 @@ int main(void) {
     if ((unsigned)stdc_bit_floor(0x1000U) != 0x1000U || (unsigned)stdc_bit_ceil(5U) != 8U) return 10;
     alignas(16) int aligned = 4;
     if (((unsigned long)&aligned & 15) != 0) return 11;
+    if (__STDC_IEC_60559_COMPLEX__ != 201404L) return 12;
     return 42;
 }
 SRC
@@ -3455,6 +3456,44 @@ SRC
         "$compiler" "$mode" -lc "$work/libc.c" -o "$work/libc-test"
         status_is 42 "$work/libc-test" >"$work/libc-out"
         grep -Fx 'stdio ok' "$work/libc-out" >/dev/null
+    done
+    cat > "$work/libc-c23.c" <<'SRC'
+#include <stddef.h>
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+static int choose(int x) {
+    if (x == 1) return 10;
+    unreachable();
+}
+int main(void) {
+    if (choose(1) != 10) return 1;
+    if (fmaximum(2.0, 3.0) != 3.0 || fminimum(2.0, 3.0) != 2.0) return 2;
+    if (fmaximumf(2.0f, 3.0f) != 3.0f || fminimuml(2.0L, 3.0L) != 2.0L) return 3;
+    if (fmaximum_num(1.0, 4.0) != 4.0 || fminimum_mag(-5.0, 3.0) != 3.0) return 4;
+    if (sinpi(0.5) != 1.0 || cospi(0.0) != 1.0 || tanpi(0.0) != 0.0) return 5;
+    if (asinpi(1.0) != 0.5 || acospi(1.0) != 0.0 || atan2pi(0.0, 1.0) != 0.0) return 6;
+    if (roundeven(2.5) != 2.0 || roundeven(3.5) != 4.0) return 7;
+    if (!(nextup(1.0) > 1.0) || !(nextdown(1.0) < 1.0)) return 8;
+    if (!issubnormal(0x1p-1030) || issubnormal(1.0)) return 9;
+    char *d = strdup("abc");
+    if (!d || strcmp(d, "abc") != 0) return 10;
+    free(d);
+    char *e = strndup("abcdef", 3);
+    if (!e || strcmp(e, "abc") != 0) return 11;
+    free(e);
+    char dst[8] = {0};
+    char *end = memccpy(dst, "xyz", 'y', 3);
+    if (!end || dst[0] != 'x' || dst[1] != 'y' || dst[2] != 0) return 12;
+    puts("c23 ok");
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -lc "$work/libc-c23.c" -o "$work/libc-c23"
+        status_is 42 "$work/libc-c23" >"$work/libc-c23-out"
+        grep -Fx 'c23 ok' "$work/libc-c23-out" >/dev/null
     done
 fi
 cat > "$work/broken.c" <<'SRC'

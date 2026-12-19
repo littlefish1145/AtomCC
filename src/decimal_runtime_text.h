@@ -1,1494 +1,511 @@
 /* Generated from decimal_engine.c and decimal_runtime_wrappers.c. */
 #ifndef ATOMCC_DECIMAL_RUNTIME_TEXT_H
 #define ATOMCC_DECIMAL_RUNTIME_TEXT_H
-char decimal_engine_src_0[] =
-    "/* Shared IEEE 754-2008 BID decimal engine for constants and runtime helpers. */\n"
-    "\n"
-    "struct __atom_dec {\n"
-    "    int sign;\n"
-    "    int kind; /* 0 finite, 1 infinity, 2 quiet NaN, 3 signaling NaN */\n"
-    "    int exp;\n"
-    "    int len;\n"
-    "    unsigned char d[12200]; /* little-endian decimal digits */\n"
-    "};\n"
-    "\n"
-    "void __atom_dec_muldigits(unsigned char *d, int *plen, unsigned long mul) {\n"
-    "    unsigned long carry = 0;\n"
-    "    int len = *plen;\n"
-    "    int i = 0;\n"
-    "    while (i < len) {\n"
-    "        unsigned long v = (unsigned long)d[i] * mul + carry;\n"
-    "        d[i] = (unsigned char)(v % 10);\n"
-    "        carry = v / 10;\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    while (carry && len < 12190) {\n"
-    "        d[len] = (unsigned char)(carry % 10);\n"
-    "        carry = carry / 10;\n"
-    "        len = len + 1;\n"
-    "    }\n"
-    "    *plen = len;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_prec(int k) {\n"
-    "    if (k == 0) return 7;\n"
-    "    if (k == 1) return 16;\n"
-    "    return 34;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_qmin(int k) {\n"
-    "    if (k == 0) return -101;\n"
-    "    if (k == 1) return -398;\n"
-    "    return -6176;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_qmax(int k) {\n"
-    "    if (k == 0) return 90;\n"
-    "    if (k == 1) return 369;\n"
-    "    return 6111;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_bias(int k) {\n"
-    "    if (k == 0) return 101;\n"
-    "    if (k == 1) return 398;\n"
-    "    return 6176;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_trim(struct __atom_dec *x) {\n"
-    "    while (x->len > 0 && x->d[x->len - 1] == 0) x->len = x->len - 1;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_copy(struct __atom_dec *dst, struct __atom_dec *src) {\n"
-    "    dst->sign = src->sign;\n"
-    "    dst->kind = src->kind;\n"
-    "    dst->exp = src->exp;\n"
-    "    dst->len = src->len;\n"
-    "    int i = 0;\n"
-    "    while (i < src->len) {\n"
-    "        dst->d[i] = src->d[i];\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_limbs_to_digits(unsigned int *l, struct __atom_dec *x) {\n"
-    "    x->len = 0;\n"
-    "    while (l[0] || l[1] || l[2] || l[3]) {\n"
-    "        unsigned long rem = 0;\n"
-    "        int i = 3;\n"
-    "        while (i >= 0) {\n"
-    "            unsigned long v = (rem << 32) | (unsigned long)l[i];\n"
-    "            l[i] = (unsigned int)(v / 10);\n"
-    "            rem = v % 10;\n"
-    "            i = i - 1;\n"
-    "        }\n"
-    "        if (x->len < 176) {\n"
-    "            x->d[x->len] = (unsigned char)rem;\n"
-    "            x->len = x->len + 1;\n"
-    "        }\n"
-    "    }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_digits_to_limbs(struct __atom_dec *x, unsigned int *l) {\n"
-    "    l[0] = 0;\n"
-    "    l[1] = 0;\n"
-    "    l[2] = 0;\n"
-    "    l[3] = 0;\n"
-    "    int i = x->len - 1;\n"
-    "    while (i >= 0) {\n"
-    "        unsigned long carry = x->d[i];\n"
-    "        int j = 0;\n"
-    "        while (j < 4) {\n"
-    "            unsigned long v = (unsigned long)l[j] * 10 + carry;\n"
-    "            l[j] = (unsigned int)(v & 0xffffffffUL);\n"
-    "            carry = v >> 32;\n"
-    "            j = j + 1;\n"
-    "        }\n"
-    "        i = i - 1;\n"
-    "    }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_decode(int k, unsigned long hi, unsigned long lo, struct __atom_dec *x) {\n"
-    "    x->sign = 0;\n"
-    "    x->kind = 0;\n"
-    "    x->exp = 0;\n"
-    "    x->len = 0;\n"
-    "    unsigned long u = lo;\n"
-    "    unsigned long h = hi;\n"
-    "    int comb = 0;\n"
-    "    int sign = 0;\n"
-    "    unsigned int l[4];\n"
-    "    l[0] = 0;\n"
-    "    l[1] = 0;\n"
-    "    l[2] = 0;\n";
-char decimal_engine_src_1[] =
-    "    l[3] = 0;\n"
-    "    if (k == 0) {\n"
-    "        u = lo & 0xffffffffUL;\n"
-    "        sign = (int)((u >> 31) & 1);\n"
-    "        comb = (int)((u >> 26) & 31);\n"
-    "        x->sign = sign;\n"
-    "        if (comb == 30) {\n"
-    "            x->kind = 1;\n"
-    "            return;\n"
-    "        }\n"
-    "        if (comb == 31) {\n"
-    "            x->kind = (u & 0x02000000UL) ? 3 : 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        unsigned long c;\n"
-    "        unsigned long e;\n"
-    "        if ((u & 0x60000000UL) == 0x60000000UL) {\n"
-    "            e = (u >> 21) & 255;\n"
-    "            c = (1UL << 23) | (u & ((1UL << 21) - 1));\n"
-    "        } else {\n"
-    "            e = (u >> 23) & 255;\n"
-    "            c = u & ((1UL << 23) - 1);\n"
-    "        }\n"
-    "        l[0] = (unsigned int)(c & 0xffffffffUL);\n"
-    "        x->exp = (int)e - 101;\n"
-    "    } else if (k == 1) {\n"
-    "        sign = (int)((u >> 63) & 1);\n"
-    "        comb = (int)((u >> 58) & 31);\n"
-    "        x->sign = sign;\n"
-    "        if (comb == 30) {\n"
-    "            x->kind = 1;\n"
-    "            return;\n"
-    "        }\n"
-    "        if (comb == 31) {\n"
-    "            x->kind = (u & 0x0200000000000000UL) ? 3 : 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        unsigned long c;\n"
-    "        unsigned long e;\n"
-    "        if ((u & 0x6000000000000000UL) == 0x6000000000000000UL) {\n"
-    "            e = (u >> 51) & 1023;\n"
-    "            c = (1UL << 53) | (u & ((1UL << 51) - 1));\n"
-    "        } else {\n"
-    "            e = (u >> 53) & 1023;\n"
-    "            c = u & ((1UL << 53) - 1);\n"
-    "        }\n"
-    "        l[0] = (unsigned int)(c & 0xffffffffUL);\n"
-    "        l[1] = (unsigned int)(c >> 32);\n"
-    "        x->exp = (int)e - 398;\n"
-    "    } else {\n"
-    "        sign = (int)((h >> 63) & 1);\n"
-    "        comb = (int)((h >> 58) & 31);\n"
-    "        x->sign = sign;\n"
-    "        if (comb == 30) {\n"
-    "            x->kind = 1;\n"
-    "            return;\n"
-    "        }\n"
-    "        if (comb == 31) {\n"
-    "            x->kind = (h & 0x0200000000000000UL) ? 3 : 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        unsigned long e = (h >> 49) & 16383;\n"
-    "        unsigned long chi = h & ((1UL << 49) - 1);\n"
-    "        l[0] = (unsigned int)(lo & 0xffffffffUL);\n"
-    "        l[1] = (unsigned int)(lo >> 32);\n"
-    "        l[2] = (unsigned int)(chi & 0xffffffffUL);\n"
-    "        l[3] = (unsigned int)(chi >> 32);\n"
-    "        x->exp = (int)e - 6176;\n"
-    "    }\n"
-    "    __atom_dec_limbs_to_digits(l, x);\n"
-    "    if (x->len > __atom_dec_prec(k)) x->len = 0;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_encode(int k, struct __atom_dec *x, unsigned long *hi, unsigned long *lo) {\n"
-    "    unsigned long sign = x->sign ? 1UL : 0UL;\n"
-    "    *hi = 0;\n"
-    "    *lo = 0;\n"
-    "    if (x->kind != 0) {\n"
-    "        unsigned long top;\n"
-    "        if (x->kind == 1) top = 0x7800000000000000UL;\n"
-    "        else if (x->kind == 2) top = 0x7c00000000000000UL;\n"
-    "        else top = 0x7e00000000000000UL;\n"
-    "        if (k == 0) *lo = (sign << 31) | (top >> 32);\n"
-    "        else if (k == 1) *lo = (sign << 63) | top;\n"
-    "        else {\n"
-    "            *hi = (sign << 63) | top;\n"
-    "            *lo = 0;\n"
-    "        }\n"
-    "        return;\n"
-    "    }\n"
-    "    unsigned int l[4];\n"
-    "    __atom_dec_digits_to_limbs(x, l);\n"
-    "    int e;\n"
-    "    if (k == 0) {\n"
-    "        unsigned long c = (unsigned long)l[0];\n";
-char decimal_engine_src_2[] =
-    "        e = x->exp + 101;\n"
-    "        unsigned long u = sign << 31;\n"
-    "        if (c >= (1UL << 23)) u = u | 0x60000000UL | (((unsigned long)e & 255) << 21) | (c & ((1UL << 21) - 1));\n"
-    "        else u = u | (((unsigned long)e & 255) << 23) | c;\n"
-    "        *lo = u & 0xffffffffUL;\n"
-    "    } else if (k == 1) {\n"
-    "        unsigned long c = ((unsigned long)l[1] << 32) | (unsigned long)l[0];\n"
-    "        e = x->exp + 398;\n"
-    "        unsigned long u = sign << 63;\n"
-    "        if (c >= (1UL << 53)) u = u | 0x6000000000000000UL | (((unsigned long)e & 1023) << 51) | (c & ((1UL << 51) - 1));\n"
-    "        else u = u | (((unsigned long)e & 1023) << 53) | c;\n"
-    "        *lo = u;\n"
-    "    } else {\n"
-    "        unsigned long chi = ((unsigned long)l[3] << 32) | (unsigned long)l[2];\n"
-    "        unsigned long clo = ((unsigned long)l[1] << 32) | (unsigned long)l[0];\n"
-    "        e = x->exp + 6176;\n"
-    "        *hi = (sign << 63) | (((unsigned long)e & 16383) << 49) | chi;\n"
-    "        *lo = clo;\n"
-    "    }\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_cmpmag(struct __atom_dec *a, struct __atom_dec *b) {\n"
-    "    if (a->len != b->len) return a->len < b->len ? -1 : 1;\n"
-    "    int i = a->len - 1;\n"
-    "    while (i >= 0) {\n"
-    "        if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;\n"
-    "        i = i - 1;\n"
-    "    }\n"
-    "    return 0;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_addmag(struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    int n = a->len > b->len ? a->len : b->len;\n"
-    "    int carry = 0;\n"
-    "    int i = 0;\n"
-    "    while (i < n || carry) {\n"
-    "        int v = carry;\n"
-    "        if (i < a->len) v = v + a->d[i];\n"
-    "        if (i < b->len) v = v + b->d[i];\n"
-    "        r->d[i] = (unsigned char)(v % 10);\n"
-    "        carry = v / 10;\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    r->len = i;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->sign = 0;\n"
-    "}\n"
-    "\n"
-    "/* Requires |a| >= |b|. */\n"
-    "void __atom_dec_submag(struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    int borrow = 0;\n"
-    "    int i = 0;\n"
-    "    while (i < a->len) {\n"
-    "        int v = a->d[i] - borrow;\n"
-    "        if (i < b->len) v = v - b->d[i];\n"
-    "        if (v < 0) {\n"
-    "            v = v + 10;\n"
-    "            borrow = 1;\n"
-    "        } else borrow = 0;\n"
-    "        r->d[i] = (unsigned char)v;\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    r->len = a->len;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->sign = 0;\n"
-    "    __atom_dec_trim(r);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_mulmag(struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    int n = a->len + b->len + 2;\n"
-    "    if (n > 176) n = 176;\n"
-    "    int i = 0;\n"
-    "    while (i < n) {\n"
-    "        r->d[i] = 0;\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    r->len = n;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->sign = 0;\n"
-    "    i = 0;\n"
-    "    while (i < a->len) {\n"
-    "        int carry = 0;\n"
-    "        int j = 0;\n"
-    "        while (j < b->len) {\n"
-    "            int pos = i + j;\n"
-    "            if (pos < 176) {\n"
-    "                int v = (int)r->d[pos] + (int)a->d[i] * (int)b->d[j] + carry;\n"
-    "                r->d[pos] = (unsigned char)(v % 10);\n"
-    "                carry = v / 10;\n"
-    "            }\n"
-    "            j = j + 1;\n"
-    "        }\n"
-    "        int k = i + b->len;\n";
-char decimal_engine_src_3[] =
-    "        while (carry && k < 176) {\n"
-    "            int v = (int)r->d[k] + carry;\n"
-    "            r->d[k] = (unsigned char)(v % 10);\n"
-    "            carry = v / 10;\n"
-    "            k = k + 1;\n"
-    "        }\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    __atom_dec_trim(r);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {\n"
-    "    if (x->kind != 0) return;\n"
-    "    int p = __atom_dec_prec(k);\n"
-    "    int qmin = __atom_dec_qmin(k);\n"
-    "    int qmax = __atom_dec_qmax(k);\n"
-    "    __atom_dec_trim(x);\n"
-    "    while (x->len > 0) {\n"
-    "        int drop = 0;\n"
-    "        if (x->len > p) drop = x->len - p;\n"
-    "        if (x->exp < qmin && qmin - x->exp > drop) drop = qmin - x->exp;\n"
-    "        if (!drop) break;\n"
-    "        if (drop >= x->len) {\n"
-    "            int rdigit = 0;\n"
-    "            int tail = sticky;\n"
-    "            int i;\n"
-    "            if (drop == x->len) {\n"
-    "                rdigit = (int)x->d[x->len - 1];\n"
-    "                i = 0;\n"
-    "                while (i < x->len - 1) {\n"
-    "                    if (x->d[i]) tail = 1;\n"
-    "                    i = i + 1;\n"
-    "                }\n"
-    "            }\n"
-    "            x->len = 0;\n"
-    "            x->exp = x->exp + drop;\n"
-    "            sticky = 0;\n"
-    "            if (rdigit > 5 || (rdigit == 5 && tail)) {\n"
-    "                x->len = 1;\n"
-    "                x->d[0] = 1;\n"
-    "            }\n"
-    "        } else {\n"
-    "            int rdigit = (int)x->d[drop - 1];\n"
-    "            int tail = sticky;\n"
-    "            int i = 0;\n"
-    "            while (i < drop - 1) {\n"
-    "                if (x->d[i]) tail = 1;\n"
-    "                i = i + 1;\n"
-    "            }\n"
-    "            int odd = (int)x->d[drop] & 1;\n"
-    "            int up = 0;\n"
-    "            if (rdigit > 5 || (rdigit == 5 && (tail || odd))) up = 1;\n"
-    "            i = 0;\n"
-    "            while (i < x->len - drop) {\n"
-    "                x->d[i] = x->d[i + drop];\n"
-    "                i = i + 1;\n"
-    "            }\n"
-    "            x->len = x->len - drop;\n"
-    "            x->exp = x->exp + drop;\n"
-    "            sticky = 0;\n"
-    "            if (up) {\n"
-    "                i = 0;\n"
-    "                while (i < x->len) {\n"
-    "                    if (x->d[i] < 9) {\n"
-    "                        x->d[i] = (unsigned char)(x->d[i] + 1);\n"
-    "                        break;\n"
-    "                    }\n"
-    "                    x->d[i] = 0;\n"
-    "                    i = i + 1;\n"
-    "                }\n"
-    "                if (i == x->len) {\n"
-    "                    x->d[x->len] = 1;\n"
-    "                    x->len = x->len + 1;\n"
-    "                }\n"
-    "            }\n"
-    "        }\n"
-    "    }\n"
-    "    if (x->len == 0) {\n"
-    "        if (x->exp < qmin) x->exp = qmin;\n"
-    "        if (x->exp > qmax) x->exp = qmax;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (x->exp > qmax) {\n"
-    "        while (x->exp > qmax && x->len < p) {\n"
-    "            int i = x->len - 1;\n"
-    "            while (i >= 0) {\n"
-    "                x->d[i + 1] = x->d[i];\n"
-    "                i = i - 1;\n"
-    "            }\n"
-    "            x->d[0] = 0;\n"
-    "            x->len = x->len + 1;\n"
-    "            x->exp = x->exp - 1;\n"
-    "        }\n"
-    "        if (x->exp > qmax) {\n"
-    "            x->kind = 1;\n"
-    "            x->len = 0;\n"
-    "            x->exp = 0;\n"
-    "        }\n"
-    "    }\n"
-    "}\n"
-    "\n";
-char decimal_engine_src_4[] =
-    "void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    r->sign = 0;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->len = 0;\n"
-    "    if (a->kind >= 2 || b->kind >= 2) {\n"
-    "        r->kind = 2;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (a->kind == 1 || b->kind == 1) {\n"
-    "        if (a->kind == 1 && b->kind == 1 && a->sign != b->sign) {\n"
-    "            r->kind = 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        r->kind = 1;\n"
-    "        r->sign = a->kind == 1 ? a->sign : b->sign;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (a->len == 0 && b->len == 0) {\n"
-    "        r->exp = a->exp < b->exp ? a->exp : b->exp;\n"
-    "        r->sign = a->sign == b->sign ? a->sign : 0;\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    struct __atom_dec aa;\n"
-    "    struct __atom_dec bb;\n"
-    "    __atom_dec_copy(&aa, a);\n"
-    "    __atom_dec_copy(&bb, b);\n"
-    "    __atom_dec_trim(&aa);\n"
-    "    __atom_dec_trim(&bb);\n"
-    "    if (aa.len == 0) {\n"
-    "        __atom_dec_copy(r, &bb);\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    if (bb.len == 0) {\n"
-    "        __atom_dec_copy(r, &aa);\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    int q = aa.exp < bb.exp ? aa.exp : bb.exp;\n"
-    "    int diff = aa.exp - bb.exp;\n"
-    "    if (diff > 110 || diff < -110) {\n"
-    "        if (diff > 0) __atom_dec_copy(r, &aa);\n"
-    "        else __atom_dec_copy(r, &bb);\n"
-    "        int p = __atom_dec_prec(k);\n"
-    "        while (r->len > 0 && r->len < p) {\n"
-    "            int i = r->len - 1;\n"
-    "            while (i >= 0) {\n"
-    "                r->d[i + 1] = r->d[i];\n"
-    "                i = i - 1;\n"
-    "            }\n"
-    "            r->d[0] = 0;\n"
-    "            r->len = r->len + 1;\n"
-    "            r->exp = r->exp - 1;\n"
-    "        }\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    if (diff > 0) {\n"
-    "        int n = aa.len + diff;\n"
-    "        if (n > 170) n = 170;\n"
-    "        if (n > aa.len) {\n"
-    "            int i = aa.len - 1;\n"
-    "            while (i >= 0) {\n"
-    "                aa.d[i + diff] = aa.d[i];\n"
-    "                i = i - 1;\n"
-    "            }\n"
-    "            i = 0;\n"
-    "            while (i < diff && i < 170) {\n"
-    "                aa.d[i] = 0;\n"
-    "                i = i + 1;\n"
-    "            }\n"
-    "            aa.len = n;\n"
-    "        }\n"
-    "    } else if (diff < 0) {\n"
-    "        int d = -diff;\n"
-    "        int n = bb.len + d;\n"
-    "        if (n > 170) n = 170;\n"
-    "        if (n > bb.len) {\n"
-    "            int i = bb.len - 1;\n"
-    "            while (i >= 0) {\n"
-    "                bb.d[i + d] = bb.d[i];\n"
-    "                i = i - 1;\n"
-    "            }\n"
-    "            i = 0;\n"
-    "            while (i < d && i < 170) {\n"
-    "                bb.d[i] = 0;\n"
-    "                i = i + 1;\n"
-    "            }\n"
-    "            bb.len = n;\n"
-    "        }\n"
-    "    }\n"
-    "    aa.exp = q;\n"
-    "    bb.exp = q;\n"
-    "    if (aa.sign == bb.sign) {\n"
-    "        __atom_dec_addmag(&aa, &bb, r);\n"
-    "        r->sign = aa.sign;\n"
-    "    } else {\n"
-    "        int c = __atom_dec_cmpmag(&aa, &bb);\n"
-    "        if (c >= 0) {\n"
-    "            __atom_dec_submag(&aa, &bb, r);\n"
-    "            r->sign = aa.sign;\n"
-    "        } else {\n"
-    "            __atom_dec_submag(&bb, &aa, r);\n";
-char decimal_engine_src_5[] =
-    "            r->sign = bb.sign;\n"
-    "        }\n"
-    "        if (r->len == 0) r->sign = 0;\n"
-    "    }\n"
-    "    r->exp = q;\n"
-    "    __atom_dec_finish(k, r, 0);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_neg(struct __atom_dec *x) {\n"
-    "    if (x->kind == 0 || x->kind == 1) x->sign = !x->sign;\n"
-    "    else x->sign = !x->sign;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_sub(int k, struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    struct __atom_dec bb;\n"
-    "    __atom_dec_copy(&bb, b);\n"
-    "    __atom_dec_neg(&bb);\n"
-    "    __atom_dec_add(k, a, &bb, r);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_mul(int k, struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    r->sign = 0;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->len = 0;\n"
-    "    if (a->kind >= 2 || b->kind >= 2) {\n"
-    "        r->kind = 2;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (a->kind == 1 || b->kind == 1) {\n"
-    "        if ((a->kind == 0 && a->len == 0) || (b->kind == 0 && b->len == 0)) {\n"
-    "            r->kind = 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        r->kind = 1;\n"
-    "        r->sign = a->sign ^ b->sign;\n"
-    "        return;\n"
-    "    }\n"
-    "    r->sign = a->sign ^ b->sign;\n"
-    "    if (a->len == 0 || b->len == 0) {\n"
-    "        r->exp = a->exp + b->exp;\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    __atom_dec_mulmag(a, b, r);\n"
-    "    r->sign = a->sign ^ b->sign;\n"
-    "    r->exp = a->exp + b->exp;\n"
-    "    __atom_dec_finish(k, r, 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_cmp(struct __atom_dec *a, struct __atom_dec *b) {\n"
-    "    if (a->kind >= 2 || b->kind >= 2) return 2;\n"
-    "    if (a->kind == 1 || b->kind == 1) {\n"
-    "        if (a->kind == 1 && b->kind == 1) {\n"
-    "            if (a->sign == b->sign) return 0;\n"
-    "            return a->sign ? -1 : 1;\n"
-    "        }\n"
-    "        if (a->kind == 1) return a->sign ? -1 : 1;\n"
-    "        return b->sign ? 1 : -1;\n"
-    "    }\n"
-    "    int az = a->len == 0;\n"
-    "    int bz = b->len == 0;\n"
-    "    if (az && bz) return 0;\n"
-    "    if (a->sign != b->sign) return a->sign ? -1 : 1;\n"
-    "    if (az) return a->sign ? 1 : -1;\n"
-    "    if (bz) return b->sign ? -1 : 1;\n"
-    "    int ea = a->exp + a->len - 1;\n"
-    "    int eb = b->exp + b->len - 1;\n"
-    "    int res = 0;\n"
-    "    if (ea != eb) res = ea < eb ? -1 : 1;\n"
-    "    else {\n"
-    "        int n = a->len > b->len ? a->len : b->len;\n"
-    "        int i = 0;\n"
-    "        while (i < n) {\n"
-    "            int da = i < a->len ? a->d[a->len - 1 - i] : 0;\n"
-    "            int db = i < b->len ? b->d[b->len - 1 - i] : 0;\n"
-    "            if (da != db) {\n"
-    "                res = da < db ? -1 : 1;\n"
-    "                break;\n"
-    "            }\n"
-    "            i = i + 1;\n"
-    "        }\n"
-    "    }\n"
-    "    if (a->sign) res = -res;\n"
-    "    return res;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_div(int k, struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {\n"
-    "    r->sign = 0;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->len = 0;\n"
-    "    if (a->kind >= 2 || b->kind >= 2) {\n"
-    "        r->kind = 2;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (a->kind == 1) {\n"
-    "        if (b->kind == 1) {\n"
-    "            r->kind = 2;\n"
-    "            return;\n"
-    "        }\n"
-    "        r->kind = 1;\n"
-    "        r->sign = a->sign ^ b->sign;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (b->kind == 1) {\n";
-char decimal_engine_src_6[] =
-    "        r->sign = a->sign ^ b->sign;\n"
-    "        return;\n"
-    "    }\n"
-    "    r->sign = a->sign ^ b->sign;\n"
-    "    if (b->len == 0) {\n"
-    "        if (a->len == 0) r->kind = 2;\n"
-    "        else r->kind = 1;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (a->len == 0) {\n"
-    "        r->exp = a->exp - b->exp;\n"
-    "        __atom_dec_finish(k, r, 0);\n"
-    "        return;\n"
-    "    }\n"
-    "    int p = __atom_dec_prec(k);\n"
-    "    struct __atom_dec rem;\n"
-    "    struct __atom_dec div;\n"
-    "    __atom_dec_copy(&div, b);\n"
-    "    __atom_dec_trim(&div);\n"
-    "    rem.len = 0;\n"
-    "    rem.kind = 0;\n"
-    "    rem.sign = 0;\n"
-    "    rem.exp = 0;\n"
-    "    unsigned char qdig[180];\n"
-    "    int qn = 0;\n"
-    "    int z = 0;\n"
-    "    int ai = a->len - 1;\n"
-    "    int sig = 0;\n"
-    "    int sticky = 0;\n"
-    "    int steps = 0;\n"
-    "    while (steps < 175) {\n"
-    "        int digit = 0;\n"
-    "        if (ai >= 0) digit = a->d[ai];\n"
-    "        else z = z + 1;\n"
-    "        /* rem = rem * 10 + digit */\n"
-    "        int carry = digit;\n"
-    "        int i = 0;\n"
-    "        while (i < rem.len || carry) {\n"
-    "            int v = carry;\n"
-    "            if (i < rem.len) v = v + (int)rem.d[i] * 10;\n"
-    "            rem.d[i] = (unsigned char)(v % 10);\n"
-    "            carry = v / 10;\n"
-    "            i = i + 1;\n"
-    "        }\n"
-    "        rem.len = i;\n"
-    "        __atom_dec_trim(&rem);\n"
-    "        int qd = 0;\n"
-    "        while (__atom_dec_cmpmag(&rem, &div) >= 0) {\n"
-    "            __atom_dec_submag(&rem, &div, &rem);\n"
-    "            qd = qd + 1;\n"
-    "        }\n"
-    "        if (sig || qd) {\n"
-    "            sig = 1;\n"
-    "            if (qn < 176) {\n"
-    "                qdig[qn] = (unsigned char)qd;\n"
-    "                qn = qn + 1;\n"
-    "            }\n"
-    "        }\n"
-    "        if (ai >= 0) ai = ai - 1;\n"
-    "        steps = steps + 1;\n"
-    "        if (rem.len == 0 && ai < 0) {\n"
-    "            sticky = 0;\n"
-    "            break;\n"
-    "        }\n"
-    "        if (sig && qn >= p + 3) {\n"
-    "            if (rem.len != 0 || ai >= 0) sticky = 1;\n"
-    "            break;\n"
-    "        }\n"
-    "        if (ai < 0 && sig && qn == 0 && z > 150) break;\n"
-    "    }\n"
-    "    r->len = qn;\n"
-    "    int i = 0;\n"
-    "    while (i < qn) {\n"
-    "        r->d[qn - 1 - i] = qdig[i];\n"
-    "        i = i + 1;\n"
-    "    }\n"
-    "    r->exp = a->exp - b->exp - z;\n"
-    "    __atom_dec_finish(k, r, sticky);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_zero(struct __atom_dec *x) {\n"
-    "    x->sign = 0;\n"
-    "    x->kind = 0;\n"
-    "    x->exp = 0;\n"
-    "    x->len = 0;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_from_uint(int k, unsigned long v, struct __atom_dec *r) {\n"
-    "    r->sign = 0;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->len = 0;\n"
-    "    while (v) {\n"
-    "        r->d[r->len] = (unsigned char)(v % 10);\n"
-    "        r->len = r->len + 1;\n"
-    "        v = v / 10;\n"
-    "        if (r->len >= 170) break;\n"
-    "    }\n"
-    "    __atom_dec_finish(k, r, 0);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_from_sint(int k, long v, struct __atom_dec *r) {\n"
-    "    unsigned long m;\n"
-    "    int sign = 0;\n"
-    "    if (v < 0) {\n"
-    "        sign = 1;\n"
-    "        m = (unsigned long)(-(v + 1));\n"
-    "        m = m + 1;\n"
-    "    } else m = (unsigned long)v;\n"
-    "    __atom_dec_from_uint(k, m, r);\n"
-    "    r->sign = sign;\n"
-    "}\n"
-    "\n"
-    "unsigned long __atom_dec_to_uint(int k, struct __atom_dec *x) {\n"
-    "    (void)k;\n"
-    "    if (x->kind != 0 || x->len == 0) return 0;\n";
-char decimal_engine_src_7[] =
-    "    struct __atom_dec t;\n"
-    "    __atom_dec_copy(&t, x);\n"
-    "    __atom_dec_trim(&t);\n"
-    "    if (t.exp < 0) {\n"
-    "        int drop = -t.exp;\n"
-    "        if (drop >= t.len) return 0;\n"
-    "        int i = 0;\n"
-    "        while (i < t.len - drop) {\n"
-    "            t.d[i] = t.d[i + drop];\n"
-    "            i = i + 1;\n"
-    "        }\n"
-    "        t.len = t.len - drop;\n"
-    "        t.exp = 0;\n"
-    "    }\n"
-    "    unsigned long v = 0;\n"
-    "    int i = t.len - 1;\n"
-    "    while (i >= 0) {\n"
-    "        v = v * 10 + (unsigned long)t.d[i];\n"
-    "        i = i - 1;\n"
-    "    }\n"
-    "    while (t.exp > 0) {\n"
-    "        if (v == 0) break;\n"
-    "        v = v * 10;\n"
-    "        t.exp = t.exp - 1;\n"
-    "    }\n"
-    "    return v;\n"
-    "}\n"
-    "\n"
-    "long __atom_dec_to_sint(int k, struct __atom_dec *x) {\n"
-    "    unsigned long m = __atom_dec_to_uint(k, x);\n"
-    "    if (x->kind == 0 && x->sign) m = 0UL - m;\n"
-    "    return (long)m;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_truth(struct __atom_dec *x) {\n"
-    "    if (x->kind != 0) return 1;\n"
-    "    return x->len != 0;\n"
-    "}\n"
-    "\n"
-    "unsigned long __atom_dec_ld_bits_hi(long double v) {\n"
-    "    union { long double f; unsigned long w[2]; } u;\n"
-    "    u.f = v;\n"
-    "    return u.w[1];\n"
-    "}\n"
-    "\n"
-    "unsigned long __atom_dec_ld_bits_lo(long double v) {\n"
-    "    union { long double f; unsigned long w[2]; } u;\n"
-    "    u.f = v;\n"
-    "    return u.w[0];\n"
-    "}\n"
-    "\n"
-    "long double __atom_dec_ld_from_bits(unsigned long hi, unsigned long lo) {\n"
-    "    union { long double f; unsigned long w[2]; } u;\n"
-    "    u.w[0] = lo;\n"
-    "    u.w[1] = hi;\n"
-    "    return u.f;\n"
-    "}\n"
-    "\n"
-    "long double __atom_dec_p10(int bit) {\n"
-    "    if (bit == 0) return 1e1L;\n"
-    "    if (bit == 1) return 1e2L;\n"
-    "    if (bit == 2) return 1e4L;\n"
-    "    if (bit == 3) return 1e8L;\n"
-    "    if (bit == 4) return 1e16L;\n"
-    "    if (bit == 5) return 1e32L;\n"
-    "    if (bit == 6) return 1e64L;\n"
-    "    if (bit == 7) return 1e128L;\n"
-    "    if (bit == 8) return 1e256L;\n"
-    "    if (bit == 9) return 1e512L;\n"
-    "    if (bit == 10) return 1e1024L;\n"
-    "    if (bit == 11) return 1e2048L;\n"
-    "    return 1e4096L;\n"
-    "}\n"
-    "\n"
-    "long double __atom_dec_to_ld(int k, struct __atom_dec *x) {\n"
-    "    (void)k;\n"
-    "    if (x->kind == 1) {\n"
-    "        unsigned long hi = 0x7fffUL | (x->sign ? 0x8000UL : 0);\n"
-    "        return __atom_dec_ld_from_bits(hi, 0x8000000000000000UL);\n"
-    "    }\n"
-    "    if (x->kind >= 2) {\n"
-    "        unsigned long hi = 0x7fffUL | (x->sign ? 0x8000UL : 0);\n"
-    "        return __atom_dec_ld_from_bits(hi, 0xc000000000000000UL);\n"
-    "    }\n"
-    "    if (x->len == 0) {\n"
-    "        if (x->sign) return __atom_dec_ld_from_bits(0x8000UL, 0);\n"
-    "        return 0.0L;\n"
-    "    }\n"
-    "    long double v = 0.0L;\n"
-    "    int i = x->len - 1;\n"
-    "    while (i >= 0) {\n"
-    "        v = v * 10.0L + (long double)x->d[i];\n"
-    "        i = i - 1;\n"
-    "    }\n"
-    "    int e = x->exp;\n"
-    "    int b = 0;\n"
-    "    if (e >= 0) {\n"
-    "        while (e) {\n"
-    "            if (e & 1) v = v * __atom_dec_p10(b);\n"
-    "            e = e >> 1;\n"
-    "            b = b + 1;\n"
-    "        }\n"
-    "    } else {\n"
-    "        e = -e;\n"
-    "        while (e) {\n"
-    "            if (e & 1) v = v / __atom_dec_p10(b);\n"
-    "            e = e >> 1;\n"
-    "            b = b + 1;\n"
-    "        }\n"
-    "    }\n"
-    "    if (x->sign) v = -v;\n"
-    "    return v;\n"
-    "}\n"
-    "\n";
-char decimal_engine_src_8[] =
-    "double __atom_dec_to_double(int k, struct __atom_dec *x) {\n"
-    "    return (double)__atom_dec_to_ld(k, x);\n"
-    "}\n"
-    "\n"
-    "float __atom_dec_to_float(int k, struct __atom_dec *x) {\n"
-    "    return (float)__atom_dec_to_ld(k, x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_from_ld(int k, long double v, struct __atom_dec *r) {\n"
-    "    unsigned long hi = __atom_dec_ld_bits_hi(v);\n"
-    "    unsigned long lo = __atom_dec_ld_bits_lo(v);\n"
-    "    int sign = (int)((hi >> 15) & 1);\n"
-    "    int efield = (int)(hi & 0x7fffUL);\n"
-    "    r->sign = sign;\n"
-    "    r->kind = 0;\n"
-    "    r->exp = 0;\n"
-    "    r->len = 0;\n"
-    "    if (efield == 0x7fff) {\n"
-    "        if (lo == 0x8000000000000000UL) r->kind = 1;\n"
-    "        else r->kind = 2;\n"
-    "        return;\n"
-    "    }\n"
-    "    if (efield == 0 && lo == 0) return;\n"
-    "    unsigned long m = lo;\n"
-    "    int e2;\n"
-    "    if (efield == 0) e2 = -16445;\n"
-    "    else e2 = efield - 16446;\n"
-    "    int len = 0;\n"
-    "    while (m) {\n"
-    "        r->d[len] = (unsigned char)(m % 10);\n"
-    "        m = m / 10;\n"
-    "        len = len + 1;\n"
-    "    }\n"
-    "    int de = 0;\n"
-    "    if (e2 > 0) {\n"
-    "        while (e2 >= 29) {\n"
-    "            __atom_dec_muldigits(r->d, &len, 536870912UL);\n"
-    "            e2 = e2 - 29;\n"
-    "        }\n"
-    "        if (e2 > 0) __atom_dec_muldigits(r->d, &len, 1UL << e2);\n"
-    "    } else if (e2 < 0) {\n"
-    "        int n = -e2;\n"
-    "        while (n >= 13) {\n"
-    "            __atom_dec_muldigits(r->d, &len, 1220703125UL);\n"
-    "            n = n - 13;\n"
-    "        }\n"
-    "        unsigned long p5 = 1;\n"
-    "        while (n > 0) {\n"
-    "            p5 = p5 * 5;\n"
-    "            n = n - 1;\n"
-    "        }\n"
-    "        if (p5 > 1) __atom_dec_muldigits(r->d, &len, p5);\n"
-    "        de = e2;\n"
-    "    }\n"
-    "    r->len = len;\n"
-    "    r->exp = de;\n"
-    "    __atom_dec_finish(k, r, 0);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_from_double(int k, double v, struct __atom_dec *r) {\n"
-    "    __atom_dec_from_ld(k, (long double)v, r);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_from_float(int k, float v, struct __atom_dec *r) {\n"
-    "    __atom_dec_from_ld(k, (long double)v, r);\n"
-    "}\n";
-#define DECIMAL_ENGINE_PARTS 9
-char *decimal_engine_part(long i) {
-    if (i == 0) return decimal_engine_src_0;
-    if (i == 1) return decimal_engine_src_1;
-    if (i == 2) return decimal_engine_src_2;
-    if (i == 3) return decimal_engine_src_3;
-    if (i == 4) return decimal_engine_src_4;
-    if (i == 5) return decimal_engine_src_5;
-    if (i == 6) return decimal_engine_src_6;
-    if (i == 7) return decimal_engine_src_7;
-    if (i == 8) return decimal_engine_src_8;
-    return 0;
-}
-char decimal_wrapper_src_0[] =
-    "void __atom_dec_add32(unsigned int *a, unsigned int *b, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    __atom_dec_add(0, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_sub32(unsigned int *a, unsigned int *b, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    __atom_dec_sub(0, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_mul32(unsigned int *a, unsigned int *b, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    __atom_dec_mul(0, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_div32(unsigned int *a, unsigned int *b, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    __atom_dec_div(0, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_eq32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_ne32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c != 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_lt32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == -1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_gt32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_le32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == -1 || c == 0);\n"
-    "}\n"
-    "\n";
-char decimal_wrapper_src_1[] =
-    "int __atom_dec_ge32(unsigned int *a, unsigned int *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*b), &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == 1 || c == 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_truth32(unsigned int *a) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    return __atom_dec_truth(&x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_inc32(unsigned int *a, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_from_sint(0, 1, &one);\n"
-    "    __atom_dec_add(0, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_dec32(unsigned int *a, unsigned int *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_from_sint(0, 1, &one);\n"
-    "    __atom_dec_sub(0, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &r, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_add64(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    __atom_dec_add(1, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_sub64(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    __atom_dec_sub(1, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_mul64(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    __atom_dec_mul(1, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_div64(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    __atom_dec_div(1, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_eq64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_ne64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n";
-char decimal_wrapper_src_2[] =
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c != 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_lt64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == -1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_gt64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_le64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == -1 || c == 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_ge64(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_decode(1, 0, *b, &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == 1 || c == 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_truth64(unsigned long *a) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    return __atom_dec_truth(&x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_inc64(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_from_sint(1, 1, &one);\n"
-    "    __atom_dec_add(1, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_dec64(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_from_sint(1, 1, &one);\n"
-    "    __atom_dec_sub(1, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &r, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_add128(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    __atom_dec_add(2, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_sub128(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    __atom_dec_sub(2, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_mul128(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    __atom_dec_mul(2, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n";
-char decimal_wrapper_src_3[] =
-    "void __atom_dec_div128(unsigned long *a, unsigned long *b, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    __atom_dec_div(2, &x, &y, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_eq128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_ne128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c != 0;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_lt128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == -1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_gt128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return c == 1;\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_le128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == -1 || c == 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_ge128(unsigned long *a, unsigned long *b) {\n"
-    "    struct __atom_dec x; struct __atom_dec y; int c;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_decode(2, b[1], b[0], &y);\n"
-    "    c = __atom_dec_cmp(&x, &y);\n"
-    "    return (c == 1 || c == 0);\n"
-    "}\n"
-    "\n"
-    "int __atom_dec_truth128(unsigned long *a) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    return __atom_dec_truth(&x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_inc128(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_from_sint(2, 1, &one);\n"
-    "    __atom_dec_add(2, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_dec128(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; struct __atom_dec one; struct __atom_dec r;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_from_sint(2, 1, &one);\n"
-    "    __atom_dec_sub(2, &x, &one, &r);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &r, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c32_64(unsigned int *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_finish(1, &x, 0);\n";
-char decimal_wrapper_src_4[] =
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c32_128(unsigned int *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    __atom_dec_finish(2, &x, 0);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c64_32(unsigned long *a, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_finish(0, &x, 0);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c64_128(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    __atom_dec_finish(2, &x, 0);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c128_32(unsigned long *a, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_finish(0, &x, 0);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_c128_64(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    __atom_dec_finish(1, &x, 0);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_i2d32(long v, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_sint(0, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_u2d32(unsigned long v, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_uint(0, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_i2d64(long v, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_sint(1, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_u2d64(unsigned long v, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_uint(1, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_i2d128(long v, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_sint(2, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_u2d128(unsigned long v, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_uint(2, v, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_f2d32(unsigned int bits, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned int u; float f; } v; v.u = bits;\n"
-    "    __atom_dec_from_float(0, v.f, &x);\n";
-char decimal_wrapper_src_5[] =
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_d2d32(unsigned long bits, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned long u; double f; } v; v.u = bits;\n"
-    "    __atom_dec_from_double(0, v.f, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_l2d32(long double *src, unsigned int *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_ld(0, *src, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(0, &x, &hi, &lo); *z = (unsigned int)lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_f2d64(unsigned int bits, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned int u; float f; } v; v.u = bits;\n"
-    "    __atom_dec_from_float(1, v.f, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_d2d64(unsigned long bits, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned long u; double f; } v; v.u = bits;\n"
-    "    __atom_dec_from_double(1, v.f, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_l2d64(long double *src, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_ld(1, *src, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(1, &x, &hi, &lo); *z = lo; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_f2d128(unsigned int bits, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned int u; float f; } v; v.u = bits;\n"
-    "    __atom_dec_from_float(2, v.f, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_d2d128(unsigned long bits, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    union { unsigned long u; double f; } v; v.u = bits;\n"
-    "    __atom_dec_from_double(2, v.f, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_l2d128(long double *src, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_from_ld(2, *src, &x);\n"
-    "    { unsigned long hi; unsigned long lo; __atom_dec_encode(2, &x, &hi, &lo); z[0] = lo; z[1] = hi; }\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_32tof(unsigned int *a, unsigned int *z) {\n"
-    "    struct __atom_dec x; union { unsigned int u; float f; } v;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    v.f = __atom_dec_to_float(0, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_32tod(unsigned int *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; union { unsigned long u; double f; } v;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    v.f = __atom_dec_to_double(0, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_32told(unsigned int *a, long double *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    *z = __atom_dec_to_ld(0, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_32toi(unsigned int *a, long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n";
-char decimal_wrapper_src_6[] =
-    "    *z = __atom_dec_to_sint(0, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_32tou(unsigned int *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(0, 0, (unsigned long)(*a), &x);\n"
-    "    *z = __atom_dec_to_uint(0, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_64tof(unsigned long *a, unsigned int *z) {\n"
-    "    struct __atom_dec x; union { unsigned int u; float f; } v;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    v.f = __atom_dec_to_float(1, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_64tod(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; union { unsigned long u; double f; } v;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    v.f = __atom_dec_to_double(1, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_64told(unsigned long *a, long double *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    *z = __atom_dec_to_ld(1, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_64toi(unsigned long *a, long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    *z = __atom_dec_to_sint(1, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_64tou(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(1, 0, *a, &x);\n"
-    "    *z = __atom_dec_to_uint(1, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_128tof(unsigned long *a, unsigned int *z) {\n"
-    "    struct __atom_dec x; union { unsigned int u; float f; } v;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    v.f = __atom_dec_to_float(2, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_128tod(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x; union { unsigned long u; double f; } v;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    v.f = __atom_dec_to_double(2, &x); *z = v.u;\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_128told(unsigned long *a, long double *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    *z = __atom_dec_to_ld(2, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_128toi(unsigned long *a, long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    *z = __atom_dec_to_sint(2, &x);\n"
-    "}\n"
-    "\n"
-    "void __atom_dec_128tou(unsigned long *a, unsigned long *z) {\n"
-    "    struct __atom_dec x;\n"
-    "    __atom_dec_decode(2, a[1], a[0], &x);\n"
-    "    *z = __atom_dec_to_uint(2, &x);\n"
-    "}\n";
-#define DECIMAL_WRAPPER_PARTS 7
-char *decimal_wrapper_part(long i) {
-    if (i == 0) return decimal_wrapper_src_0;
-    if (i == 1) return decimal_wrapper_src_1;
-    if (i == 2) return decimal_wrapper_src_2;
-    if (i == 3) return decimal_wrapper_src_3;
-    if (i == 4) return decimal_wrapper_src_4;
-    if (i == 5) return decimal_wrapper_src_5;
-    if (i == 6) return decimal_wrapper_src_6;
-    return 0;
-}
+#define DECIMAL_RUNTIME_COMPRESSED_LEN 8060
+unsigned char decimal_runtime_compressed[8060] = {
+    95,47,42,32,83,104,97,114,101,100,32,73,69,69,69,32,
+    55,53,52,45,50,48,48,56,32,66,73,68,32,100,101,99,
+    105,109,97,108,32,101,110,103,105,110,101,32,102,111,114,32,
+    99,111,110,115,116,97,110,116,115,32,97,110,100,32,114,117,
+    110,116,105,109,101,32,104,101,108,112,101,114,115,46,32,42,
+    47,10,10,115,116,114,117,99,116,32,95,95,97,116,111,109,
+    95,128,68,0,3,32,123,10,32,128,1,0,8,105,110,116,
+    32,115,105,103,110,59,134,14,0,5,107,105,110,100,59,32,
+    128,130,0,10,48,32,102,105,110,105,116,101,44,32,49,128,
+    39,0,130,12,0,16,121,44,32,50,32,113,117,105,101,116,
+    32,78,97,78,44,32,51,130,60,0,4,97,108,105,110,103,
+    129,17,0,129,106,0,133,85,0,2,101,120,112,135,84,0,
+    1,108,101,132,97,0,1,117,110,129,109,0,128,216,0,0,
+    99,128,223,0,4,32,100,91,49,50,128,216,0,0,93,130,
+    111,0,12,108,105,116,116,108,101,45,101,110,100,105,97,110,
+    134,230,0,3,100,105,103,105,128,216,0,128,195,0,7,125,
+    59,10,10,118,111,105,100,136,196,0,3,95,109,117,108,131,
+    33,0,0,40,139,89,0,2,42,100,44,130,218,0,1,42,
+    112,128,122,0,0,44,135,118,0,1,108,111,128,169,0,128,
+    53,0,0,41,132,254,0,139,25,0,8,99,97,114,114,121,
+    32,61,32,48,138,185,0,128,17,0,130,71,0,135,34,1,
+    0,105,135,36,0,9,119,104,105,108,101,32,40,105,32,60,
+    129,228,0,133,87,0,143,91,0,0,118,128,87,0,135,164,
+    0,129,135,0,6,41,100,91,105,93,32,42,129,142,0,1,
+    32,43,131,123,0,131,132,1,129,150,1,130,28,0,137,50,
+    0,129,47,1,8,41,40,118,32,37,32,49,48,41,135,40,
+    0,133,178,0,2,118,32,47,128,25,0,135,64,0,129,162,
+    0,0,105,128,87,0,0,49,131,215,1,0,125,137,172,0,
+    131,230,0,1,38,38,130,220,0,6,60,32,49,50,49,57,
+    48,137,185,0,1,100,91,128,174,1,145,126,0,131,31,1,
+    148,130,0,131,60,1,139,134,0,131,61,1,129,67,1,140,
+    138,0,130,151,1,131,27,0,4,59,10,125,10,10,129,133,
+    2,136,214,1,4,112,114,101,99,40,130,139,2,133,168,1,
+    6,105,102,32,40,107,32,61,128,155,1,9,41,32,114,101,
+    116,117,114,110,32,55,132,178,2,133,26,0,0,49,134,26,
+    0,1,49,54,131,205,2,132,41,0,1,51,52,145,100,0,
+    3,113,109,105,110,158,100,0,2,45,49,48,132,66,1,144,
+    103,0,3,45,51,57,56,138,105,0,3,45,54,49,55,128,
+    123,0,145,108,0,1,97,120,158,208,0,0,57,133,118,2,
+    143,209,0,2,51,54,57,138,210,0,2,54,49,49,128,217,
+    1,143,56,1,3,98,105,97,115,158,56,1,153,211,0,141,
+    210,0,134,209,0,141,120,3,4,116,114,105,109,40,143,83,
+    4,1,42,120,133,89,3,132,24,3,2,120,45,62,129,66,
+    3,0,62,128,76,4,128,113,2,128,14,0,1,100,91,132,
+    19,0,2,45,32,49,128,226,2,130,209,1,132,37,0,0,
+    61,133,9,0,128,27,0,146,117,0,3,99,111,112,121,145,
+    117,0,4,100,115,116,44,32,144,141,0,2,115,114,99,133,
+    232,3,128,35,0,1,45,62,129,231,4,128,222,3,128,23,
+    0,131,12,0,131,243,4,130,27,0,129,244,4,133,27,0,
+    130,0,5,135,54,0,128,200,4,133,53,0,134,211,4,130,
+    79,0,131,27,4,130,78,0,160,30,4,133,40,0,138,106,
+    3,129,150,0,132,235,3,130,150,0,129,19,4,152,197,3,
+    144,137,1,8,108,105,109,98,115,95,116,111,95,141,7,5,
+    130,254,4,0,108,146,24,1,134,165,1,134,121,1,139,205,
+    4,9,108,91,48,93,32,124,124,32,108,91,128,163,1,130,
+    8,0,0,50,132,16,0,1,51,93,151,226,4,2,114,101,
+    109,135,59,5,137,42,5,0,51,135,215,4,134,46,5,0,
+    62,130,202,3,135,45,5,148,49,5,129,84,0,7,60,60,
+    32,51,50,41,32,124,141,63,5,0,108,138,44,1,130,111,
+    4,141,53,5,128,220,6,129,52,5,129,27,5,136,52,5,
+    131,27,4,129,173,0,131,79,5,139,69,0,131,58,5,130,
+    131,2,133,202,5,131,62,5,133,135,4,132,211,2,128,57,
+    5,1,55,54,141,195,0,136,225,2,144,191,5,128,34,1,
+    139,177,0,141,249,2,134,176,5,135,180,5,146,245,1,131,
+    20,7,129,246,1,130,255,1,146,137,3,136,245,6,131,11,
+    2,133,243,6,130,222,1,134,228,6,130,228,1,136,14,0,
+    128,234,1,136,28,0,0,51,136,42,0,133,249,6,137,165,
+    3,154,212,1,147,92,7,130,4,4,138,230,2,128,129,8,
+    0,106,139,58,2,132,85,7,0,106,128,85,7,0,52,160,
+    38,2,141,24,2,0,106,129,87,7,1,49,48,143,86,7,
+    131,37,2,128,31,0,144,37,2,4,38,32,48,120,102,132,
+    1,0,1,85,76,140,47,2,135,103,7,1,62,62,128,142,
+    2,139,119,2,129,189,0,0,106,145,188,1,144,79,2,147,
+    207,1,4,101,99,111,100,101,131,241,6,141,172,8,1,104,
+    105,141,190,8,1,108,111,158,213,3,132,233,4,132,199,8,
+    128,132,5,132,223,4,135,17,0,131,213,4,135,33,0,138,
+    7,4,139,46,9,0,117,129,195,7,0,111,145,26,0,0,
+    104,128,43,9,1,104,105,135,57,10,3,99,111,109,98,139,
+    62,9,139,137,0,138,156,4,2,108,91,52,132,235,4,182,
+    145,2,136,20,8,136,119,9,130,175,0,140,207,1,135,89,
+    9,132,4,6,129,94,8,3,41,40,40,117,130,208,1,128,
+    58,8,0,38,128,63,8,136,86,9,131,201,0,137,37,0,
+    0,50,128,236,3,0,38,129,43,0,135,164,9,135,105,1,
+    135,64,11,133,172,8,131,11,1,128,252,4,142,230,4,135,
+    142,1,136,98,4,135,174,8,149,118,4,134,81,0,128,231,
+    8,149,81,0,128,207,0,129,198,2,0,48,128,42,12,129,
+    2,0,128,198,2,1,32,63,128,162,11,1,58,32,140,177,
+    2,151,106,0,140,15,11,135,144,10,139,65,11,0,101,139,
+    237,0,132,120,0,0,54,131,119,0,130,120,0,129,170,9,
+    138,17,0,139,235,5,0,101,131,174,0,129,88,1,130,125,
+    1,2,50,53,53,140,113,3,129,47,11,2,49,85,76,129,
+    254,5,1,50,51,131,254,5,128,163,3,0,40,134,20,0,
+    128,238,9,128,66,8,0,41,136,11,11,5,125,32,101,108,
+    115,101,151,105,0,128,70,0,148,105,0,139,90,0,128,110,
+    0,129,90,0,145,255,5,132,59,5,140,97,6,0,99,151,
+    60,4,134,106,3,130,112,2,0,101,129,245,8,133,81,10,
+    132,175,0,137,191,10,135,60,12,144,166,2,0,54,130,192,
+    0,156,166,2,1,53,56,255,166,2,172,166,2,133,6,0,
+    245,174,2,137,128,0,138,182,2,137,153,0,149,190,2,0,
+    53,131,59,4,1,48,50,136,228,8,141,191,2,0,53,144,
+    191,2,129,56,0,171,191,2,129,70,0,149,106,0,139,91,
+    0,201,192,2,132,30,8,142,241,2,130,6,7,154,232,2,
+    134,28,13,142,151,3,139,130,5,0,104,161,220,2,130,37,
+    0,255,220,2,160,130,5,0,104,211,220,2,130,48,5,130,
+    43,1,1,52,57,130,173,6,2,54,51,56,136,87,11,140,
+    198,16,0,104,129,160,16,129,138,0,134,47,5,129,54,0,
+    139,213,4,147,203,4,142,57,7,158,12,2,128,107,7,141,
+    13,2,132,69,10,141,38,5,128,150,0,152,104,2,130,106,
+    10,144,51,0,159,106,2,131,117,15,135,230,16,152,29,13,
+    128,15,13,0,120,132,61,17,136,202,11,0,62,142,123,16,
+    1,107,41,136,149,14,128,13,18,144,1,15,1,101,110,137,
+    180,9,156,129,11,130,118,18,0,42,143,203,9,2,42,108,
+    111,147,137,18,132,170,14,133,203,9,1,63,32,129,11,7,
+    1,58,32,128,211,7,131,167,19,128,76,0,135,167,18,128,
+    70,0,139,21,9,133,241,9,0,33,154,145,11,1,116,111,
+    132,160,19,141,55,0,131,76,17,128,31,0,129,10,19,2,
+    120,55,56,141,168,5,135,166,18,134,194,6,136,59,0,128,
+    171,13,134,59,0,0,99,156,59,0,134,100,0,0,101,151,
+    100,0,137,250,17,131,234,0,0,40,130,200,15,129,23,14,
+    128,243,17,128,23,14,129,170,0,141,145,4,142,92,7,140,
+    59,0,129,78,7,0,124,139,3,1,144,62,8,131,103,1,
+    153,53,0,142,128,1,139,48,14,137,212,9,131,132,19,148,
+    4,11,152,221,13,128,202,13,0,108,133,181,2,129,87,21,
+    154,253,10,139,207,20,145,29,13,128,109,21,135,192,1,131,
+    116,17,129,226,16,128,43,20,133,235,18,147,3,12,135,117,
+    1,140,234,10,129,204,15,136,171,9,0,41,130,49,12,0,
+    117,128,176,15,137,18,10,129,191,15,128,111,11,138,0,21,
+    0,101,131,249,9,0,41,133,208,9,128,226,15,129,75,9,
+    153,228,9,130,226,9,133,96,0,155,81,0,130,53,10,136,
+    194,10,131,38,3,131,34,11,141,25,12,154,140,9,144,84,
+    1,142,138,16,128,203,18,151,167,16,150,114,1,134,64,20,
+    155,114,1,0,54,136,65,17,142,114,1,128,94,8,145,114,
+    1,135,86,9,149,122,1,129,181,8,130,123,1,129,196,8,
+    141,123,1,144,160,8,159,123,1,135,82,0,148,124,1,148,
+    17,8,145,190,6,143,99,1,128,139,16,151,10,18,0,50,
+    136,54,19,140,211,23,131,51,4,196,178,1,135,108,6,150,
+    31,4,147,109,1,129,176,7,130,233,2,129,192,7,128,152,
+    2,133,55,15,135,192,5,128,169,0,136,231,19,140,17,23,
+    5,99,109,112,109,97,103,145,113,21,0,97,146,250,20,0,
+    98,137,56,23,0,97,131,132,21,128,14,6,0,98,132,130,
+    20,132,66,23,132,25,0,0,60,132,24,0,128,45,14,1,
+    45,49,128,46,14,133,242,22,132,233,24,132,63,0,159,240,
+    17,132,108,0,130,215,24,131,109,0,129,226,24,137,110,0,
+    130,242,24,130,111,0,130,252,24,139,112,0,146,46,17,136,
+    199,23,147,136,7,2,97,100,100,171,26,1,146,42,22,0,
+    114,134,104,24,128,14,27,129,241,25,132,52,1,0,62,135,
+    27,1,132,70,1,0,58,132,69,1,136,246,16,143,53,26,
+    147,32,26,0,110,129,84,21,130,99,26,138,54,1,128,128,
+    27,129,29,26,140,1,26,129,241,24,129,85,26,131,189,1,
+    0,41,130,64,26,0,118,128,40,26,132,97,1,143,41,0,
+    133,220,1,133,41,0,132,127,1,135,83,26,0,114,134,107,
+    22,203,86,26,128,88,0,131,37,27,132,10,18,128,104,0,
+    139,111,18,128,121,0,138,111,18,128,137,0,135,161,18,128,
+    253,25,128,236,28,1,82,101,128,84,28,6,114,101,115,32,
+    124,97,124,129,28,22,2,124,98,124,130,182,28,141,239,27,
+    2,115,117,98,205,238,1,5,98,111,114,114,111,119,161,192,
+    1,133,139,1,143,188,1,133,246,2,0,45,132,78,0,157,
+    158,1,128,40,0,145,199,1,0,118,128,69,28,142,22,23,
+    133,249,1,141,168,22,134,184,0,137,169,22,131,3,17,141,
+    211,0,154,254,1,0,118,165,223,1,131,71,4,177,228,1,
+    140,150,11,130,60,26,0,114,128,197,28,144,88,26,128,208,
+    29,216,207,3,130,22,3,131,143,28,132,196,21,129,88,28,
+    129,159,26,130,204,23,129,234,29,134,77,12,152,200,3,137,
+    230,29,135,86,3,166,40,3,182,68,1,169,151,2,140,203,
+    30,159,105,23,133,28,6,139,148,25,129,30,32,2,112,111,
+    115,132,78,30,0,106,140,43,25,128,149,29,129,29,0,146,
+    11,25,137,220,4,130,110,21,130,128,4,128,76,0,0,93,
+    128,238,30,130,127,21,133,44,6,0,42,131,142,21,130,48,
+    6,128,187,23,146,182,23,134,193,4,130,65,0,160,25,31,
+    157,33,31,139,216,25,159,199,23,129,24,33,132,84,31,137,
+    1,6,145,87,31,0,107,147,28,26,143,13,1,0,107,148,
+    237,0,133,29,0,164,231,0,153,227,0,129,180,0,0,107,
+    155,156,24,140,37,32,164,169,3,129,26,34,1,115,104,155,
+    0,15,130,91,34,3,116,105,99,107,134,241,6,143,158,14,
+    137,246,22,130,109,2,128,127,33,143,143,15,135,157,34,129,
+    183,31,139,35,0,130,201,31,139,35,0,1,97,120,141,35,
+    0,128,128,31,133,70,0,141,198,30,133,18,16,142,178,30,
+    141,166,7,1,100,114,131,19,15,142,54,15,131,226,30,1,
+    112,41,133,34,0,134,226,30,143,97,15,129,77,30,0,60,
+    131,197,0,128,129,33,130,205,0,0,45,133,144,25,0,62,
+    130,98,0,134,70,0,138,29,0,139,94,24,0,33,131,41,
+    0,4,98,114,101,97,107,139,120,24,130,164,0,128,93,29,
+    131,120,31,145,206,3,0,114,130,81,35,139,170,29,133,8,
+    36,3,116,97,105,108,129,33,31,130,180,1,143,31,0,136,
+    180,10,138,112,0,128,151,33,147,112,0,130,133,33,133,112,
+    0,130,115,25,141,2,32,143,230,3,136,92,35,137,29,30,
+    136,104,35,135,65,32,145,116,4,136,167,29,131,127,10,132,
+    213,0,140,110,25,148,41,35,151,31,4,139,45,4,141,58,
+    31,142,241,23,134,87,15,129,54,2,139,167,30,131,19,3,
+    144,130,1,128,228,34,132,158,1,128,202,23,129,129,31,133,
+    15,0,128,248,34,0,53,129,177,35,129,160,1,128,155,18,
+    143,105,5,134,66,33,144,230,0,130,117,33,130,243,29,140,
+    113,26,135,215,30,146,59,25,138,45,2,135,189,1,130,6,
+    3,143,187,1,161,63,2,143,117,2,136,62,37,133,88,0,
+    146,72,6,163,208,1,148,204,1,139,231,5,129,240,38,1,
+    111,100,130,47,27,138,212,0,0,93,129,4,28,143,19,3,
+    0,117,140,243,3,163,169,1,0,40,130,74,3,128,67,33,
+    128,106,0,0,41,129,19,17,129,67,34,141,94,0,154,15,
+    1,134,38,35,131,20,4,146,243,1,132,37,38,131,82,31,
+    132,107,2,148,82,3,158,23,1,143,132,35,143,185,2,189,
+    221,2,0,117,146,201,0,165,241,3,160,237,3,128,133,39,
+    128,31,23,147,20,4,139,52,1,141,89,39,133,78,1,128,
+    50,39,144,69,8,134,116,11,139,113,5,151,76,8,143,165,
+    1,144,211,4,170,127,4,135,20,14,154,110,5,144,133,34,
+    148,249,4,154,124,34,157,3,5,133,156,34,140,20,35,141,
+    140,31,142,245,6,130,236,37,131,81,37,129,128,39,146,31,
+    7,0,62,130,193,7,138,42,0,1,97,120,136,199,14,142,
+    83,21,144,60,0,135,134,41,135,136,38,135,92,0,132,139,
+    38,131,255,40,142,93,3,149,232,34,162,196,36,135,154,3,
+    129,125,41,135,158,3,150,151,3,142,95,0,142,104,6,132,
+    189,5,143,105,6,155,191,1,141,138,6,155,210,36,147,61,
+    1,154,176,32,158,3,7,142,18,23,146,193,38,128,193,17,
+    152,70,25,178,197,17,142,125,14,161,147,16,138,9,39,132,
+    55,19,130,22,40,128,171,38,0,50,129,14,39,128,61,19,
+    134,16,0,140,2,14,132,62,40,136,24,36,147,166,2,133,
+    83,0,129,174,42,137,83,0,141,255,31,142,44,0,128,173,
+    43,137,44,0,129,189,43,128,214,19,130,208,40,131,215,19,
+    129,194,45,141,80,39,146,153,0,155,106,34,135,188,17,136,
+    255,38,135,176,17,138,192,0,130,19,19,130,83,41,130,20,
+    19,139,4,35,150,0,1,133,39,4,132,211,0,145,54,4,
+    134,48,18,128,185,20,131,48,11,128,184,20,129,134,41,130,
+    133,19,129,143,41,130,133,19,138,22,11,138,164,0,131,232,
+    41,134,24,1,138,170,0,136,36,45,143,206,12,128,126,37,
+    1,114,44,128,99,44,153,110,4,143,72,47,1,97,97,131,
+    60,47,143,98,47,1,98,98,142,222,25,130,196,42,1,38,
+    97,128,183,21,0,97,143,144,12,131,29,0,0,98,128,164,
+    20,0,98,148,173,12,128,58,0,149,26,0,0,98,133,52,
+    0,130,244,21,1,97,46,145,145,5,141,77,43,128,238,0,
+    135,56,0,183,20,1,129,158,45,1,98,98,166,114,0,134,
+    196,0,184,114,0,129,11,14,129,157,22,1,97,46,132,35,
+    2,0,98,130,9,0,128,168,21,131,18,0,128,168,21,130,
+    18,0,135,215,48,3,100,105,102,102,135,50,0,128,171,19,
+    137,32,0,129,59,13,129,32,0,128,10,18,128,57,40,128,
+    252,42,130,46,0,0,60,128,1,46,128,111,47,140,228,22,
+    132,41,0,128,52,47,158,221,0,130,146,36,158,117,1,157,
+    248,14,136,104,48,132,109,21,132,80,45,132,123,21,152,197,
+    6,132,157,21,175,197,6,131,46,22,133,197,6,132,60,22,
+    180,197,6,130,122,22,145,197,6,134,59,22,132,68,22,142,
+    135,13,134,59,22,132,68,22,148,151,43,183,182,2,135,204,
+    1,139,146,23,130,4,24,131,68,3,128,195,13,128,58,2,
+    139,223,39,131,51,20,128,54,49,131,51,20,140,19,16,129,
+    240,46,131,129,3,149,92,8,132,159,3,175,92,8,128,216,
+    3,132,236,11,128,206,2,129,34,50,131,17,0,181,95,8,
+    156,147,13,129,50,3,128,40,50,129,221,50,130,238,0,149,
+    144,0,148,225,10,162,144,13,133,170,4,133,23,21,136,251,
+    44,135,34,39,132,142,3,143,147,17,128,173,51,0,45,140,
+    159,1,132,194,25,132,144,4,128,129,15,173,187,1,131,202,
+    4,149,23,10,132,232,4,175,23,10,128,33,5,132,167,13,
+    129,218,51,131,14,0,212,184,1,156,181,1,132,124,0,184,
+    181,1,133,237,5,144,181,1,130,85,54,132,151,5,128,197,
+    18,131,87,54,132,158,5,134,16,0,132,163,6,134,169,7,
+    0,98,130,11,0,148,170,6,132,227,27,130,53,7,130,29,
+    7,129,60,24,144,157,8,131,80,0,148,118,38,130,160,44,
+    139,92,20,132,85,29,133,88,0,137,145,5,133,216,32,142,
+    164,48,143,140,26,147,151,0,152,155,0,150,172,42,144,92,
+    0,129,11,8,130,45,8,151,92,0,132,60,1,149,174,48,
+    133,158,27,131,58,53,141,27,46,134,194,27,138,174,1,153,
+    25,9,144,12,52,1,110,101,146,154,30,134,11,52,140,92,
+    36,130,95,7,139,108,36,135,179,46,0,33,132,190,46,131,
+    142,56,130,209,43,145,29,0,144,146,52,128,27,28,205,72,
+    12,168,209,9,148,180,9,129,27,1,135,153,9,140,246,12,
+    128,236,47,137,210,2,147,14,27,255,28,13,255,28,13,142,
+    28,13,137,73,13,130,89,54,136,89,12,128,42,52,128,43,
+    52,136,90,13,142,107,12,226,40,13,130,108,54,0,94,161,
+    25,13,158,55,0,141,58,13,131,140,14,161,58,13,130,6,
+    32,138,62,24,179,244,12,143,161,29,128,119,34,136,137,5,
+    158,250,0,155,153,0,156,112,4,143,12,35,183,9,35,152,
+    210,15,132,87,58,136,25,30,197,175,15,142,85,29,131,149,
+    35,140,167,14,134,217,58,141,37,11,134,173,35,132,12,42,
+    141,53,35,139,159,54,137,100,16,137,234,35,148,61,0,132,
+    77,59,135,43,15,129,2,36,0,45,138,55,60,129,34,62,
+    1,97,122,135,10,36,129,134,59,135,46,62,0,98,129,26,
+    0,136,202,15,136,65,17,0,122,130,184,16,0,122,141,217,
+    0,137,255,0,137,190,16,154,233,0,131,81,0,144,209,0,
+    137,176,0,130,136,14,135,112,0,135,0,16,141,216,36,1,
+    101,97,137,37,3,141,226,36,130,190,62,129,202,52,132,120,
+    16,134,55,32,138,34,0,129,175,34,138,140,52,128,85,0,
+    128,114,43,0,101,128,124,37,131,27,0,128,101,0,0,60,
+    129,72,0,139,87,37,144,152,8,168,113,36,148,76,25,149,
+    158,32,134,187,28,129,240,0,135,79,36,131,207,36,1,100,
+    91,135,219,37,128,143,59,128,141,62,138,31,17,134,247,28,
+    129,212,53,135,98,36,128,83,52,130,218,37,135,19,1,149,
+    60,0,129,143,28,130,19,1,0,100,134,143,38,139,131,57,
+    129,87,32,128,154,0,128,252,25,141,37,1,156,117,23,143,
+    197,12,140,195,27,141,160,22,132,45,19,133,154,1,0,45,
+    128,107,36,138,35,62,130,16,0,146,105,57,0,118,255,157,
+    20,240,157,20,141,215,39,153,206,4,252,63,7,153,159,0,
+    217,146,7,148,189,20,140,231,20,130,116,11,143,31,22,130,
+    170,54,147,109,21,157,57,21,153,42,21,130,88,38,192,240,
+    7,157,137,33,143,76,68,134,219,60,143,103,68,128,68,3,
+    148,6,21,128,94,3,152,234,20,128,124,3,133,95,8,1,
+    101,109,132,36,16,133,82,40,128,17,0,140,100,40,128,35,
+    0,140,244,23,128,53,0,138,230,58,139,122,68,0,113,128,
+    88,68,2,91,49,56,133,14,47,130,91,34,137,107,37,128,
+    22,69,129,243,6,136,10,68,0,97,145,13,43,132,62,69,
+    140,246,58,140,225,31,131,8,35,1,101,112,136,48,6,132,
+    55,68,131,22,0,129,75,62,128,7,47,140,110,34,143,167,
+    33,130,205,43,133,60,63,133,199,33,131,201,5,137,55,64,
+    130,7,57,129,176,7,0,122,139,81,62,128,84,70,131,164,
+    63,129,170,63,132,33,61,131,13,34,132,182,69,141,210,42,
+    130,123,69,165,120,6,133,165,1,145,228,42,152,232,42,137,
+    236,42,132,232,1,135,237,42,131,56,38,128,254,1,132,43,
+    69,141,172,63,134,27,0,192,42,37,150,70,6,139,130,2,
+    136,184,45,142,156,23,128,2,65,140,214,21,0,113,136,118,
+    61,136,46,70,144,133,16,128,62,65,128,140,23,129,244,2,
+    165,120,16,134,50,0,128,196,23,139,122,0,129,215,71,130,
+    122,0,128,127,0,149,151,62,128,80,69,129,184,2,128,230,
+    65,1,113,100,141,137,65,131,209,2,141,13,33,128,130,69,
+    128,34,3,150,236,39,130,81,3,0,113,145,56,70,0,113,
+    136,130,19,134,159,0,129,86,71,128,113,3,152,173,33,140,
+    215,10,133,52,66,131,135,3,140,162,65,133,94,3,131,102,
+    3,138,71,65,130,86,35,133,65,4,133,47,14,129,175,71,
+    142,128,66,149,152,35,140,103,37,143,69,1,129,202,37,128,
+    228,68,0,61,128,189,38,128,213,49,145,238,11,133,194,4,
+    129,146,53,129,90,67,134,198,3,134,12,36,140,13,62,154,
+    116,0,131,191,0,129,194,71,135,126,0,133,84,27,0,122,
+    129,205,42,0,53,128,208,71,136,29,38,140,168,45,0,113,
+    158,202,72,0,113,143,227,42,128,29,5,134,39,10,129,89,
+    2,128,62,5,154,171,68,153,159,6,128,252,69,0,122,155,
+    106,18,132,54,40,146,123,70,3,122,101,114,111,154,123,70,
+    187,1,65,145,236,40,0,114,128,50,75,0,117,128,41,75,
+    147,163,65,128,197,6,219,142,30,132,100,74,128,27,4,140,
+    120,44,131,123,47,162,41,74,154,107,25,131,93,48,140,66,
+    74,135,61,20,128,173,69,130,237,24,142,83,2,172,41,20,
+    130,72,1,0,115,136,72,1,161,63,1,140,187,75,149,92,
+    66,146,64,47,132,241,71,136,203,69,129,163,70,140,135,75,
+    1,40,45,128,87,75,129,248,35,136,87,75,129,202,70,0,
+    109,136,63,75,131,91,64,144,61,0,143,219,8,135,45,2,
+    128,204,67,128,212,5,143,36,17,134,195,20,139,150,76,137,
+    94,73,0,111,138,111,2,153,104,73,0,40,129,18,77,0,
+    41,132,6,42,141,253,57,132,106,21,136,1,22,138,98,16,
+    143,19,78,132,238,7,142,176,30,128,96,73,133,57,59,142,
+    146,30,0,116,136,82,59,0,116,132,142,29,149,60,43,0,
+    45,130,33,0,147,179,42,0,116,131,49,27,143,5,17,155,
+    240,14,130,55,0,148,40,39,0,116,133,157,26,130,9,0,
+    147,34,39,154,248,7,131,93,0,132,156,0,142,20,39,131,
+    238,0,140,77,23,143,247,77,140,64,71,133,177,0,157,63,
+    71,131,242,51,132,201,70,140,59,78,131,217,0,156,56,53,
+    132,155,78,131,148,1,141,208,44,130,111,50,131,80,77,140,
+    71,44,135,120,0,143,234,0,131,224,1,147,160,53,128,73,
+    50,128,202,77,144,203,2,137,242,3,153,51,76,140,165,79,
+    139,9,46,133,19,3,128,33,71,140,195,61,138,9,22,132,
+    253,70,0,41,130,233,3,129,120,58,0,45,133,51,4,132,
+    54,78,128,227,62,128,123,79,128,136,73,143,118,78,128,33,
+    81,1,116,104,166,202,24,137,191,46,133,103,79,132,154,78,
+    132,245,76,129,127,61,155,232,3,1,108,100,128,179,77,128,
+    201,73,1,104,105,130,151,0,4,32,100,111,117,98,128,78,
+    80,134,233,5,6,117,110,105,111,110,32,123,131,182,80,132,
+    29,0,1,102,59,140,206,80,0,119,129,254,56,128,254,68,
+    132,95,57,1,117,46,129,230,32,132,214,51,132,43,79,2,
+    117,46,119,128,203,75,163,140,0,1,108,111,223,140,0,129,
+    132,60,133,44,2,132,244,0,139,22,1,130,114,7,129,27,
+    1,139,51,81,146,14,73,187,45,1,129,141,0,137,225,72,
+    130,42,1,136,216,72,134,66,1,128,2,32,151,179,0,2,
+    112,49,48,130,176,80,128,206,1,137,178,80,128,221,1,140,
+    124,79,1,101,49,132,140,72,136,31,0,136,185,80,1,101,
+    50,143,31,0,135,155,22,2,49,101,52,143,62,0,128,29,
+    71,134,93,0,0,56,143,93,0,128,64,75,135,124,0,0,
+    54,143,125,0,128,127,61,134,156,0,0,51,144,126,0,128,
+    227,76,134,188,0,0,54,144,127,0,0,55,137,220,0,0,
+    50,144,129,0,128,146,70,135,222,0,0,53,144,130,0,128,
+    209,66,134,30,1,1,53,49,144,1,1,129,130,35,135,64,
+    1,1,48,50,144,5,1,0,49,138,68,1,1,48,52,133,
+    9,1,135,57,1,1,48,57,129,253,0,151,117,2,129,76,
+    77,153,137,40,159,113,7,155,56,62,131,177,65,1,120,55,
+    130,94,76,129,205,78,135,220,65,1,48,120,129,99,65,131,
+    225,65,142,123,38,150,25,3,129,25,76,131,58,0,140,70,
+    71,144,27,43,146,184,40,226,160,0,140,2,66,148,160,0,
+    152,60,44,138,26,25,149,37,4,133,66,1,145,188,39,3,
+    32,48,46,48,133,231,63,131,0,79,137,106,5,129,237,85,
+    134,32,0,174,226,78,135,163,7,128,100,0,129,215,54,136,
+    198,5,131,235,50,158,165,7,130,42,87,134,135,65,136,87,
+    25,140,92,24,142,50,81,132,121,86,0,101,145,93,26,130,
+    224,63,133,52,60,0,42,141,169,4,137,240,39,133,141,75,
+    128,96,0,128,5,57,140,98,58,129,70,35,146,148,80,141,
+    106,75,129,207,75,0,45,136,21,76,166,156,0,0,47,207,
+    156,0,137,222,69,131,22,43,129,123,87,0,45,139,17,7,
+    131,172,8,146,6,4,131,132,7,161,123,11,133,82,8,132,
+    240,1,142,77,4,132,171,8,128,223,86,3,102,108,111,97,
+    139,107,8,1,111,95,130,20,0,169,103,0,130,69,0,153,
+    102,0,146,183,14,135,213,4,138,98,8,169,116,13,130,79,
+    72,147,182,8,133,162,21,141,162,80,147,49,0,128,91,8,
+    133,211,21,136,29,80,133,9,74,130,236,71,0,49,128,15,
+    68,135,140,79,130,71,90,3,102,105,101,108,134,175,51,129,
+    39,0,129,170,81,131,72,5,148,91,13,182,243,45,133,108,
+    0,133,170,5,141,222,64,129,105,71,129,217,78,144,118,5,
+    147,59,45,140,232,23,158,33,46,136,129,0,130,161,89,131,
+    112,0,139,38,57,143,39,11,133,158,81,130,118,91,136,217,
+    60,136,207,0,0,41,128,25,0,129,44,39,3,49,54,52,
+    52,132,107,79,130,46,79,130,22,0,132,99,1,128,146,87,
+    128,30,0,136,255,60,145,28,86,0,109,142,253,60,148,45,
+    90,0,109,141,171,90,131,84,15,164,33,90,130,112,57,129,
+    38,80,137,96,29,0,50,141,150,57,133,4,5,128,25,0,
+    128,121,72,142,251,51,146,40,92,129,7,65,128,246,44,130,
+    23,92,8,53,51,54,56,55,48,57,49,50,142,241,83,131,
+    24,1,0,50,128,166,88,0,50,132,123,89,143,9,86,133,
+    144,0,158,103,0,132,200,80,0,101,133,50,77,136,251,79,
+    128,150,1,144,215,40,129,115,92,0,45,133,202,1,136,102,
+    92,131,139,17,142,98,20,159,129,0,128,101,93,5,55,48,
+    51,49,50,53,142,218,84,130,145,62,129,141,89,136,166,87,
+    149,16,82,1,112,53,139,182,82,135,150,0,143,205,87,130,
+    44,0,128,49,0,1,42,32,140,218,81,134,113,0,149,96,
+    87,128,102,0,128,144,63,160,87,1,1,112,53,136,9,93,
+    130,45,2,133,253,2,140,153,66,137,183,64,131,206,89,0,
+    100,132,194,82,177,193,18,139,33,6,163,81,5,144,150,5,
+    128,234,85,138,47,8,128,11,27,149,107,61,129,127,20,138,
+    47,6,131,80,6,200,116,0,144,86,69,1,51,50,140,76,
+    90,128,106,70,139,93,90,128,75,69,139,110,90,128,234,33,
+    149,57,39,1,120,59,144,161,91,0,121,145,21,0,0,114,
+    143,17,75,131,31,87,0,48,128,154,49,128,52,1,140,189,
+    19,2,42,97,41,128,196,48,144,157,18,155,54,0,0,98,
+    129,54,0,129,97,22,144,152,39,128,105,0,0,38,128,63,
+    89,0,38,128,236,96,0,38,133,107,42,0,123,142,151,87,
+    141,135,15,128,35,87,144,32,78,129,76,0,129,101,49,129,
+    199,87,0,38,128,238,77,0,59,128,38,1,142,163,90,129,
+    59,0,146,221,91,128,239,68,255,135,1,241,135,1,129,205,
+    41,255,135,1,136,101,98,255,14,3,241,14,3,129,128,42,
+    255,14,3,136,141,35,255,149,4,241,149,4,129,134,36,247,
+    149,4,140,156,99,1,101,113,160,26,6,175,9,6,130,64,
+    92,239,251,5,143,19,48,0,40,131,252,5,134,123,34,130,
+    108,100,128,143,90,133,9,84,140,171,100,0,110,128,54,19,
+    255,15,1,238,15,1,134,220,22,140,186,101,1,108,116,255,
+    30,2,243,30,2,129,52,43,143,202,102,0,103,255,16,1,
+    244,46,3,146,161,102,0,108,255,46,3,239,61,4,128,33,
+    94,130,32,2,130,255,79,131,196,104,146,43,2,255,74,4,
+    245,28,1,157,27,1,130,154,27,143,145,12,153,111,12,184,
+    69,12,143,121,23,131,26,28,130,102,12,144,12,105,2,105,
+    110,99,159,45,13,173,28,13,2,111,110,101,217,30,13,135,
+    139,33,128,87,13,0,49,128,6,62,128,112,0,155,14,13,
+    128,145,0,255,2,10,0,101,255,106,1,211,106,1,137,241,
+    12,255,106,1,130,87,85,1,54,52,140,125,29,138,2,16,
+    131,211,92,137,3,16,131,229,92,219,4,16,128,170,2,128,
+    7,16,129,245,86,152,243,15,132,37,0,129,59,57,148,226,
+    15,129,241,2,197,226,15,129,61,3,144,226,15,153,212,15,
+    255,90,1,210,90,1,129,130,57,249,90,1,128,12,114,255,
+    180,2,210,180,2,129,8,58,249,180,2,128,7,51,255,14,
+    4,210,14,4,129,225,51,233,14,4,142,77,15,162,102,5,
+    204,79,15,181,70,5,192,45,15,255,239,0,208,239,0,151,
+    13,15,255,222,1,211,222,1,149,237,14,255,206,2,211,206,
+    2,148,205,14,255,189,3,206,189,3,166,173,14,255,185,4,
+    212,252,0,162,141,14,144,29,11,176,142,14,144,207,10,176,
+    125,14,161,169,11,221,127,14,155,153,11,135,249,47,128,107,
+    14,154,110,14,133,154,11,195,110,14,174,232,8,0,101,255,
+    77,1,196,77,1,137,141,11,243,77,1,128,154,99,128,17,
+    42,255,68,14,141,103,117,0,50,128,123,79,128,217,120,129,
+    6,0,0,48,128,6,0,152,60,30,128,42,0,0,98,130,
+    42,0,0,98,131,42,0,148,48,30,128,81,0,198,48,30,
+    129,76,0,139,48,30,0,122,134,161,44,128,11,0,133,155,
+    44,150,47,30,255,114,1,221,114,1,129,232,71,255,114,1,
+    135,127,128,255,228,2,221,228,2,129,134,72,255,228,2,135,
+    146,65,255,86,4,221,86,4,129,119,66,246,86,4,142,240,
+    29,163,198,5,204,243,29,191,166,5,192,219,29,255,250,0,
+    219,250,0,151,198,29,255,244,1,222,244,1,149,177,29,255,
+    239,2,222,239,2,148,156,29,255,233,3,217,233,3,166,135,
+    29,255,240,4,223,7,1,162,114,29,145,191,11,176,116,29,
+    149,113,11,176,104,29,162,81,12,221,107,29,160,65,12,135,
+    234,62,128,110,12,154,95,29,133,61,12,195,95,29,187,91,
+    9,0,101,255,96,1,202,96,1,137,43,12,255,96,1,0,
+    95,128,38,32,0,95,137,85,29,142,86,45,160,66,29,196,
+    254,31,131,189,107,132,7,29,133,80,140,185,2,29,129,48,
+    45,165,2,29,129,8,1,138,26,16,254,9,1,132,194,15,
+    189,9,1,133,9,16,179,30,2,2,54,52,95,137,116,47,
+    143,115,31,159,100,47,179,157,19,131,202,109,132,246,46,189,
+    13,2,133,61,47,179,241,46,129,5,1,191,228,5,185,7,
+    1,255,11,2,128,232,140,128,73,61,213,12,2,161,189,6,
+    255,17,2,139,11,1,190,225,22,190,12,1,244,42,5,1,
+    105,50,129,135,51,133,101,72,184,9,4,138,239,37,129,49,
+    76,133,7,129,243,231,3,0,117,130,216,0,142,70,73,189,
+    225,0,130,163,73,255,225,0,131,185,1,128,63,37,142,185,
+    1,176,225,7,138,59,25,193,186,1,173,174,7,128,172,1,
+    142,10,38,193,212,0,130,80,75,244,212,0,128,88,3,129,
+    155,24,203,160,1,128,88,24,193,90,3,186,69,8,128,89,
+    3,143,116,25,198,174,1,255,226,0,128,120,118,139,59,4,
+    132,117,69,0,115,175,39,9,133,92,71,138,49,147,1,117,
+    59,132,92,57,128,102,71,0,125,128,210,72,2,32,118,46,
+    129,255,142,129,165,71,147,233,75,131,198,63,129,85,5,1,
+    46,102,254,87,5,0,100,144,87,5,196,29,1,131,10,144,
+    0,59,136,133,72,162,31,1,132,77,65,255,32,1,131,44,
+    149,135,79,7,132,106,73,129,35,150,191,89,7,128,57,70,
+    129,150,42,130,76,0,252,90,7,128,31,3,141,99,14,140,
+    31,3,165,101,14,201,32,3,129,187,6,194,32,3,173,107,
+    14,128,18,3,142,199,44,197,16,1,187,19,3,246,19,1,
+    128,5,3,133,155,8,147,5,3,181,165,8,128,63,73,128,
+    73,48,196,6,3,173,84,16,128,23,6,142,83,16,255,249,
+    2,130,20,8,194,25,6,186,91,16,128,24,6,143,138,33,
+    255,7,3,129,103,71,255,33,1,132,25,6,134,16,10,206,
+    21,3,128,112,34,196,27,6,186,96,18,4,51,50,116,111,
+    102,187,166,52,162,51,9,184,190,65,128,68,9,142,245,81,
+    134,97,9,129,228,65,131,61,65,128,148,9,146,148,158,129,
+    226,0,0,100,187,95,21,165,249,8,204,229,0,135,39,9,
+    163,230,0,128,170,78,142,156,67,138,215,8,213,68,22,130,
+    189,66,142,54,79,132,158,1,149,118,2,0,105,148,173,0,
+    233,166,0,133,235,54,153,168,0,0,117,246,155,23,144,87,
+    1,133,204,16,149,117,56,1,54,52,138,207,3,177,46,22,
+    186,208,3,144,138,53,151,191,3,130,112,53,157,191,3,129,
+    210,0,136,191,3,179,202,42,187,192,3,164,213,0,135,195,
+    9,163,214,0,137,175,3,134,74,55,190,176,3,144,12,55,
+    147,159,3,132,126,1,149,70,2,136,159,3,139,157,0,216,
+    150,0,133,12,44,153,222,2,136,143,3,220,6,24,149,127,
+    3,152,57,1,128,235,84,251,128,3,149,198,42,151,68,7,
+    130,167,42,157,68,7,130,216,0,252,134,3,169,219,0,135,
+    71,10,164,220,0,211,140,3,149,84,44,147,48,7,132,138,
+    1,150,88,2,203,146,3,168,156,0,133,178,32,154,246,2,
+    212,152,3,168,67,1,133,141,20,132,145,63,
+};
 #endif
