@@ -5,7 +5,16 @@ int main(int argc, char **argv) {
     char *output = "a.out";
     while (i < argc) {
         char *arg = argv[i];
-        if (equal(arg, "-o")) {
+        if (arg[0] == '-' && arg[1] == 'I') {
+            if (dir_count == 128) fail("too many include directories");
+            if (arg[2]) include_dirs[dir_count] = arg + 2;
+            else {
+                i = i + 1;
+                if (i == argc) fail("-I requires a directory");
+                include_dirs[dir_count] = argv[i];
+            }
+            dir_count = dir_count + 1;
+        } else if (equal(arg, "-o")) {
             i = i + 1;
             if (i == argc) fail("-o requires an output path");
             output = argv[i];
@@ -18,7 +27,7 @@ int main(int argc, char **argv) {
         else if (equal(arg, "-E")) dump_tokens = 2;
         else if (equal(arg, "--emit-ir")) dump_ir = 1;
         else if (equal(arg, "--help")) {
-            say(1, "Usage: atomcc [-c|-lc] [-O0|-Oz] [-o output] source.c...\n       atomcc [-E|--tokens|--emit-ir] source.c...\n");
+            say(1, "Usage: atomcc [-I dir] [-c|-lc] [-O0|-Oz] [-o output] source.c...\n       atomcc [-E|--tokens|--emit-ir] source.c...\n");
             return 0;
         } else if (arg[0] == '-') fail("unknown option");
         else files = files + 1;
@@ -31,11 +40,13 @@ int main(int argc, char **argv) {
     if (object_mode && dump_tokens) fail("-c cannot be combined with --tokens");
     if (object_mode && !explicit_output) output = "a.o";
     if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
+    aggregate_size[0] = 32;
+    aggregate_align[0] = 16;
     pc = 232;
     if (libc_mode) pc = 344;
     i = 1;
     while (i < argc) {
-        if (equal(argv[i], "-o")) i = i + 1;
+        if (equal(argv[i], "-o") || equal(argv[i], "-I")) i = i + 1;
         else if (argv[i][0] != '-') {
             if (!dump_tokens && equal(argv[i], output)) fail("output path matches an input");
             macro_count = 0;

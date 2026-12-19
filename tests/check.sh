@@ -1393,4 +1393,54 @@ reject 'va_start requires a variadic function' "$work/broken.c"
 printf '#include <stdarg.h>\nint f(int x){return va_arg(x,int);}\n' >"$work/broken.c"
 reject 'expected va_list' "$work/broken.c"
 
+mkdir "$work/inc1" "$work/inc2"
+echo '#define PICK 1' >"$work/inc1/pick.h"
+echo '#define PICK 2' >"$work/inc2/pick.h"
+echo '#define LOCAL 10' >"$work/local.h"
+echo '#define LOCAL 99' >"$work/inc1/local.h"
+echo '#define EXTRA 3' >"$work/inc2/extra.h"
+cat >"$work/headers.c" <<'SRC'
+#define PICK_HEADER <pick.h>
+#if !__has_include(PICK_HEADER) || !__has_include("extra.h") || __has_include(<missing.h>)
+#error search path
+#endif
+#include PICK_HEADER
+#include "local.h"
+#include "extra.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stddef.h>
+#if CHAR_BIT != 8 || INT_MAX != INT32_MAX || UINT_FAST16_WIDTH != 64
+#error integer limits
+#endif
+#if INT_LEAST16_MIN != -32768 || UINTMAX_MAX != UINT64_C(18446744073709551615)
+#error standard macros
+#endif
+struct A { char c; uint32_t x[3]; };
+struct B { char c; struct { struct A item[3]; }; };
+static_assert(offsetof(struct B,item[1].x[2]) == 32);
+static_assert(sizeof(max_align_t) == 32 && alignof(max_align_t) == 16);
+static_assert(sizeof(uint_least32_t)==4 && sizeof(int_fast16_t)==8);
+static_assert(sizeof(size_t)==8 && sizeof(ptrdiff_t)==8);
+static_assert(INTPTR_WIDTH == 64 && UINTPTR_MAX == SIZE_MAX);
+static_assert(UINT64_C(123)==123);
+static_assert(BITINT_MAXWIDTH==64);
+int main(void) {
+    nullptr_t p = NULL;
+    uint64_t x = UINT64_C(28);
+    bool ok = p == nullptr;
+    return ok ? x + PICK + LOCAL + EXTRA : 1;
+}
+SRC
+"$compiler" -I"$work/inc1" -I "$work/inc2" "$work/headers.c" -o "$work/headers"
+status_is 42 "$work/headers"
+"$compiler" -E -I "$work/inc1" -I"$work/inc2" "$work/headers.c" > "$work/headers.i"
+"$compiler" "$work/headers.i" -o "$work/headers"
+status_is 42 "$work/headers"
+printf '#include <stddef.h>\nstruct A{int n;}; static_assert(offsetof(struct A,missing)==0);\n' > "$work/broken.c"
+reject 'unknown member' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

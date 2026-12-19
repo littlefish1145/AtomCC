@@ -147,28 +147,102 @@ long condition_value(void);
 
 void file_directive(long embed);
 
-void resolve_path(char *path, long name, long len) {
+char *include_dirs[128];
+long dir_count;
+char *builtin_text;
+
+/* Built-in text uses @ for #define and ~ for a family of integer limits. */
+long expand_header(char *text);
+
+char *builtin_header(char *name) {
+    if (equal(name, "stdarg.h")) return "#ifndef __ATOM_STDARG\n@__ATOM_STDARG\n"
+            "@__STDC_VERSION_STDARG_H__ 202311L\n"
+            "typedef __builtin_va_list va_list;\n"
+            "@va_start(ap,...) __builtin_va_start(ap)\n"
+            "@va_arg __builtin_va_arg\n@va_copy __builtin_va_copy\n"
+            "@va_end(ap) ((void)(ap))\n#endif\n";
+    if (equal(name, "stdbool.h")) return "@__bool_true_false_are_defined 1\n";
+    if (equal(name, "stddef.h")) return
+        "#ifndef __ATOM_STDDEF\n@__ATOM_STDDEF\n@__STDC_VERSION_STDDEF_H__ 202311L\n"
+        "typedef unsigned long size_t;typedef long ptrdiff_t;typedef int wchar_t;\n"
+        "typedef __atom_max_align max_align_t;typedef typeof(nullptr) nullptr_t;\n"
+        "@NULL nullptr\n@offsetof(t,m) __builtin_offsetof(t,m)\n#endif\n";
+    if (equal(name, "limits.h")) return
+        "#ifndef __ATOM_LIMITS\n@__ATOM_LIMITS\n@__STDC_VERSION_LIMITS_H__ 202311L\n"
+        "@CHAR_BIT 8\n@MB_LEN_MAX 16\n@BITINT_MAXWIDTH __BITINT_MAXWIDTH__\n"
+        "@BOOL_WIDTH 1\n@BOOL_MAX 1\n"
+        "@CHAR_WIDTH 8\n@SCHAR_WIDTH 8\n@UCHAR_WIDTH 8\n"
+        "@CHAR_MIN (-128)\n@CHAR_MAX 127\n@SCHAR_MIN (-128)\n@SCHAR_MAX 127\n@UCHAR_MAX 255\n"
+        "@SHRT_WIDTH 16\n@USHRT_WIDTH 16\n@SHRT_MIN (-32768)\n@SHRT_MAX 32767\n@USHRT_MAX 65535\n"
+        "@INT_WIDTH 32\n@UINT_WIDTH 32\n@INT_MIN (-2147483647-1)\n@INT_MAX 2147483647\n@UINT_MAX 4294967295U\n"
+        "@LONG_WIDTH 64\n@ULONG_WIDTH 64\n@LONG_MIN (-9223372036854775807L-1)\n@LONG_MAX 9223372036854775807L\n@ULONG_MAX 18446744073709551615UL\n"
+        "@LLONG_WIDTH 64\n@ULLONG_WIDTH 64\n@LLONG_MIN (-9223372036854775807LL-1)\n@LLONG_MAX 9223372036854775807LL\n@ULLONG_MAX 18446744073709551615ULL\n#endif\n";
+    if (equal(name, "stdint.h")) return
+        "#ifndef __ATOM_STDINT\n@__ATOM_STDINT\n@__STDC_VERSION_STDINT_H__ 202311L\n"
+        "@__ATOM_TYPES(T,N) typedef T int##N##_t,int_least##N##_t; typedef unsigned T uint##N##_t,uint_least##N##_t;\n"
+        "__ATOM_TYPES(char,8) __ATOM_TYPES(short,16) __ATOM_TYPES(int,32) __ATOM_TYPES(long,64)\n#undef __ATOM_TYPES\n"
+        "typedef char int_fast8_t;typedef unsigned char uint_fast8_t;\n"
+        "typedef long intptr_t,intmax_t,int_fast16_t,int_fast32_t,int_fast64_t;\n"
+        "typedef unsigned long uintptr_t,uintmax_t,uint_fast16_t,uint_fast32_t,uint_fast64_t;\n"
+        "@INT8_WIDTH 8\n@INT16_WIDTH 16\n@INT32_WIDTH 32\n@INT64_WIDTH 64\n"
+        "@UINT8_WIDTH 8\n@UINT16_WIDTH 16\n@UINT32_WIDTH 32\n@UINT64_WIDTH 64\n"
+        "@INT8_MIN (-128)\n@INT8_MAX 127\n@UINT8_MAX 255\n"
+        "@INT16_MIN (-32768)\n@INT16_MAX 32767\n@UINT16_MAX 65535\n"
+        "@INT32_MIN (-2147483647-1)\n@INT32_MAX 2147483647\n@UINT32_MAX 4294967295U\n"
+        "@INT64_MIN (-9223372036854775807L-1)\n@INT64_MAX 9223372036854775807L\n@UINT64_MAX 18446744073709551615UL\n"
+        "@INT8_C(x) x\n@UINT8_C(x) x\n@INT16_C(x) x\n@UINT16_C(x) x\n"
+        "@INT32_C(x) x\n@UINT32_C(x) x##U\n@INT64_C(x) x##L\n@UINT64_C(x) x##UL\n"
+        "@INTMAX_C(x) x##L\n@UINTMAX_C(x) x##UL\n"
+        "~_LEAST8 8\n~_LEAST16 16\n~_LEAST32 32\n~_LEAST64 64\n"
+        "~_FAST8 8\n~_FAST16 64\n~_FAST32 64\n~_FAST64 64\n~PTR 64\n~MAX 64\n"
+        "@SIZE_MAX UINT64_MAX\n@SIZE_WIDTH 64\n@PTRDIFF_MIN INT64_MIN\n@PTRDIFF_MAX INT64_MAX\n@PTRDIFF_WIDTH 64\n"
+        "@WCHAR_MIN INT32_MIN\n@WCHAR_MAX INT32_MAX\n@WCHAR_WIDTH 32\n"
+        "@WINT_MIN 0U\n@WINT_MAX UINT32_MAX\n@WINT_WIDTH 32\n"
+        "@SIG_ATOMIC_MIN INT32_MIN\n@SIG_ATOMIC_MAX INT32_MAX\n@SIG_ATOMIC_WIDTH 32\n#endif\n";
+    return 0;
+}
+
+/* Quoted includes try the containing directory before user search paths. */
+long resolve_path(char *path, long name, long len, long angle, long embed) {
     if (!len) fail("invalid include path");
-    long prefix = 0;
-    if (source[name] != '/') {
+    builtin_text = 0;
+    long absolute = source[name] == '/';
+    long i = angle ? 0 : -1;
+    if (absolute) i = dir_count;
+    while (i <= dir_count) {
+        long n = 0;
+        char *dir = input_name;
+        if (i < 0) {
+            n = slen(dir);
+            while (n && dir[n-1] != '/') n = n - 1;
+        } else if (i < dir_count) {
+            dir = include_dirs[i];
+            n = slen(dir);
+        }
+        if (n + len + 1 >= 4096) fail("include path is too long");
         long j = 0;
-        while (input_name[j]) {
-            if (input_name[j] == '/') prefix = j + 1;
+        while (j < n) {
+            path[j] = dir[j];
             j = j + 1;
         }
+        if (n && path[n-1] != '/') {
+            path[n] = '/';
+            n = n + 1;
+        }
+        j = 0;
+        while (j < len) {
+            path[n+j] = source[name+j];
+            j = j + 1;
+        }
+        path[n+len] = 0;
+        if (i == dir_count && !absolute) {
+            if (!embed) builtin_text = builtin_header(path);
+            return builtin_text != 0;
+        }
+        if (syscall(21, path, 4, 0) == 0) return 1;
+        i = i + 1;
     }
-    if (prefix + len >= 4096) fail("include path is too long");
-    long j = 0;
-    while (j < prefix) {
-        path[j] = input_name[j];
-        j = j + 1;
-    }
-    j = 0;
-    while (j < len) {
-        path[prefix + j] = source[name + j];
-        j = j + 1;
-    }
-    path[prefix + len] = 0;
+    return 0;
 }
 
 long pp_source(char *buffer, long begin, long end);
@@ -182,16 +256,8 @@ void include_file(char *path) {
     parent_cond_floor[i] = cond_floor;
     cond_floor = cond_depth;
     include_depth = i + 1;
-    if (!path[0]) {
-        path = "<stdarg.h>";
-        char *header = "#ifndef __ATOM_STDARG\n#define __ATOM_STDARG\n"
-            "#define __STDC_VERSION_STDARG_H__ 202311L\n"
-            "typedef __builtin_va_list va_list;\n"
-            "#define va_start(ap,...) __builtin_va_start(ap)\n"
-            "#define va_arg __builtin_va_arg\n#define va_copy __builtin_va_copy\n"
-            "#define va_end(ap) ((void)(ap))\n#endif\n";
-        cursor = pp_source(header, 0, slen(header));
-    } else cursor = read_input(path);
+    if (builtin_text) cursor = expand_header(builtin_text);
+    else cursor = read_input(path);
     input_name = path;
     limit = source_size - 1;
     scan_line = 1;

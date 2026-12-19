@@ -477,20 +477,16 @@ void byte_digits(long n) {
 
 /* Parameter token lists are expanded once, then replayed around raw bytes. */
 long resource(char *path, long embed, long probe, long run) {
-    if (!embed && token == '<') {
-        scan_expanded();
-        long first = start;
-        while (token && token != '>') scan_expanded();
-        if (!token) fail("unterminated header name");
-        long found = named(first, start - first, "stdarg.h");
-        if (!probe && !found) fail("unsupported system header");
-        path[0] = 0;
-        scan_expanded();
-        return found;
-    }
-    if (token != STR) fail("expected a quoted include path");
+    long angle = token == '<';
     long name = start + 1;
     long len = length - 2;
+    if (angle) {
+        name = cursor;
+        while (cursor < limit && source[cursor] != '>') cursor = cursor + 1;
+        if (cursor == limit) fail("unterminated header name");
+        len = cursor - name;
+        cursor = cursor + 1;
+    } else if (token != STR) fail("expected a header name");
     long part[4] = {0};
     long size[4];
     long cap = 9223372036854775807;
@@ -526,7 +522,11 @@ long resource(char *path, long embed, long probe, long run) {
         }
         scan_expanded();
     }
-    resolve_path(path, name, len);
+    if (!resolve_path(path, name, len, angle, embed)) {
+        if (!probe) fail(embed ? "cannot open embed input" : "cannot open input");
+        return 0;
+    }
+    if (builtin_text) return 1;
     if (!run || (!embed && !probe)) return 0;
     long fd = syscall(2, path, 2048, 0);
     if (fd < 0) {
@@ -581,4 +581,41 @@ void file_directive(long embed) {
         pp_size = 0;
         push_macro(0, begin, source_size - 1);
     } else include_file(path);
+}
+
+void header_text(char *s) {
+    while (*s) {
+        pp_char(*s);
+        s = s + 1;
+    }
+}
+
+long expand_header(char *text) {
+    long saved = pp_size;
+    while (*text) {
+        if (*text == '@') header_text("#define ");
+        else if (*text == '~') {
+            char *name = text + 1;
+            while (*text != ' ') text = text + 1;
+            char *bits = text + 1;
+            while (*text != 10) text = text + 1;
+            char *fmt = "@INT$_MIN INT%_MIN\n@INT$_MAX INT%_MAX\n@UINT$_MAX UINT%_MAX\n"
+                        "@INT$_WIDTH INT%_WIDTH\n@UINT$_WIDTH UINT%_WIDTH\n";
+            while (*fmt) {
+                if (*fmt == '@') header_text("#define ");
+                else if (*fmt == '$' || *fmt == '%') {
+                    char *p = *fmt == '$' ? name : bits;
+                    while (*p > 32) {
+                        pp_char(*p);
+                        p = p + 1;
+                    }
+                } else pp_char(*fmt);
+                fmt = fmt + 1;
+            }
+        } else pp_char(*text);
+        text = text + 1;
+    }
+    long pos = pp_source(pp_buffer, saved, pp_size);
+    pp_size = saved;
+    return pos;
 }

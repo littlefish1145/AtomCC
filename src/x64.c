@@ -96,8 +96,9 @@ void immediate(long n) {
 
 void frame_operand(long opcode, long count, long offset) {
     bytes(opcode, count);
-    /* PUSH uses /6, other frame operations target RAX. */
+    /* PUSH uses /6, CMP imm8 uses /7, other operations target RAX. */
     long modrm = opcode == 0xff ? 0x75 : 0x45;
+    if (opcode == 0x8348) modrm = 0x7d;
     if (optimize && offset >= -128 && offset <= 127) {
         byte(modrm);
         byte(offset);

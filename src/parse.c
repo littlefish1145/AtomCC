@@ -50,7 +50,7 @@ long next_enum = TY_ENUM;
 char enum_underlying[2048];
 char enum_fixed[2048];
 char enum_defined[2048];
-long next_aggregate = TY_AGGREGATE;
+long next_aggregate = TY_AGGREGATE + 1;
 int aggregate_size[2048];
 char aggregate_align[2048];
 char flexible[2048];
@@ -263,6 +263,7 @@ long integer_specifiers(void) {
 
 long alias_type(void) {
     if (token != ID) return 0;
+    if (word("__atom_max_align")) return TY_AGGREGATE;
     if (word("__builtin_va_list")) return TY_VA;
     long l = local(start, length);
     if (l) {
@@ -815,12 +816,14 @@ long string_data(void) {
     return offset;
 }
 
+void offset_expression(void);
 void va_builtin(long op);
 
 void primary(void) {
     lvalue = 0;
     array_size = 0;
-    if (keyword("__builtin_va_start")) va_builtin(0);
+    if (keyword("__builtin_offsetof")) offset_expression();
+    else if (keyword("__builtin_va_start")) va_builtin(0);
     else if (keyword("__builtin_va_arg")) va_builtin(1);
     else if (keyword("__builtin_va_copy")) va_builtin(2);
     else if (keyword("_Generic")) generic_selection();
@@ -955,6 +958,31 @@ long field_offset(long t, long m) {
         offset = offset + member_offset[m];
     }
     return offset;
+}
+
+void offset_expression(void) {
+    expect('(');
+    long t = type();
+    expect(',');
+    long offset = 0;
+    do {
+        if (!aggregate(t) || token != ID) fail("expected offsetof member");
+        long m = lookup_member(t, start, length);
+        if (!m) fail("unknown member");
+        next();
+        offset = offset + field_offset(t, m);
+        t = member_type[m];
+        if (accept('[')) {
+            if (!member_array[m]) fail("offsetof index requires an array");
+            long i = integer_constant();
+            if (i < 0 || i > 1048576) fail("invalid offsetof index");
+            offset = offset + width(t) * i;
+            expect(']');
+        } else if (member_array[m] && token == '.') fail("expected array index");
+    } while (accept('.'));
+    expect(')');
+    immediate(offset);
+    result = TY_ULONG;
 }
 
 long next_field(long t, long m) {
@@ -1325,6 +1353,10 @@ void expression_inner(long min) {
                 if (constant_end == pc && lhs < TY_POINTER && lhs != TY_NULL) {
                     inst.left_start = constant_start;
                     inst.flags = 1;
+                } else if (frame_load) {
+                    inst.left_start = address_start;
+                    inst.left_value = address_offset;
+                    inst.flags = 4;
                 }
                 push();
                 long right_start = pc;

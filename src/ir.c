@@ -225,10 +225,15 @@ void binary_ir(struct BinaryIR *inst) {
         (ext < 7 || precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
         ir_record(inst, "imm8");
         depth = depth - 1;
-        erase_code(inst->left_end);
-        if (width(common) == 8) byte(0x48);
-        byte(0x83);
-        byte(0xc0 + ext * 8);
+        if (ext == 7 && (flags & 4)) {
+            erase_code(inst->left_start);
+            frame_operand(0x8348, 2, a);
+        } else {
+            erase_code(inst->left_end);
+            if (width(common) == 8) byte(0x48);
+            byte(0x83);
+            byte(0xc0 + ext * 8);
+        }
         byte(b);
         result = common;
         if (ext == 7) comparison(op, unsigned_type(common));
