@@ -44,6 +44,7 @@ long aggregate_chunk(long t, long offset, long chunk) {
     }
     if (offset >= chunk + 8 || offset + width(t) <= chunk) return 0;
     if (t == TY_EXT) return offset == chunk ? 4 : 8;
+    if (t == TY_DEC128) return offset == chunk ? 2 : 16;
     if (t == TY_FLOAT || t == TY_DOUBLE || t == TY_CFLOAT || t == TY_CDOUBLE ||
         t == TY_DEC32 || t == TY_DEC64) return 2;
     return 1;
@@ -63,6 +64,8 @@ long fp_class(long t) {
         long b = width(t) > 8 ? aggregate_chunk(t, 0, 8) : 0;
         if (a == 4 && b == 8) return 2;
         if ((a | b) & 12) return 7;
+        if (a == 2 && b == 16) return 12;
+        if (b == 16 || ((b & 2) && !(b & 1))) b = 2;
         long mask = (a == 2) + 2 * (b == 2);
         if (mask) return 8 + mask;
     }
@@ -153,7 +156,7 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
         long words = args[i].words;
         long mask = args[i].fp - 8;
         long nf = (mask & 1) + ((mask >> 1) & 1);
-        if (args[i].fp >= 8 && reg + words - nf <= 6 && xmm_count + nf <= 8) {
+        if (args[i].fp >= 8 && args[i].fp != 12 && reg + words - nf <= 6 && xmm_count + nf <= 8) {
             args[i].reg = (mask & 1) ? 6 + xmm_count : reg;
             if (mask & 1) xmm_count = xmm_count + 1;
             else reg = reg + 1;
@@ -162,7 +165,7 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
                 if (mask & 2) xmm_count = xmm_count + 1;
                 else reg = reg + 1;
             }
-        } else if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6) && xmm_count < 8) {
+        } else if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6 || args[i].fp == 12) && xmm_count < 8) {
             args[i].reg = 6 + xmm_count;
             xmm_count = xmm_count + 1;
         } else if (args[i].fp == 4 && xmm_count + 2 <= 8) {
@@ -335,7 +338,9 @@ void call_signature(long symbol, long system_call, long signature) {
         while (i < argc) {
             long from = (out + staged - args[i].staged) * 8;
             long slot = args[i].reg;
-            if (slot >= 0 && args[i].fp >= 8) {
+            if (slot >= 6 && args[i].fp == 12) {
+                xmm128_mem(slot - 6, 1, from);
+            } else if (slot >= 0 && args[i].fp >= 8) {
                 long j = 0;
                 while (j < args[i].words) {
                     long r = j ? args[i].reg2 : slot;
@@ -391,7 +396,8 @@ void call_signature(long symbol, long system_call, long signature) {
         local_address(tmp);
     } else if (fp_class(t) == 2) ext_spill();
     else if (aggregate(t)) {
-        if (!hidden) {
+        if (!hidden && fp_class(t) == 12) xmm128_mem(0, 0, temporary);
+        else if (!hidden) {
             long cls = fp_class(t);
             long gp = 0;
             long fp = 0;
@@ -462,7 +468,9 @@ void save_parameters(long g) {
         long slot = args[i].reg;
         long t = plain(l_type[i + 1]);
         long offset = l_offset[i + 1];
-        if (slot >= 0 && args[i].fp >= 8) {
+        if (slot >= 6 && args[i].fp == 12) {
+            xmm128_mem(slot - 6, 0, offset);
+        } else if (slot >= 0 && args[i].fp >= 8) {
             long j = 0;
             while (j < args[i].words) {
                 long r = j ? args[i].reg2 : slot;
@@ -521,7 +529,12 @@ void finish_return(void) {
     rvalue();
     long size = width(return_type);
     if (fp_class(return_type) == 2) ext_load(TY_EXT, 0);
-    else if (fp_class(return_type) >= 8) {
+    else if (fp_class(return_type) == 12) {
+        abi_mem(0x8d, 1, 8, 0, return_slot);
+        copy_object(size);
+        byte(15);
+        abi_mem(0x10, 0, 4, 0, return_slot);
+    } else if (fp_class(return_type) >= 8) {
         abi_mem(0x8d, 1, 8, 0, return_slot);
         copy_object(size);
         long cls = fp_class(return_type) - 8;
@@ -635,9 +648,9 @@ void va_builtin(long op) {
             if (!width(t) || t == TY_VA) fail("invalid va_arg type");
             long size = arg_words(t) * 8;
             long done = 0;
-            if (aggregate(t) && fp_class(t) >= 8) {
+            if (aggregate(t) && fp_class(t) >= 8 && fp_class(t) != 12) {
                 va_mixed(t);
-            } else if (decimal_type(t)) {
+            } else if (decimal_type(t) || (aggregate(t) && fp_class(t) == 12)) {
                 bytes(0xc18948, 3);
                 long tmp = reserve_frame(t, 0);
                 bytes(0x04418b, 3);

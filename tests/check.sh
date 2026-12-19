@@ -567,6 +567,53 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/x87agg"
 fi
 
+cat >"$work/sseup-lib.c" <<'SRC'
+#include <stdarg.h>
+struct Wide { _Decimal128 x; };
+union Overlap { _Decimal128 x; long integer; };
+union Two { _Decimal128 x; double parts[2]; };
+struct Wide wide_step(struct Wide v) { v.x+=1.0DL; return v; }
+union Overlap overlap_step(union Overlap v) { v.x+=1.0DL; return v; }
+union Two two_step(union Two v) { v.x+=1.0DL; return v; }
+int take_wide(int mode,...) {
+    va_list ap;va_start(ap,mode);
+    int i=0;
+    if(mode) while(i++<8) (void)va_arg(ap,double);
+    struct Wide v=va_arg(ap,struct Wide);
+    int tail=va_arg(ap,int);va_end(ap);
+    return (int)v.x+tail;
+}
+SRC
+cat >"$work/sseup-main.c" <<'SRC'
+struct Wide { _Decimal128 x; };
+union Overlap { _Decimal128 x; long integer; };
+union Two { _Decimal128 x; double parts[2]; };
+struct Wide wide_step(struct Wide);
+union Overlap overlap_step(union Overlap);
+union Two two_step(union Two);
+int take_wide(int,...);
+int main(void) {
+    struct Wide v={40.0DL}; v=wide_step(v); if(v.x!=41.0DL)return 1;
+    union Overlap u={.x=41.0DL};u=overlap_step(u);if(u.x!=42.0DL)return 2;
+    union Two t={.x=41.0DL};t=two_step(t);if(t.x!=42.0DL)return 3;
+    if(take_wide(0,v,1)!=42)return 4;
+    if(take_wide(1,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,v,1)!=42)return 5;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/sseup-lib.c" "$work/sseup-main.c" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/sseup-lib.c" -o "$work/sseup-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/sseup-main.c" "$work/sseup-lib.o" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+    "$compiler" -c "$work/sseup-main.c" -o "$work/sseup-main.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/sseup-lib.c" "$work/sseup-main.o" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
