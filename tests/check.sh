@@ -791,6 +791,46 @@ reject 'wrong number of arguments' "$work/broken.c"
 printf 'int (*global_cb)(int) = 5; int main(void) { return 0; }\n' >"$work/broken.c"
 reject 'expected a function address or null pointer' "$work/broken.c"
 
+cat >"$work/comments.c" <<'SRC'
+/* pre */ # define/**/ PLUS(a,/**/b) a /**/+ b
+#define PLUS(a,b) a  + b
+#define VALUE 20 /* comment
+  continued */ + 2
+_Static_assert(__LINE__ == 5, "physical lines");
+#if /**/defined(PLUS) && VALUE == 22 /* tail */
+#define TEXT "/*...*/ //"
+#endif /*tail*/
+#if 0
+/*
+#endif
+*/
+#endif
+#if !(1 ? 1 : (1,0)) || (0 && (1,0))
+#error short circuit
+#endif
+#define STR(x) #x
+int main(void) {
+    if (TEXT[1] != '*' || STR(a/**/b)[1] != ' ') return 1;
+    return PLUS(VALUE,1'2) /\
+* continued */ + 8;
+}
+SRC
+sed 's/$/\r/' "$work/comments.c" >"$work/comments-crlf.c"
+for file in comments comments-crlf; do
+    "$compiler" "$work/$file.c" -o "$work/$file"
+    status_is 42 "$work/$file"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/comments.c" -o "$work/reference-comments"
+    status_is 42 "$work/reference-comments"
+fi
+for definition in 'F(x) x + 2' 'F(x) x+ 1' 'F(y) y + 1' 'F(x,...) x + 1'; do
+    printf '#define F(x) x + 1\n#define %s\n' "$definition" >"$work/broken.c"
+    reject 'incompatible macro redefinition' "$work/broken.c"
+done
+printf '#if (0,1)\n#endif\n' >"$work/broken.c"
+reject 'evaluated comma operator in #if' "$work/broken.c"
+
 cat >"$work/macros.c" <<'SRC'
 #define CAT(a,b) a ## b
 #define EXPAND_CAT(a,b) CAT(a,b)

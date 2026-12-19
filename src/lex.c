@@ -67,7 +67,8 @@ char *parent_path[32];
 char include_paths[135168];
 
 void horizontal_space(void) {
-    while (source[cursor] == ' ' || source[cursor] == 9) cursor = cursor + 1;
+    while (source[cursor] == ' ' || source[cursor] == 9 ||
+           source[cursor] == 11 || source[cursor] == 12) cursor = cursor + 1;
 }
 
 long named(long pos, long len, char *s);
@@ -339,6 +340,7 @@ void macro_parameters(long id) {
 }
 
 void validate_replacement(long id);
+long identical_macro(long a, long b);
 
 void directive(void) {
     input_line = current_line();
@@ -407,13 +409,11 @@ void directive(void) {
         cursor = identifier_end(name);
         long len = cursor - name;
         if (location_macro(name, len)) fail("cannot redefine predefined macro");
-        long id = macro_lookup(name, len);
-        if (id && id <= predefined_count) fail("cannot redefine predefined macro");
-        if (!id) {
-            if (macro_count >= 2047) fail("macro capacity exceeded");
-            macro_count = macro_count + 1;
-            id = macro_count;
-        }
+        long previous = macro_lookup(name, len);
+        if (previous && previous <= predefined_count) fail("cannot redefine predefined macro");
+        if (macro_count >= 2047) fail("macro capacity exceeded");
+        macro_count = macro_count + 1;
+        long id = macro_count;
         macro_name[id] = name;
         macro_len[id] = len;
         macro_parameters(id);
@@ -426,6 +426,11 @@ void directive(void) {
         while (i < cursor && source[i] != '#') i = i + 1;
         if (i < cursor) macro_has_hash[id] = 1;
         validate_replacement(id);
+        if (previous) {
+            if (!identical_macro(previous, id)) fail("incompatible macro redefinition");
+            parameter_used = parameter_base[id];
+            macro_count = macro_count - 1;
+        }
     } else if (named(p, n, "undef")) {
         long id = macro_operand();
         if (id && id <= predefined_count) fail("cannot undefine predefined macro");

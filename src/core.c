@@ -95,6 +95,73 @@ void track_input(long fd) {
     input_count = input_count + 1;
 }
 
+long pp_token_end(char *buf, long p, long end);
+
+/* Merge splices (stored at the far end of the table) with physical
+ * newlines hidden by block comments. Comment contents become whitespace
+ * before directive recognition, even inside inactive conditionals. */
+void source_comments(long begin, long end, long pending, char *path) {
+    long p = begin;
+    long lines = 1;
+    while (p < end) {
+        long c = source[p];
+        if (c == 10) lines = lines + 1;
+        if (c == '/' && p + 1 < end && (source[p+1] == '/' || source[p+1] == '*')) {
+            long first = p;
+            long block = source[p+1] == '*';
+            long hidden = 0;
+            p = p + 2;
+            if (block) {
+                while (p + 1 < end && (source[p] != '*' || source[p+1] != '/')) {
+                    if (source[p] == 10) hidden = hidden + 1;
+                    p = p + 1;
+                }
+                if (p + 1 >= end) {
+                    input_name = path;
+                    input_line = lines;
+                    while (pending < 65536 && splice_position[pending] <= first) {
+                        input_line = input_line + 1;
+                        pending = pending + 1;
+                    }
+                    fail("unterminated comment");
+                }
+                p = p + 2;
+            } else {
+                while (p < end && source[p] != 10) p = p + 1;
+            }
+            while (first < p) {
+                source[first] = ' ';
+                first = first + 1;
+            }
+            while (pending < 65536 && splice_position[pending] < p) {
+                splice_position[splice_count] = splice_position[pending];
+                splice_count = splice_count + 1;
+                pending = pending + 1;
+                lines = lines + 1;
+            }
+            lines = lines + hidden;
+            while (hidden) {
+                if (splice_count == pending) fail("line splice capacity exceeded");
+                splice_position[splice_count] = p;
+                splice_count = splice_count + 1;
+                hidden = hidden - 1;
+            }
+        } else if (c == 34 || c == 39) {
+            p = p + 1;
+            while (p < end && source[p] != c && source[p] != 10) {
+                if (source[p] == 92 && p + 1 < end) p = p + 1;
+                p = p + 1;
+            }
+            if (p < end && source[p] == c) p = p + 1;
+        } else p = pp_token_end(source, p, end);
+    }
+    while (pending < 65536) {
+        splice_position[splice_count] = splice_position[pending];
+        splice_count = splice_count + 1;
+        pending = pending + 1;
+    }
+}
+
 long read_input(char *path) {
     long fd = open_input(path);
     track_input(fd);
@@ -110,6 +177,7 @@ long read_input(char *path) {
     /* Splice physical lines before recognizing comments or tokens. */
     long r = start;
     long w = start;
+    long first_splice = splice_count;
     while (r < source_size) {
         if (source[r] == 92) {
             long next = r + 1;
@@ -126,6 +194,13 @@ long read_input(char *path) {
         w = w + 1;
         r = r + 1;
     }
+    long pending = 65536;
+    while (splice_count > first_splice) {
+        splice_count = splice_count - 1;
+        pending = pending - 1;
+        splice_position[pending] = splice_position[splice_count];
+    }
+    source_comments(start, w, pending, path);
     source_size = w;
     source[source_size] = 0;
     source_size = source_size + 1;

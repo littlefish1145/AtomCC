@@ -81,6 +81,32 @@ long pp_token_end(char *buf, long p, long end) {
     return p + 1;
 }
 
+/* C requires matching parameter spellings and whitespace positions,
+ * but ignores the amount and kind of separating whitespace. */
+long identical_macro(long a, long b) {
+    if (macro_arity[a] != macro_arity[b] || macro_variadic[a] != macro_variadic[b]) return 0;
+    long i = 0;
+    while (i < macro_arity[a] - 1) {
+        long x = parameter_base[a] + i;
+        long y = parameter_base[b] + i;
+        long len = macro_parameter_len[x];
+        if (len != macro_parameter_len[y] || !same_token(macro_parameter[x], macro_parameter[y], len))
+            return 0;
+        i = i + 1;
+    }
+    long p = pp_skip(macro_begin[a], macro_end[a]);
+    long q = pp_skip(macro_begin[b], macro_end[b]);
+    while (p < macro_end[a] && q < macro_end[b]) {
+        long r = pp_token_end(source, p, macro_end[a]);
+        long s = pp_token_end(source, q, macro_end[b]);
+        if (r - p != s - q || !same_token(p, q, r - p)) return 0;
+        p = pp_skip(r, macro_end[a]);
+        q = pp_skip(s, macro_end[b]);
+        if (p < macro_end[a] && q < macro_end[b] && (p == r) != (q == s)) return 0;
+    }
+    return p == macro_end[a] && q == macro_end[b];
+}
+
 void pp_char(long c) {
     if (pp_size >= 1048576) fail("macro expansion buffer exhausted");
     pp_buffer[pp_size] = c;
@@ -544,6 +570,18 @@ void ascend(void);
 long pp_unsigned;
 long resource(char *path, long embed, long probe, long run);
 
+long pp_expr(long min, long evaluate);
+
+long pp_sequence(long evaluate) {
+    long value = pp_expr(2, evaluate);
+    while (token == ',') {
+        if (evaluate) fail("evaluated comma operator in #if");
+        scan_expanded();
+        value = pp_expr(2, 0);
+    }
+    return value;
+}
+
 long pp_expr(long min, long evaluate) {
     descend();
     long op = token;
@@ -588,7 +626,7 @@ long pp_expr(long min, long evaluate) {
     } else {
         scan_expanded();
         if (op == '(') {
-            a = pp_expr(2, evaluate);
+            a = pp_sequence(evaluate);
             if (token != ')') fail("expected ')' in #if");
             scan_expanded();
         } else if (op == '+' || op == '-' || op == '!' || op == '~') {
@@ -607,7 +645,7 @@ long pp_expr(long min, long evaluate) {
         long uns = pp_unsigned;
         scan_expanded();
         if (op == '?') {
-            long yes = pp_expr(2, evaluate && a);
+            long yes = pp_sequence(evaluate && a);
             uns = pp_unsigned;
             if (token != ':') fail("expected ':' in #if");
             scan_expanded();
