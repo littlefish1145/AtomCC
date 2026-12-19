@@ -339,9 +339,9 @@ void call_signature(long symbol, long system_call, long signature) {
     else normalize_type(result);
 }
 
-void call(long symbol, long system_call) {
-    long signature = 0;
-    if (!system_call) signature = g_signature[symbol] - TY_FUNCTION;
+void call(long symbol, long system_call, long signature) {
+    if (system_call) signature = 0;
+    else signature = signature - TY_FUNCTION;
     call_signature(symbol, system_call, signature);
 }
 

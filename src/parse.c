@@ -17,6 +17,7 @@ long g_len[4096];
 long g_type[4096];
 int g_source_type[4096];
 int g_signature[4096];
+int g_source_signature[4096];
 long runtime_helpers[8];
 long runtime_needed;
 long runtime_dec_helpers[128];
@@ -2741,8 +2742,10 @@ void bind_external(long p, long n, long t, long count) {
     long old = local(p, n);
     if (old && l_global[old] == declared_global)
         t = composite_type(l_type[old], t);
-    else if (!function_type(t) && g_visible_unit[declared_global] == input_unit)
-        t = composite_type(g_source_type[declared_global], t);
+    else if (g_visible_unit[declared_global] == input_unit) {
+        long visible = function_type(t) ? g_source_signature[declared_global] : g_source_type[declared_global];
+        t = composite_type(visible, t);
+    }
     if (count < 0) {
         if (old && l_global[old] == declared_global && l_array[old] > 0) count = l_array[old];
         else if (g_visible_unit[declared_global] == input_unit && g_declared_count[declared_global] > 0)
@@ -2802,7 +2805,7 @@ void object_address(long symbol, long address) {
     relocation(2, symbol, site);
 }
 
-void call(long symbol, long system_call);
+void call(long symbol, long system_call, long signature);
 void call_indirect(long signature);
 void save_parameters(long g);
 void finish_return(void);
@@ -3422,11 +3425,11 @@ void primary(void) {
         next();
         if (!l && (syscall_name || (g && g_kind[g] == GLOBAL_FUNCTION)) && accept('(')) {
             long discarded = discarded_call == p && (g_attributes[g] & 8);
-            call(g, syscall_name);
+            call(g, syscall_name, local_backing ? l_type[local_backing] : g_source_signature[g]);
             if (discarded && token == ';') diagnostic("warning: discarded nodiscard result");
         } else if (!l && g && g_kind[g] == GLOBAL_FUNCTION) {
             function_address(g);
-            result = g_signature[g];
+            result = local_backing ? l_type[local_backing] : g_source_signature[g];
         } else if (l && l_array[l] == -2) {
             result = l_type[l];
             immediate(l_value[l]);
@@ -4550,7 +4553,7 @@ void sa_primary(void) {
         if (g_kind[g] == GLOBAL_FUNCTION) {
             sa_symbol = g;
             sa_addend = 0;
-            sa_type = g_signature[g];
+            sa_type = l ? l_type[l] : g_source_signature[g];
             sa_lvalue = 0;
             return;
         }
@@ -6498,6 +6501,12 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         fail("conflicting global type");
     }
     declared_global = g;
+    if (signature && !active_function) {
+        long view = signature + TY_FUNCTION;
+        if (previous && g_visible_unit[g] == input_unit)
+            view = composite_type(g_source_signature[g], view);
+        g_source_signature[g] = view;
+    }
     if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
         if (previous && g_visible_unit[g] == input_unit)
             g_source_type[g] = composite_type(g_source_type[g], t);

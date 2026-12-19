@@ -317,6 +317,39 @@ SRC
 "$compiler" "$work/view-function.c" -o "$work/view"
 status_is 42 "$work/view"
 
+cat >"$work/fnview-left.c" <<'SRC'
+int data[3] = {40, 2};
+int (*rows(void))[3] { return &data; }
+SRC
+echo 'int (*rows(void))[]; int main(void){return sizeof *rows();}' >"$work/fnview-right.c"
+reject 'sizeof requires a complete object type' "$work/fnview-left.c" "$work/fnview-right.c"
+echo 'int (*rows(void))[]; int f(void){{int (*rows(void))[3];} return sizeof *rows();}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+cat >"$work/fnview-right.c" <<'SRC'
+int (*rows(void))[];
+int main(void) {
+    int (*rows(void))[3];
+    int (*rows(void))[];
+    typeof(rows) *fn = &rows;
+    if (sizeof *fn() != 12 || sizeof *rows() != 12) return 1;
+    return (*rows())[0] + (*fn())[1];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/fnview-left.c" "$work/fnview-right.c" -o "$work/fnview"
+    status_is 42 "$work/fnview"
+done
+cat >"$work/fnview-file.c" <<'SRC'
+int (*rows(void))[];
+int (*rows(void))[3];
+int (*rows(void))[];
+int data[3];
+int (*rows(void))[3] { return &data; }
+int main(void) { return sizeof *rows() + 30; }
+SRC
+"$compiler" "$work/fnview-file.c" -o "$work/fnview"
+status_is 42 "$work/fnview"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
