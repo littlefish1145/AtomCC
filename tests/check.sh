@@ -257,6 +257,31 @@ awk 'BEGIN {
 }' >"$work/broken.c"
 reject 'too many arguments' "$work/broken.c"
 
+echo 'int sizes[3] = {40,2,0};' >"$work/bounds-left.c"
+echo 'extern int sizes[]; int main(void){return sizeof sizes;}' >"$work/bounds-right.c"
+reject 'sizeof requires a complete object type' "$work/bounds-left.c" "$work/bounds-right.c"
+echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
+    status_is 42 "$work/bounds"
+done
+cat >"$work/block-bounds.c" <<'SRC'
+extern int sizes[];
+int test(void) {
+    { extern int sizes[3]; if(sizeof sizes != 12) return 1; }
+    return sizes[0]+sizes[1];
+}
+int sizes[3] = {40,2,0};
+int main(void) { return test(); }
+SRC
+"$compiler" "$work/block-bounds.c" -o "$work/bounds"
+status_is 42 "$work/bounds"
+echo 'extern int sizes[]; int f(void){{extern int sizes[3];} return sizeof sizes;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'extern int sizes[3]; int main(void){{extern int sizes[]; return sizeof sizes + 30;}}' >"$work/bounds-right.c"
+"$compiler" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
+status_is 42 "$work/bounds"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

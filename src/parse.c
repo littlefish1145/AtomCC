@@ -40,6 +40,7 @@ long g_value[4096];
 char g_static[4096];
 int g_unit[4096];
 int g_visible_unit[4096];
+int g_declared_count[4096];
 long input_unit;
 long declared_global;
 char g_inline[4096];
@@ -2736,9 +2737,15 @@ long add_local_backing(long p, long n, long t, long count, long g, long is_regis
 
 void bind_external(long p, long n, long t, long count) {
     long old = local(p, n);
+    if (count < 0) {
+        if (old && l_global[old] == declared_global && l_array[old] > 0) count = l_array[old];
+        else if (g_visible_unit[declared_global] == input_unit && g_declared_count[declared_global] > 0)
+            count = g_declared_count[declared_global];
+    }
     if (old > scope_start) {
         if (l_global[old] != declared_global || !compatible_type(l_type[old], t))
             fail("conflicting block-scope extern declaration");
+        if (count > 0) l_array[old] = count;
         return;
     }
     add_local_backing(p, n, t, count, declared_global, 0);
@@ -3396,7 +3403,7 @@ void primary(void) {
         long n = length;
         long l = local(p, n);
         long g = 0;
-        long local_backing = l && l_global[l];
+        long local_backing = l && l_global[l] ? l : 0;
         if (l && l_global[l]) {
             g = l_global[l];
             l = 0;
@@ -3457,7 +3464,8 @@ void primary(void) {
                 const_value = g_value[g];
             }
             if (!lvalue) {
-                array_size = g_size[g] ? g_size[g] : -1048576;
+                long count = local_backing ? l_array[local_backing] : g_declared_count[g];
+                array_size = count > 0 ? count * width(result) : -1048576;
                 result = result + TY_POINTER;
             }
         } else {
@@ -5643,7 +5651,10 @@ long infer_array(long t, long align, long l, long g) {
             put(code, size_site, width(t) * count, 4);
         }
         init_slot = saved;
-    } else g_size[g] = count * width(t);
+    } else {
+        g_size[g] = count * width(t);
+        g_declared_count[g] = count;
+    }
     return count;
 }
 
@@ -6480,6 +6491,11 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         fail("conflicting global type");
     }
     declared_global = g;
+    if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
+        if (!previous || g_visible_unit[g] != input_unit || declarator_count > 0 ||
+            g_declared_count[g] <= 0)
+            g_declared_count[g] = declarator_count;
+    }
     if (!active_function || (storage & ST_STATIC)) g_visible_unit[g] = input_unit;
     else if (!previous) g_visible_unit[g] = 0;
     if (previous && !alias && !signature) {
