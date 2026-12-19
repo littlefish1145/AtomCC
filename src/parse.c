@@ -193,7 +193,7 @@ long compatible_type(long a, long b) {
 }
 
 long variable_array(long t) {
-    return array_type(t) && !array_bytes[t - TY_ARRAY];
+    return array_type(t) && bound[t - TY_ARRAY] && !array_bytes[t - TY_ARRAY];
 }
 
 /* Qualified types occupy a separate range so that each pointer level
@@ -694,7 +694,14 @@ void declarator_ops(long mode, long mark) {
             if (minimum || !accept(']')) array_bound(minimum ? 1 : 2);
             record_op(-256 - q);
         } else {
-            if (peek_token() == ']') break;
+            if (peek_token() == ']') {
+                if (mode == 1) break;
+                if (top_op != mark) fail("incomplete inner array");
+                next();
+                next();
+                record_op(0);
+                continue;
+            }
             next();
             record_op(array_bound(mode == 2 ? 2 : mode >= 4));
         }
@@ -1123,6 +1130,7 @@ long split_array(long t) {
     declarator_count = 0;
     if (!array_type(t)) return t;
     declarator_count = variable_array(t) ? -t : bound[t - TY_ARRAY];
+    if (!declarator_count) declarator_count = -1;
     return element[t - TY_ARRAY];
 }
 
@@ -1354,7 +1362,7 @@ void primary(void) {
             if (!lvalue) {
                 if (l_array[l] < -2) {
                     load(8, 0);
-                    array_size = l_array[l] - 1048576;
+                    array_size = l_array[l] == -3 ? -1 : l_array[l] - 1048576;
                 } else array_size = l_array[l] * width(result);
                 result = result + TY_POINTER;
             }
@@ -1603,11 +1611,19 @@ void postfix(void) {
 
 void unary(void);
 
+long infer_array(long t, long align, long l, long g);
+
 void compound_literal(long t, long count) {
-    if (count < 0) fail("variable length compound literal");
+    if (count < -1) fail("variable length compound literal");
     if (!active_function) fail("file-scope compound literals are not supported");
-    long at = reserve_frame(t, count);
-    initializer(t, count, at);
+    long at;
+    if (count == -1) {
+        count = infer_array(t, alignment(t), -1, 0);
+        at = -frame;
+    } else {
+        at = reserve_frame(t, count);
+        initializer(t, count, at);
+    }
     local_address(at);
     result = t;
     lvalue = 1;
@@ -1642,7 +1658,8 @@ void unary_inner(void) {
                 t = split_array(t);
                 long count = declarator_count;
                 expect(')');
-                if (count < 0) {
+                if (count == -1 && token != '{') fail("sizeof requires a complete object type");
+                if (count < -1) {
                     if (token == '{') fail("variable length compound literal");
                     runtime_size(count);
                     result = TY_ULONG;
@@ -2364,6 +2381,36 @@ long static_callback(long t) {
     return 0;
 }
 
+/* During a local array initializer the final frame offset is unknown.
+ * Use a saved base pointer until the last designator fixes the extent. */
+long init_slot;
+
+void init_address(long at) {
+    if (at < 0) local_address(at);
+    else {
+        frame_operand(0x8b48, 2, init_slot);
+        if (at) {
+            bytes(0x0548, 2);
+            bytes(at, 4);
+        }
+    }
+}
+
+void init_destination(long at) {
+    push();
+    init_address(at);
+    bytes(0xc18948, 3);
+    pop(0x58);
+}
+
+void init_store(long t, long at) {
+    if (at < 0) store_at(width(t), 1, at);
+    else {
+        init_destination(at);
+        store(width(t));
+    }
+}
+
 void zero_object(long at, long size) {
     if (at >= data_base) {
         clear_data_fixes(at, size);
@@ -2373,7 +2420,7 @@ void zero_object(long at, long size) {
             i = i + 1;
         }
     } else {
-        local_address(at);
+        init_address(at);
         bytes(0xc78948, 3);
         immediate(size);
         bytes(0xc18948, 3);
@@ -2382,9 +2429,8 @@ void zero_object(long at, long size) {
     }
 }
 
-void initialize_field(long m, long at, long designated) {
-    if (designated) expect('=');
-    long braces = accept('{');
+void initialize_field(long m, long at, long ready) {
+    long braces = !ready && accept('{');
     long empty = braces && token == '}';
     long t = plain(member_type[m]);
     if (at >= data_base) {
@@ -2400,14 +2446,19 @@ void initialize_field(long m, long at, long designated) {
             i = i + 1;
         }
     } else {
-        local_address(at);
-        push();
-        if (empty) immediate(0);
-        else {
-            expression(1);
+        if (ready) {
             convert(t);
+            init_destination(at);
+        } else {
+            init_address(at);
+            push();
+            if (empty) immediate(0);
+            else {
+                expression(1);
+                convert(t);
+            }
+            pop(0x59);
         }
-        pop(0x59);
         write_field(m);
     }
     if (braces) {
@@ -2416,94 +2467,102 @@ void initialize_field(long m, long at, long designated) {
     }
 }
 
-void designated_initializer(long t, long count, long at) {
-    if (!count && array_type(t)) {
-        count = bound[t - TY_ARRAY];
-        t = element[t - TY_ARRAY];
-    }
-    t = plain(t);
-    if (accept('[')) {
-        long index = integer_constant();
-        expect(']');
-        if (index < 0 || index >= count) fail("array initializer index out of range");
-        descend();
-        designated_initializer(t, 0, at + index * width(t));
-        ascend();
-    } else if (accept('.')) {
-        if (count || !aggregate(t) || token != ID) fail("expected an initializer member");
-        long m = lookup_member(t, start, length);
-        if (!m) fail("unknown member");
-        next();
-        descend();
-        if (member_bits[m]) initialize_field(m, at + field_offset(t, m), 1);
-        else designated_initializer(member_type[m], member_array[m], at + field_offset(t, m));
-        ascend();
-    } else {
-        expect('=');
-        initializer(t, count, at);
-    }
-}
+long char_array(long t);
 
-void initializer_list(long t, long count, long at) {
-    long base = aggregate(t);
-    long members = 0;
-    if (base) members = aggregate_first[t - TY_AGGREGATE];
-    long i = 0;
-    long done = 0;
-    while (!done) {
+/* An elided list leaves its final comma for the enclosing list. A fresh
+ * designator belongs to the nearest explicit brace. A designator chain,
+ * however, resumes at the next sibling of the deepest selected object. */
+long initializer_list(long t, long count, long at, long nested, long ready) {
+    descend();
+    t = plain(t);
+    long member = aggregate(t) ? aggregate_first[t - TY_AGGREGATE] : 0;
+    long index = 0;
+    long high = 0;
+    for (;;) {
+        long designated = !ready && (token == '[' || token == '.');
+        long item = t;
+        long n = 0;
+        long field = 0;
+        long place = at;
+        long more = 0;
         if (count) {
-            long designated = accept('[');
             if (designated) {
-                i = integer_constant();
+                expect('[');
+                index = integer_constant();
                 expect(']');
             }
-            if (i < 0 || i >= count) fail("array initializer index out of range");
-            long place = at + i * width(t);
-            if (designated) designated_initializer(t, 0, place);
-            else initializer(t, 0, place);
-            i = i + 1;
-        } else if (base) {
-            long designated = accept('.');
+            if (index < 0 || (count > 0 && index >= count) || index >= 1048576 / width(t))
+                fail("array initializer index out of range");
+            place = at + index * width(t);
+            index = index + 1;
+            if (index > high) {
+                if (count < 0 && at >= data_base) {
+                    long growth = (index - high) * width(t);
+                    zero_object(allocate(growth, 1, 1), growth);
+                }
+                high = index;
+            }
+            more = index < count;
+        } else if (aggregate(t)) {
             if (designated) {
+                expect('.');
                 if (token != ID) fail("expected an initializer member");
-                members = lookup_member(t, start, length);
-                if (!members) fail("unknown member");
+                member = lookup_member(t, start, length);
+                if (!member) fail("unknown member");
                 next();
             }
-            if (!members) fail("too many member initializers");
-            long place = at + field_offset(t, members);
-            long member = member_type[members];
-            long elements = member_array[members];
-            if (member_bits[members]) initialize_field(members, place, designated);
-            else if (designated) designated_initializer(member, elements, place);
-            else initializer(member, elements, place);
-            members = next_field(t, members);
-        } else {
-            initializer(t, 0, at);
-            done = 1;
+            if (!member) fail("too many member initializers");
+            place = at + field_offset(t, member);
+            item = plain(member_type[member]);
+            n = member_array[member];
+            if (n < 0) fail("cannot initialize flexible array");
+            if (member_bits[member]) field = member;
+            member = next_field(t, member);
+            more = member != 0;
+        } else if (designated) fail("designator requires aggregate or array");
+
+        if (!n && array_type(item)) {
+            n = bound[item - TY_ARRAY];
+            item = plain(element[item - TY_ARRAY]);
         }
-        if (!accept(',') || token == '}') done = 1;
+        long chain = designated && (token == '[' || token == '.');
+        if (designated && !chain) expect('=');
+        if (chain && !n && !aggregate(item)) fail("invalid nested designator");
+        if (field) initialize_field(field, place, ready);
+        else if (chain) initializer_list(item, n, place, 1, 0);
+        else if (!ready && (token == '{' || (n && char_array(item) && token == STR))) {
+            initializer(item, n, place);
+        } else if (n) initializer_list(item, n, place, 1, ready);
+        else if (aggregate(item)) {
+            /* Parse a local expression once: it can copy the whole object
+             * or provide the first value of an elided subaggregate. */
+            if (!ready && place < data_base && token != STR) {
+                expression(1);
+                ready = 1;
+            }
+            if (ready && plain(result) == item) {
+                rvalue();
+                init_destination(place);
+                copy_object(width(item));
+            } else initializer_list(item, 0, place, 1, ready);
+        } else if (ready) {
+            convert(item);
+            init_store(item, place);
+        } else initializer(item, 0, place);
+        ready = 0;
+        if (token != ',') break;
+        if (nested && (!more || peek_token() == '}' || peek_token() == '[' || peek_token() == '.')) break;
+        next();
+        if (token == '}') break;
+        if (!count && !aggregate(t)) fail("too many scalar initializers");
     }
+    ascend();
+    return high;
 }
 
 long char_array(long t) {
     t = plain(t);
     return t == TY_CHAR || t == TY_UCHAR;
-}
-
-long inferred_string(long t, long align) {
-    if (!char_array(t) || token != '[' || peek_token() != ']') return -1;
-    next();
-    next();
-    expect('=');
-    long braces = accept('{');
-    allocate(0, align, 1);
-    long offset = string_data();
-    if (braces) {
-        accept(',');
-        expect('}');
-    }
-    return offset;
 }
 
 void initialize_string(long at, long count, long offset) {
@@ -2519,7 +2578,7 @@ void initialize_string(long at, long count, long offset) {
         }
     } else {
         if (count > size) zero_object(at + size, count - size);
-        local_address(at);
+        init_address(at);
         bytes(0xc18948, 3);
         long address = data_base + merge_literal(offset);
         object_address(data_base - address - 1, address);
@@ -2548,9 +2607,7 @@ void initializer(long t, long count, long at) {
         if (count) size = size * count;
         zero_object(at, size);
         if (token != '}') {
-            descend();
-            initializer_list(t, count, at);
-            ascend();
+            initializer_list(t, count, at, 0, 0);
         }
         expect('}');
         return;
@@ -2583,19 +2640,81 @@ void initializer(long t, long count, long at) {
         return;
     }
     if (aggregate(t)) {
-        local_address(at);
+        init_address(at);
         push();
     }
     expression(1);
     if (aggregate(t)) {
-        if (result != t) fail("incompatible aggregate initializer");
+        if (plain(result) != t) fail("incompatible aggregate initializer");
         rvalue();
         pop(0x59);
         copy_object(width(t));
     } else {
         convert(t);
-        store_at(width(t), 1, at);
+        init_store(t, at);
     }
+}
+
+/* Finish an array of unknown bound without parsing expressions twice.
+ * Global storage grows monotonically. For locals patch the base address
+ * and zero-fill length after the largest initialized index is known. */
+long infer_array(long t, long align, long l, long g) {
+    if (l != -1) expect('=');
+    if (!width(t)) fail("incomplete array element");
+    long at = 0;
+    if (!l) {
+        at = allocate(0, align, 1);
+        g_kind[g] = GLOBAL_ARRAY;
+        g_address[g] = at;
+    }
+    long count;
+    long literal = -1;
+    long saved = init_slot;
+    long base_site = 0;
+    long size_site = 0;
+    if (char_array(t) && (token == STR || (token == '{' && peek_token() == STR))) {
+        long braces = accept('{');
+        literal = string_data();
+        count = dc - literal;
+        if (braces) {
+            accept(',');
+            expect('}');
+        }
+    } else {
+        expect('{');
+        if (token == '}') fail("empty initializer cannot determine array size");
+        if (l) {
+            init_slot = reserve_frame(TY_LONG, 0);
+            if (l > 0) l_offset[l] = init_slot;
+            bytes(0x858d48, 3);  /* lea rax, [rbp + offset] */
+            base_site = pc;
+            bytes(0, 4);
+            store_at(8, 1, init_slot);
+            bytes(0xc78948, 3);
+            byte(0xb9);
+            size_site = pc;
+            bytes(0, 4);
+            bytes(0xc031, 2);
+            bytes(0xaaf3, 2);
+        }
+        count = initializer_list(t, -1, at, 0, 0);
+        expect('}');
+    }
+    if (l) {
+        reserve_frame(t, count);
+        frame = (frame + align - 1) & -align;
+        if (l > 0) {
+            l_offset[l] = -frame;
+            l_array[l] = count;
+        }
+        if (literal >= 0) initialize_string(-frame, count, literal);
+        else {
+            put(code, base_site, -frame, 4);
+            put(code, size_site, width(t) * count, 4);
+        }
+        init_slot = saved;
+    } else g_size[g] = count * width(t);
+    return count;
 }
 
 void statement(void);
@@ -2685,8 +2804,12 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         add_local(p, n, t, -1);
         return;
     }
-    long offset = inferred_string(t, 1);
-    long count = offset < 0 ? declarator_count : dc - offset;
+    long count = declarator_count;
+    if (count == -1) {
+        if (readonly) fail("constexpr arrays are not supported");
+        infer_array(t, object_alignment(t, requested, 1), add_local(p, n, t, -3), 0);
+        return;
+    }
     long align = object_alignment(t, requested, count);
     if (count < 0) {
         if (readonly) fail("constexpr variable length array");
@@ -2704,8 +2827,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         store_at(width(t), 1, l_offset[i]);
         l_const[i] = 1;
         l_value[i] = value;
-    } else if (offset >= 0) initialize_string(l_offset[i], count, offset);
-    else if (accept('=')) {
+    } else if (accept('=')) {
         initializer(t, count, l_offset[i]);
     }
 }
@@ -3212,8 +3334,12 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     } else {
         t = plain(t);
         if (previous || !width(t)) fail("invalid global declaration");
-        long offset = inferred_string(t, requested ? requested : 1);
-        long n = offset < 0 ? declarator_count : dc - offset;
+        long n = declarator_count;
+        if (n == -1) {
+            if (readonly) fail("constexpr arrays are not supported");
+            infer_array(t, object_alignment(t, requested, 1), 0, g);
+            return 0;
+        }
         long align = object_alignment(t, requested, n);
         long size = width(t);
         long bytes_count = size;
@@ -3222,10 +3348,6 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         g_kind[g] = GLOBAL_OBJECT;
         if (n) g_kind[g] = GLOBAL_ARRAY;
         g_size[g] = bytes_count;
-        if (offset >= 0 && !readonly) {
-            g_address[g] = data_base + offset;
-            return 0;
-        }
         if (readonly) {
             if (n) fail("constexpr arrays are not supported");
             expect('=');

@@ -1162,6 +1162,56 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/elision.c" <<'SRC'
+struct Pair { int x,y; };
+struct Item { struct Pair p; int a[3]; unsigned b:4; };
+int matrix[][3] = {1,2,3,4, [3][1]=5,6,7,[1][2]=8};
+int sparse[] = {[7]=99, [2]=3,4};
+char letters[]={'x','y',0};
+char words[][4]={"abc","def"};
+struct Item table[] = {1,2,3,4,5,6, [2].p.y=7,8,9,10,11};
+int calls;
+int nextval(void){ return ++calls; }
+int main(void) {
+    if (sizeof matrix != 60 || matrix[3][2]!=6 || matrix[4][0]!=7 || matrix[1][2]!=8) return 1;
+    if (sizeof sparse!=32 || sparse[3]!=4 || sparse[6] || sparse[7]!=99) return 2;
+    if (letters[1]!='y' || words[1][1]!='e') return 3;
+    if (sizeof table != 3*sizeof(struct Item) || table[0].b!=6 || table[2].a[0]!=8 || table[2].b!=11) return 4;
+    struct Pair p = {10,20};
+    struct Item local[] = {p, nextval(),2,3,4, nextval(), nextval(), 5,6,7,8};
+    if (calls!=3 || local[0].p.y!=20 || local[1].p.x!=2 || local[1].b!=8) return 5;
+    int a[][2] = { [1][1]=4,5,6, [0]={7,8} };
+    if(sizeof a!=24 || a[2][1]!=6 || a[1][0] || a[0][0]!=7) return 6;
+    alignas(16) char names[][5]={"hi","ok"};
+    if ((long)names%16 || names[0][2] || names[1][1]!='k') return 7;
+    int *values = (int[]){1,[4]=5,6};
+    if (values[2] || values[5]!=6 || sizeof (int[]){1,2,3} != 12) return 8;
+    int nested[] = {(int[]){9,10}[1], (int[]){[2]=7}[2]};
+    if (nested[0]!=10 || nested[1]!=7) return 9;
+    int (*ops[])(void) = {nextval, nextval};
+    if (sizeof ops != 16 || ops[1]() != 4) return 10;
+    return 42;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/elision.c" -o "$work/elision"
+    status_is 42 "$work/elision"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/elision.c" -o "$work/elision-host"
+    status_is 42 "$work/elision-host"
+fi
+echo 'int a[] = {};' > "$work/broken.c"
+reject 'empty initializer cannot determine array size' "$work/broken.c"
+echo 'int a[2][] = {{1}};' > "$work/broken.c"
+reject 'incomplete inner array' "$work/broken.c"
+echo 'int a[][2] = {[3][2] = 1};' > "$work/broken.c"
+reject 'array initializer index out of range' "$work/broken.c"
+echo 'int a[] = {[-1]=1};' > "$work/broken.c"
+reject 'array initializer index out of range' "$work/broken.c"
+echo 'int a[1][2] = {1,2,3};' > "$work/broken.c"
+reject 'array initializer index out of range' "$work/broken.c"
+
 cat > "$work/fields.h" <<'SRC'
 #ifndef FIELDS_H
 #define FIELDS_H
