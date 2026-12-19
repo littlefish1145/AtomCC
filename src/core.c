@@ -41,8 +41,7 @@ void decimal(long fd, long n) {
     syscall(1, fd, digits + i, 24 - i);
 }
 
-void fail(char *message) {
-    if (pending_output) syscall(87, pending_output, 0, 0);
+void diagnostic_prefix(void) {
     if (input_name) {
         say(2, input_name);
         say(2, ":");
@@ -50,8 +49,17 @@ void fail(char *message) {
         say(2, ": ");
     }
     say(2, "atomcc: ");
+}
+
+void diagnostic(char *message) {
+    diagnostic_prefix();
     say(2, message);
     say(2, "\n");
+}
+
+void fail(char *message) {
+    if (pending_output) syscall(87, pending_output, 0, 0);
+    diagnostic(message);
     syscall(60, 1, 0, 0);
 }
 

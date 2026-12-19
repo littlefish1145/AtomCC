@@ -1169,4 +1169,67 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/linked"
 fi
 
+cat > "$work/attrs.c" <<'SRC'
+#define CHECK nodiscard
+#if !defined(__has_c_attribute) || __has_c_attribute(CHECK) != 202311L
+#error missing attribute
+#endif
+#if __has_c_attribute(foo::nodiscard) || __has_c_attribute(unknown)
+#error false feature test
+#endif
+#if !__has_c_attribute(__maybe_unused__) || !__has_c_attribute(fallthrough)
+#error attribute spelling
+#endif
+#if 0
+#warning ignored warning
+#else
+#warning visible warning
+#endif
+[[vendor::optional({1, [2], (3)}), maybe_unused,]] int unused;
+struct [[maybe_unused]] S { [[maybe_unused]] int a; };
+enum E { ITEM [[maybe_unused]] = 2 };
+[[nodiscard("read me")]] int answer([[maybe_unused]] int x);
+int answer(int x) { return x + ITEM; }
+[[deprecated("old")]] int old(void) { return 1; }
+[[noreturn]] void bad(void) { return; }
+int main(void) {
+    [[maybe_unused]] int x = 0;
+    int y [[maybe_unused]] = 40;
+    answer(y);
+    (void)answer(y);
+    switch (old()) {
+    case 1: [[__fallthrough__]];
+    default: return answer(y);
+    }
+}
+SRC
+"$compiler" "$work/attrs.c" -o "$work/attrs" 2>"$work/diagnostics"
+status_is 42 "$work/attrs"
+for message in 'visible warning' 'deprecated declaration' 'discarded nodiscard result' 'return in noreturn function'; do
+    test "$(grep -cF "$message" "$work/diagnostics")" = 1
+done
+if grep -F 'ignored warning' "$work/diagnostics"; then exit 1; fi
+"$compiler" -E "$work/attrs.c" >"$work/attrs.i" 2>"$work/diagnostics"
+grep -F 'nodiscard' "$work/attrs.i" >/dev/null
+echo '[[nodiscard(42)]] int f(void);' >"$work/broken.c"
+reject 'invalid attribute argument' "$work/broken.c"
+echo '[[vendor::x({1])]] int x;' >"$work/broken.c"
+reject 'unbalanced attribute arguments' "$work/broken.c"
+
+cat > "$work/staging.c" <<'SRC'
+long sum(long a,long b,long c,long d,long e,long f,long g,long h) {
+    return a+b+c+d+e+f+g+h;
+}
+int main(void) {
+    long x = 17;
+    char padding[160];
+    long y = 25;
+    return sum(x, y, -128, 127, 1, 0, x, -17);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/staging.c" -o "$work/staging"
+    status_is 42 "$work/staging"
+done
+
 echo "Passed AtomCC regression checks with $compiler"

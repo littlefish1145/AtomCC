@@ -114,7 +114,7 @@ long macro_lookup(long pos, long n) {
 }
 
 long probe_name(long p, long n) {
-    return named(p, n, "__has_include") || named(p, n, "__has_embed");
+    return named(p, n, "__has_c_attribute") || named(p, n, "__has_include") || named(p, n, "__has_embed");
 }
 
 long macro_operand(void) {
@@ -322,6 +322,14 @@ void directive(void) {
         long id = macro_operand();
         if (id > 0) macro_len[id] = 0;
         directive_end();
+    } else if (named(p, n, "warning")) {
+        diagnostic_prefix();
+        say(2, "warning: ");
+        horizontal_space();
+        long begin = cursor;
+        directive_skip();
+        write_all(2, source + begin, cursor - begin);
+        say(2, "\n");
     } else if (named(p, n, "error")) {
         fail("active #error directive");
     } else if (!n) {
@@ -582,4 +590,22 @@ long keyword(char *s) {
 
 void expect(long t) {
     if (!accept(t)) fail("unexpected token");
+}
+
+/* Keep attribute spelling and feature tests in sync. */
+long attribute_kind(void) {
+    if (token != ID) fail("expected attribute name");
+    long p = start;
+    long n = length;
+    if (n > 4 && source[p] == '_' && source[p+1] == '_' &&
+        source[p+n-2] == '_' && source[p+n-1] == '_') {
+        p = p + 2;
+        n = n - 4;
+    }
+    if (named(p, n, "fallthrough")) return 1;
+    if (named(p, n, "maybe_unused")) return 2;
+    if (named(p, n, "deprecated")) return 4;
+    if (named(p, n, "nodiscard")) return 8;
+    if (named(p, n, "noreturn") || named(p, n, "_Noreturn")) return 16;
+    return 0;
 }

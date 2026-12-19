@@ -113,6 +113,19 @@ void pop_argument(long slot) {
     pop(0x58 + (reg & 7));
 }
 
+/* Staged arguments do not need a copy in RAX. */
+void stage_scalar(void) {
+    if (optimize && constant_end == pc && constant_value >= -128 && constant_value <= 127) {
+        pc = constant_start;
+        byte(0x6a);
+        byte(constant_value);
+    } else if (frame_load) {
+        pc = address_start;
+        frame_operand(0xff, 1, address_offset);
+    } else byte(0x50);
+    depth = depth + 1;
+}
+
 void call_signature(long symbol, long system_call, long signature) {
     long indirect = !symbol && !system_call;
     if (indirect) push();
@@ -150,7 +163,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 has_aggregate = 1;
                 words = arg_words(t);
                 stage_object(width(t), words);
-            } else push();
+            } else stage_scalar();
             args[argc].words = words;
             staged = staged + words;
             args[argc].staged = staged;

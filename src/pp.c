@@ -370,13 +370,25 @@ long pp_expr(long min, long evaluate) {
     long a = 0;
     pp_unsigned = 0;
     if (op == ID && probe_name(start, length)) {
+        long attribute = word("__has_c_attribute");
         long embed = word("__has_embed");
         scan_expanded();
-        if (token != '(') fail("expected '(' in file probe");
+        if (token != '(') fail("expected '(' in feature probe");
         scan_expanded();
-        a = resource(include_paths + include_depth * 4096, embed, 1, evaluate);
+        if (attribute) {
+            if (attribute_kind()) a = 202311;
+            scan_expanded();
+            if (token == ':') {
+                scan_expanded();
+                if (token != ':') fail("expected attribute namespace separator");
+                scan_expanded();
+                attribute_kind();
+                scan_expanded();
+                a = 0;
+            }
+        } else a = resource(include_paths + include_depth * 4096, embed, 1, evaluate);
         pp_unsigned = 0;
-        if (token != ')') fail("expected ')' in file probe");
+        if (token != ')') fail("expected ')' in feature probe");
         scan_expanded();
     } else if (word("defined")) {
         long t = scan();

@@ -18,6 +18,7 @@ long last_return_end;
 long last_join;
 long pending_cc;
 long pending_sib;
+long frame_load;
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
 long branch_count;
@@ -30,7 +31,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = pending_sib = 0;
+    pending_cc = pending_sib = frame_load = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -95,11 +96,13 @@ void immediate(long n) {
 
 void frame_operand(long opcode, long count, long offset) {
     bytes(opcode, count);
+    /* PUSH uses /6, other frame operations target RAX. */
+    long modrm = opcode == 0xff ? 0x75 : 0x45;
     if (optimize && offset >= -128 && offset <= 127) {
-        byte(0x45);
+        byte(modrm);
         byte(offset);
     } else {
-        byte(0x85);
+        byte(modrm + 64);
         bytes(offset, 4);
     }
 }
@@ -152,6 +155,7 @@ void load(long width, long uns) {
     } else if (optimize && address_end == pc) {
         pc = address_start;
         frame_operand(opcode, n, address_offset);
+        frame_load = width == 8;
     } else {
         bytes(opcode, n);
         byte(0);
@@ -215,7 +219,7 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = pending_sib = 0;
+        pending_cc = pending_sib = frame_load = 0;
     }
     put(code, at, target - at - 4, 4);
 }
@@ -315,6 +319,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = 0;
+    pending_cc = pending_sib = frame_load = 0;
     constant_end = 0;
 }

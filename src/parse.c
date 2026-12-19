@@ -39,6 +39,8 @@ long scope_start;
 long return_type;
 long return_slot;
 long active_function;
+char g_attributes[4096];
+long discarded_call;
 long tag_count;
 long tag_base;
 int tag_name[4096];
@@ -268,7 +270,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = 0;
+    pending_cc = pending_sib = frame_load = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];
@@ -311,8 +313,62 @@ long type_specifier(void) {
     return t;
 }
 
+void attribute_args(long close) {
+    descend();
+    while (!accept(close)) {
+        if (accept('(')) attribute_args(')');
+        else if (accept('[')) attribute_args(']');
+        else if (accept('{')) attribute_args('}');
+        else {
+            if (!token || token == ')' || token == ']' || token == '}')
+                fail("unbalanced attribute arguments");
+            next();
+        }
+    }
+    ascend();
+}
+
+long attributes(long statement_position) {
+    long flags = 0;
+    while (token == '[' && peek_token() == '[') {
+        next();
+        next();
+        while (token != ']') {
+            if (accept(',')) continue;
+            long kind = attribute_kind();
+            next();
+            if (accept(':')) {
+                expect(':');
+                expect(ID);
+                kind = 0;
+            }
+            if (accept('(')) {
+                if (!kind) attribute_args(')');
+                else {
+                    if (!(kind & 12) || token != STR) fail("invalid attribute argument");
+                    while (token == STR) next();
+                    expect(')');
+                }
+            }
+            flags = flags | kind;
+            if (!accept(',')) break;
+        }
+        expect(']');
+        expect(']');
+    }
+    if (flags & 1) {
+        if (!statement_position || !switch_type || !accept(';') ||
+            (!word("case") && !word("default")))
+            fail("fallthrough must precede a case or default");
+    }
+    return flags;
+}
+
 long pointer_type(long t) {
-    while (accept('*')) t = t + TY_POINTER;
+    while (accept('*')) {
+        attributes(0);
+        t = t + TY_POINTER;
+    }
     return t;
 }
 
@@ -400,9 +456,11 @@ void declarator_identifier(void) {
 }
 
 long parameter_type(void) {
+    attributes(0);
     long t = grouped_declarator(pointer_type(type_specifier()), 2);
     long grouped = declarator_length;
     if (!grouped && token == ID) declarator_identifier();
+    attributes(0);
     long pos = declarator_name;
     long len = declarator_length;
     if (declarator_count) t = t + TY_POINTER;
@@ -723,10 +781,13 @@ void primary(void) {
         long n = length;
         long l = local(p, n);
         long g = global(p, n);
+        if (!l && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
         next();
         if (!l && (syscall_name || (g && g_kind[g] == GLOBAL_FUNCTION)) && accept('(')) {
+            long discarded = discarded_call == p && (g_attributes[g] & 8);
             call(g, syscall_name);
+            if (discarded && token == ';') diagnostic("warning: discarded nodiscard result");
         } else if (!l && g && g_kind[g] == GLOBAL_FUNCTION) {
             function_address(g);
             result = g_signature[g];
@@ -1287,6 +1348,7 @@ long new_enum(long p, long n, long base) {
 }
 
 long aggregate_specifier(long is_union) {
+    attributes(0);
     long p = start;
     long n = 0;
     if (token == ID) {
@@ -1327,6 +1389,7 @@ long aggregate_specifier(long is_union) {
     long size = 0;
     long last = 0;
     while (token != '}') {
+        attributes(0);
         if (static_assertion()) continue;
         long requested = requested_alignment();
         long unnamed = (word("struct") || word("union")) && peek_token() == '{';
@@ -1336,6 +1399,7 @@ long aggregate_specifier(long is_union) {
             if (last && member_array[last] < 0) fail("flexible array must be last");
             long field = grouped_declarator(pointer_type(specifier), 1);
             if (!unnamed) declarator_identifier();
+            attributes(0);
             long field_size = width(field);
             if (aggregate(field) && flexible[field - TY_AGGREGATE]) {
                 if (!is_union) fail("nested flexible structure");
@@ -1401,6 +1465,7 @@ void enumerator(long p, long n, long owner, long member, long value) {
 }
 
 long enum_specifier(void) {
+    attributes(0);
     long p = start;
     long n = 0;
     if (token == ID) {
@@ -1448,6 +1513,7 @@ long enum_specifier(void) {
         long enumerator_name = start;
         long enumerator_len = length;
         next();
+        attributes(0);
         if (accept('=')) {
             value = integer_constant();
             source_type = result;
@@ -1791,9 +1857,9 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
 }
 
-long global_declarator(long t, long requested, long alias, long readonly);
+long global_declarator(long t, long requested, long alias, long readonly, long flags);
 
-void declaration(void) {
+void declaration(long flags) {
     long requested = requested_alignment();
     long alias = keyword("typedef");
     long readonly = keyword("constexpr");
@@ -1807,10 +1873,11 @@ void declaration(void) {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
         long t = grouped_declarator(pointer_type(base), 1);
         declarator_identifier();
+        long extra = attributes(0);
         if (alias && declarator_count) fail("array typedef is not supported");
         if (inferred && (t || !first)) fail("invalid auto declarator");
         if (active_function) local_declarator(t, requested, alias, readonly, inferred);
-        else if (global_declarator(t, requested, alias, readonly)) {
+        else if (global_declarator(t, requested, alias, readonly, flags | extra)) {
             if (!first) fail("function definition in declaration list");
             return;
         }
@@ -1901,8 +1968,10 @@ void block(long function_body) {
     }
     expect('{');
     while (token && token != '}') {
+        long flags = attributes(1);
+        if (flags & 1) continue;
         if (case_label() || named_label() || static_assertion()) continue;
-        if (declaration_start()) declaration();
+        if (declaration_start()) declaration(flags);
         else statement();
     }
     expect('}');
@@ -1993,6 +2062,7 @@ void statement_inner(void) {
     } else if (token == '{') {
         block(0);
     } else if (keyword("return")) {
+        if (g_attributes[active_function] & 16) diagnostic("warning: return in noreturn function");
         if (token != ';') {
             expression_list();
             if (return_type == TY_VOID) fail("void function returns a value");
@@ -2019,14 +2089,6 @@ void statement_inner(void) {
         }
     } else if (keyword("goto")) {
         go_to();
-    } else if (accept('[')) {
-        expect('[');
-        if (!keyword("fallthrough")) fail("unsupported statement attribute");
-        expect(']');
-        expect(']');
-        expect(';');
-        if (!switch_type || (!word("case") && !word("default")))
-            fail("fallthrough must precede a case or default");
     } else if (keyword("switch")) {
         switch_statement();
     } else if (keyword("while")) {
@@ -2063,7 +2125,8 @@ void statement_inner(void) {
         long saved_tag_base = tag_base;
         scope_start = count;
         tag_base = tags + 1;
-        if (declaration_start()) declaration();
+        long flags = attributes(0);
+        if (declaration_start()) declaration(flags);
         else {
             if (token != ';') {
                 expression_list();
@@ -2106,7 +2169,9 @@ void statement_inner(void) {
         expect(';');
         patch(jump(0xe9), loop_target);
     } else if (!accept(';')) {
+        discarded_call = token == ID ? start : -1;
         expression_list();
+        discarded_call = -1;
         rvalue();
         expect(';');
     }
@@ -2114,7 +2179,7 @@ void statement_inner(void) {
 
 void statement(void) {
     descend();
-    statement_inner();
+    if (!(attributes(1) & 1)) statement_inner();
     ascend();
 }
 
@@ -2159,6 +2224,7 @@ long function(long g, long t, long previous) {
     local_count = 0;
     return_type = t;
     long signature = parameter_list(t, 1);
+    g_attributes[g] = g_attributes[g] | attributes(0);
     if (previous && signature != g_signature[g]) fail("conflicting function declaration");
     g_kind[g] = GLOBAL_FUNCTION;
     g_signature[g] = signature;
@@ -2185,7 +2251,7 @@ long function(long g, long t, long previous) {
     }
     save_parameters(g);
     label_count = 0;
-    active_function = 1;
+    active_function = g;
     block(1);
     active_function = 0;
     long i = 0;
@@ -2210,7 +2276,7 @@ long function(long g, long t, long previous) {
     return 1;
 }
 
-long global_declarator(long t, long requested, long alias, long readonly) {
+long global_declarator(long t, long requested, long alias, long readonly, long flags) {
     long pos = declarator_name;
     long len = declarator_length;
     if (alias && token == '(') t = prototype_signature(t);
@@ -2227,6 +2293,7 @@ long global_declarator(long t, long requested, long alias, long readonly) {
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
+    g_attributes[g] = g_attributes[g] | flags;
     if (alias) {
         if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
         g_kind[g] = GLOBAL_TYPEDEF;
@@ -2285,6 +2352,7 @@ long global_declarator(long t, long requested, long alias, long readonly) {
 
 void translation_unit(void) {
     while (token) {
-        if (!static_assertion()) declaration();
+        long flags = attributes(0);
+        if (!static_assertion()) declaration(flags);
     }
 }
