@@ -670,6 +670,36 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/rounding-reference"
 fi
 
+cat >"$work/environment.c" <<'SRC'
+#include <fenv.h>
+static_assert(sizeof(fenv_t)==32);
+int main(void) {
+    fenv_t original, raised, held, current;
+    if(fegetenv(&original))return 1;
+    if(fesetround(FE_UPWARD) || fegetenv(&raised))return 2;
+    if(fesetround(FE_DOWNWARD) || fesetenv(&raised) || fegetround()!=FE_UPWARD)return 3;
+    if(feholdexcept(&held) || fegetround()!=FE_UPWARD)return 4;
+    if(fesetround(FE_TOWARDZERO) || fesetenv(&held) || fegetround()!=FE_UPWARD)return 5;
+    if(fesetenv(FE_DFL_ENV) || fegetround()!=FE_TONEAREST)return 6;
+    if(fegetenv(&current) || fesetenv(&original))return 7;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/environment.c" -o "$work/environment"
+    status_is 42 "$work/environment"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/environment.c" -lm -o "$work/environment-reference"
+    status_is 42 "$work/environment-reference"
+fi
+echo '#include <fenv.h>
+int main(void){const fenv_t e={};return fegetenv(&e);}' >"$work/broken.c"
+reject 'floating environment destination is const' "$work/broken.c"
+echo '#include <fenv.h>
+int main(void){int e;return fesetenv(&e);}' >"$work/broken.c"
+reject 'expected a pointer to fenv_t' "$work/broken.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

@@ -3365,11 +3365,59 @@ void fenv_round(long set) {
     lvalue = array_size = 0;
 }
 
+void fenv_environment(long op) {
+    expect('(');
+    expression(1);
+    rvalue();
+    if (result < TY_POINTER || width(result - TY_POINTER) != 32)
+        fail("expected a pointer to fenv_t");
+    if (op != 1 && (qualifiers(result - TY_POINTER) & 1))
+        fail("floating environment destination is const");
+    expect(')');
+    long slot = reserve_frame(TY_LONG, 0);
+    if (op == 1) {
+        bytes(0xfff88348, 4);
+        long defaults = jump(0x840f);
+        bytes(0x20d9, 2); /* fldenv [rax] */
+        bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+        long done = jump(0xe9);
+        patch(defaults, pc);
+        bytes(0xe3db, 2); /* fninit */
+        immediate(0x1f80);
+        store_at(4, 1, slot);
+        bytes(0x95ae0f, 3);
+        bytes(slot, 4);
+        patch(done, pc);
+    } else {
+        bytes(0x30d9, 2); /* fnstenv [rax], masks x87 exceptions */
+        bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
+        if (!op) bytes(0x20d9, 2); /* restore original masks */
+        else {
+            bytes(0xe2db, 2); /* fnclex */
+            bytes(0x1c488b, 3);
+            bytes(0xe181, 2);
+            bytes(0xffffffc0, 4);
+            bytes(0xc981, 2);
+            bytes(0x1f80, 4);
+            bytes(0xc889, 2);
+            store_at(4, 1, slot);
+            bytes(0x95ae0f, 3);
+            bytes(slot, 4);
+        }
+    }
+    immediate(0);
+    result = TY_INT;
+    lvalue = array_size = 0;
+}
+
 void primary(void) {
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
-    if (keyword("__atom_fegetround")) fenv_round(0);
+    if (keyword("__atom_fegetenv")) fenv_environment(0);
+    else if (keyword("__atom_fesetenv")) fenv_environment(1);
+    else if (keyword("__atom_feholdexcept")) fenv_environment(2);
+    else if (keyword("__atom_fegetround")) fenv_round(0);
     else if (keyword("__atom_fesetround")) fenv_round(1);
     else if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);

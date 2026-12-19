@@ -494,7 +494,12 @@ char *builtin_header(char *name) {
     if (equal(name, "fenv.h")) return
         "#ifndef __ATOM_FENV\n@__ATOM_FENV\n@__STDC_VERSION_FENV_H__ 202311L\n"
         "@FE_TONEAREST 0\n@FE_DOWNWARD 1024\n@FE_UPWARD 2048\n@FE_TOWARDZERO 3072\n"
+        "typedef struct { unsigned int __x87[7]; unsigned int __mxcsr; } fenv_t;\n"
+        "@FE_DFL_ENV ((const fenv_t *)-1)\n"
         "int fegetround(void);int fesetround(int);\n"
+        "int fegetenv(fenv_t *);int fesetenv(const fenv_t *);int feholdexcept(fenv_t *);\n"
+        "@fegetenv(p) __atom_fegetenv(p)\n@fesetenv(p) __atom_fesetenv(p)\n"
+        "@feholdexcept(p) __atom_feholdexcept(p)\n"
         "@fegetround() __atom_fegetround()\n@fesetround(r) __atom_fesetround(r)\n#endif\n";
     if (equal(name, "float.h")) return
         "#ifndef __ATOM_FLOAT\n@__ATOM_FLOAT\n@__STDC_VERSION_FLOAT_H__ 202311L\n"
