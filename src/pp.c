@@ -5,6 +5,8 @@
  */
 char pp_buffer[1048576];
 long pp_size;
+unsigned char buffer_flags[262144];
+long scan_blocked;
 
 struct MacroArg {
     long begin, end;
@@ -82,12 +84,19 @@ long pp_token_end(char *buf, long p, long end) {
 void pp_char(long c) {
     if (pp_size >= 1048576) fail("macro expansion buffer exhausted");
     pp_buffer[pp_size] = c;
+    set_pp_flags(buffer_flags, pp_size, 0);
     pp_size = pp_size + 1;
+}
+
+void pp_separator(long gap) {
+    pp_char(' ');
+    if (!gap) set_pp_flags(buffer_flags, pp_size - 1, 1);
 }
 
 void pp_copy(long begin, long end) {
     while (begin < end) {
         pp_char(source[begin]);
+        set_pp_flags(buffer_flags, pp_size - 1, pp_flags(source_flags, begin));
         begin = begin + 1;
     }
 }
@@ -96,6 +105,8 @@ long pp_source(char *buffer, long begin, long end) {
     if (end - begin >= 1048576 - source_size) fail("macro expansion capacity exceeded");
     long at = source_size;
     while (begin < end) {
+        if (buffer == pp_buffer) set_pp_flags(source_flags, source_size, pp_flags(buffer_flags, begin));
+        else if (buffer == source) set_pp_flags(source_flags, source_size, pp_flags(source_flags, begin));
         source[source_size] = buffer[begin];
         source_size = source_size + 1;
         begin = begin + 1;
@@ -128,7 +139,7 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
             if (c == ')') depth = depth - 1;
             p = pp_token_end(source, p, limit);
         }
-        if (p >= limit) fail("unterminated macro argument list");
+        if (p >= limit) return -1;
         args[count].end = p;
         args[count].expanded_begin = -1;
         count = count + 1;
@@ -159,8 +170,10 @@ void expand_argument(struct MacroArg *arg) {
     prescan_depth = prescan_depth + 1;
     scan_expanded();
     while (token) {
-        if (pp_size != scratch) pp_char(' ');
+        if (pp_size != scratch) pp_separator(scan_gap);
+        long at = pp_size;
         pp_copy(start, start + length);
+        if (scan_blocked) set_pp_flags(buffer_flags, at, 2);
         scan_expanded();
     }
     arg->expanded_begin = pp_source(pp_buffer, scratch, pp_size);
@@ -187,7 +200,7 @@ void stringify(struct MacroArg *arg) {
             p = p + 1;
         }
         long next = pp_skip(p, arg->end);
-        if (next > p && next < arg->end) pp_char(' ');
+        if (next > p && next < arg->end && !(pp_flags(source_flags, p) & 1)) pp_char(' ');
         p = next;
     }
     pp_char(34);
@@ -197,7 +210,51 @@ long paste_marker(long p, long end) {
     return p + 1 < end && source[p] == '#' && source[p+1] == '#';
 }
 
-long emit_operand(long from, long end, long output, long paste, long prior) {
+/* Diagnose malformed operators even in macros that are never invoked. */
+void validate_replacement(long id) {
+    long end = macro_end[id];
+    long p = pp_skip(macro_begin[id], end);
+    long optional = 0;
+    long operand = 0;
+    long paste = 0;
+    while (p < end) {
+        long next = pp_token_end(source, p, end);
+        long after = pp_skip(next, end);
+        if (paste_marker(p, end)) {
+            if (!operand || paste || after == end) fail("misplaced macro token paste");
+            paste = 1;
+            p = after;
+            continue;
+        }
+        if (named(p, next - p, "__VA_OPT__")) {
+            if (!macro_variadic[id] || optional) fail("invalid __VA_OPT__");
+            if (after == end || source[after] != '(') fail("expected '(' after __VA_OPT__");
+            optional = 1;
+            operand = paste = 0;
+            p = pp_skip(after + 1, end);
+            continue;
+        }
+        if (named(p, next - p, "__VA_ARGS__") && !macro_variadic[id])
+            fail("__VA_ARGS__ requires a variadic macro");
+        if (optional && source[p] == '(') optional = optional + 1;
+        if (optional && source[p] == ')') {
+            optional = optional - 1;
+            if (!optional && paste) fail("misplaced macro token paste");
+        }
+        if (source[p] == '#' && macro_arity[id]) {
+            if (after == end || !alpha(source[after])) fail("expected macro parameter after #");
+            long len = pp_token_end(source, after, end) - after;
+            if (parameter_index(id, after, len) < 0 && !named(after, len, "__VA_OPT__"))
+                fail("expected macro parameter after #");
+        }
+        operand = 1;
+        paste = 0;
+        p = after;
+    }
+    if (optional) fail("unterminated __VA_OPT__");
+}
+
+long emit_operand(long from, long end, long output, long paste, long prior, long gap) {
     long p = pp_skip(from, end);
     long last = -1;
     while (p < end) {
@@ -206,14 +263,16 @@ long emit_operand(long from, long end, long output, long paste, long prior) {
             pp_copy(p, next);
             if (pp_token_end(pp_buffer, prior, pp_size) != pp_size)
                 fail("token paste does not form one preprocessing token");
+            set_pp_flags(buffer_flags, prior, 0);
             last = prior;
         } else {
-            if (pp_size > output) pp_char(' ');
+            if (pp_size > output) pp_separator(gap);
             last = pp_size;
             pp_copy(p, next);
         }
         paste = 0;
         p = pp_skip(next, end);
+        gap = p > next && !(pp_flags(source_flags, next) & 1);
     }
     return last;
 }
@@ -222,6 +281,7 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
     long prior = -1;
     long paste = 0;
     long have_operand = 0;
+    long gap = 0;
     p = pp_skip(p, end);
     while (p < end) {
         if (paste_marker(p, end)) {
@@ -231,23 +291,17 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
             continue;
         }
         long next = pp_token_end(source, p, end);
+        long quote = source[p] == '#' && macro_arity[id];
+        if (quote) {
+            p = pp_skip(next, end);
+            next = pp_token_end(source, p, end);
+        }
         long from = p;
         long to = next;
         long param = -1;
         if (alpha(source[p])) param = parameter_index(id, p, next - p);
-        if (source[p] == '#' && macro_arity[id]) {
-            long name = pp_skip(next, end);
-            if (name >= end || !alpha(source[name])) fail("expected macro parameter after #");
-            next = pp_token_end(source, name, end);
-            param = parameter_index(id, name, next - name);
-            if (param < 0) fail("expected macro parameter after #");
-            long literal = pp_size;
-            stringify(&args[param]);
-            from = pp_source(pp_buffer, literal, pp_size);
-            to = source_size - 1;
-            pp_size = literal;
-        } else if (param >= 0) {
-            if (paste || paste_marker(pp_skip(next, end), end)) {
+        if (param >= 0) {
+            if (quote || paste || paste_marker(pp_skip(next, end), end)) {
                 from = args[param].begin;
                 to = args[param].end;
             } else {
@@ -256,9 +310,7 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
                 to = args[param].expanded_end;
             }
         } else if (macro_variadic[id] && named(p, next - p, "__VA_OPT__")) {
-            long open = pp_skip(next, end);
-            if (open == end || source[open] != '(') fail("expected '(' after __VA_OPT__");
-            long inner = open + 1;
+            long inner = pp_skip(next, end) + 1;
             long close = pp_skip(inner, end);
             long depth = 0;
             while (close < end) {
@@ -267,25 +319,36 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
                 if (source[close] == ')') depth = depth - 1;
                 close = pp_skip(pp_token_end(source, close, end), end);
             }
-            if (close == end) fail("unterminated __VA_OPT__");
             next = close + 1;
-            if (paste || paste_marker(pp_skip(next, end), end))
-                fail("token paste adjacent to __VA_OPT__ is not supported");
             long variadic = macro_arity[id] - 1;
             expand_argument(&args[variadic]);
-            prior = -1;
+            from = to = inner;
             if (args[variadic].expanded_begin != args[variadic].expanded_end) {
-                prior = render_macro(id, args, inner, close, output);
+                /* Render the optional sequence as one operand. Its outer
+                 * tokens can then participate in either adjacent paste. */
+                long saved = pp_size;
+                render_macro(id, args, inner, close, saved);
+                from = pp_source(pp_buffer, saved, pp_size);
+                to = source_size - 1;
+                pp_size = saved;
             }
-            have_operand = 1;
-            p = pp_skip(next, end);
-            continue;
         }
-        long last = emit_operand(from, to, output, paste, prior);
+        if (quote) {
+            struct MacroArg raw;
+            raw.begin = from;
+            raw.end = to;
+            long literal = pp_size;
+            stringify(&raw);
+            from = pp_source(pp_buffer, literal, pp_size);
+            to = source_size - 1;
+            pp_size = literal;
+        }
+        long last = emit_operand(from, to, output, paste, prior, gap);
         if (last >= 0 || !paste) prior = last;
         have_operand = 1;
         paste = 0;
         p = pp_skip(next, end);
+        gap = p > next && !(pp_flags(source_flags, next) & 1);
     }
     if (paste) fail("misplaced macro token paste");
     return prior;
@@ -305,10 +368,47 @@ long macro_opening(void) {
     return p;
 }
 
+/* A replacement may supply the opening parenthesis while the caller
+ * supplies the closing one. Join just the consumed fragments and retain
+ * the caller's cursor after the closing token. */
+void spanning_arguments(long id, long opening, struct MacroArg *args) {
+    long saved = pp_size;
+    long depth = 0;
+    long p = opening;
+    while (1) {
+        long begin = p;
+        while (p < limit) {
+            p = pp_skip(p, limit);
+            if (p >= limit) break;
+            if (source[p] == '(') depth = depth + 1;
+            if (source[p] == ')') depth = depth - 1;
+            p = pp_token_end(source, p, limit);
+            if (!depth) break;
+        }
+        pp_copy(begin, p);
+        while (cursor < p) {
+            if (source[cursor] == 10) scan_line = scan_line + 1;
+            cursor = cursor + 1;
+        }
+        if (!depth) break;
+        if (macro_depth == macro_floor) fail("unterminated macro argument list");
+        pop_macro();
+        pp_separator(0);
+        p = cursor;
+    }
+    long outer = limit;
+    long joined = pp_source(pp_buffer, saved, pp_size);
+    pp_size = saved;
+    limit = source_size - 1;
+    if (read_macro_arguments(id, joined, args) < 0) fail("unterminated macro argument list");
+    limit = outer;
+}
+
 long substitute(long id, long opening) {
-    struct MacroArg args[9];
+    struct MacroArg args[128];
     if (macro_arity[id]) {
         long end = read_macro_arguments(id, opening, args);
+        if (end < 0) spanning_arguments(id, opening, args);
         while (cursor < end) {
             if (source[cursor] == 10) scan_line = scan_line + 1;
             cursor = cursor + 1;
@@ -333,12 +433,21 @@ void push_macro(long id, long begin, long end) {
 }
 
 void scan_expanded(void) {
+    long gap = 0;
     while (1) {
+        scan_gap = 0;
+        scan_blocked = 0;
         token = scan();
+        gap = gap || scan_gap;
+        scan_gap = gap;
         length = cursor - start;
         if (token != ID) return;
         long id = macro_lookup(start, length);
-        if (!id || macro_active[id]) return;
+        if (!id || (pp_flags(source_flags, start) & 2)) return;
+        if (macro_active[id]) {
+            scan_blocked = 1;
+            return;
+        }
         long opening = -1;
         if (macro_arity[id]) {
             opening = macro_opening();

@@ -83,8 +83,10 @@ long macro_end[2048];
 char macro_variadic[2048];
 char macro_has_hash[2048];
 long macro_arity[2048]; /* Zero denotes an object-like macro, otherwise arity + 1. */
-long macro_parameter[16384];
-long macro_parameter_len[16384];
+long parameter_used;
+int parameter_base[2048];
+int macro_parameter[16384];
+int macro_parameter_len[16384];
 long macro_active[2048];
 long macro_depth;
 long macro_floor;
@@ -272,7 +274,7 @@ long same_token(long a, long b, long len) {
 long parameter_index(long id, long name, long len) {
     long i = 0;
     while (i < macro_arity[id] - 1) {
-        long at = id * 8 + i;
+        long at = parameter_base[id] + i;
         if (len == macro_parameter_len[at] && same_token(name, macro_parameter[at], len))
             return i;
         i = i + 1;
@@ -282,6 +284,7 @@ long parameter_index(long id, long name, long len) {
 }
 
 void macro_parameters(long id) {
+    parameter_base[id] = parameter_used;
     macro_arity[id] = 0;
     macro_variadic[id] = 0;
     if (source[cursor] != '(') return;
@@ -300,9 +303,13 @@ void macro_parameters(long id) {
         if (!alpha(source[name])) fail("expected macro parameter name");
         cursor = identifier_end(name);
         long len = cursor - name;
-        if (macro_arity[id] >= 9) fail("at most eight macro parameters are supported");
+        if (macro_arity[id] > 127 || parameter_used == 16384)
+            fail("macro parameter capacity exceeded");
+        if (named(name, len, "__VA_OPT__") || named(name, len, "__VA_ARGS__"))
+            fail("reserved variadic macro parameter");
         if (parameter_index(id, name, len) >= 0) fail("duplicate macro parameter");
-        long at = id * 8 + macro_arity[id] - 1;
+        long at = parameter_used;
+        parameter_used = parameter_used + 1;
         macro_parameter[at] = name;
         macro_parameter_len[at] = len;
         macro_arity[id] = macro_arity[id] + 1;
@@ -315,6 +322,8 @@ void macro_parameters(long id) {
     }
     cursor = cursor + 1;
 }
+
+void validate_replacement(long id);
 
 void directive(void) {
     input_line = scan_line;
@@ -395,6 +404,7 @@ void directive(void) {
         long i = macro_begin[id];
         while (i < cursor && source[i] != '#') i = i + 1;
         if (i < cursor) macro_has_hash[id] = 1;
+        validate_replacement(id);
     } else if (named(p, n, "undef")) {
         long id = macro_operand();
         if (id > 0) macro_len[id] = 0;
@@ -423,6 +433,22 @@ void pop_macro(void) {
     limit = macro_limit[macro_depth];
 }
 
+/* Expansion-only separators preserve token boundaries but disappear
+ * during stringification. Disabled identifiers stay inert on rescans. */
+unsigned char source_flags[262144];
+
+long pp_flags(unsigned char *table, long pos) {
+    return (table[pos >> 2] >> ((pos & 3) * 2)) & 3;
+}
+
+void set_pp_flags(unsigned char *table, long pos, long bits) {
+    long shift = (pos & 3) * 2;
+    long i = pos >> 2;
+    table[i] = (table[i] & ~(3 << shift)) | (bits << shift);
+}
+
+long scan_gap;
+
 void space(void) {
     long more = 1;
     while (more) {
@@ -447,11 +473,13 @@ void space(void) {
         } else {
             long c = source[cursor];
             if (c == ' ' || c == 9 || c == 13 || c == 10 || c == 12 || c == 11) {
+                if (!(pp_flags(source_flags, cursor) & 1)) scan_gap = 1;
                 if (c == 10) scan_line = scan_line + 1;
                 cursor = cursor + 1;
             } else if (c == '/' && source[cursor + 1] == '/') {
                 while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
             } else if (c == '/' && source[cursor + 1] == '*') {
+                scan_gap = 1;
                 input_line = scan_line;
                 cursor = cursor + 2;
                 while (cursor + 1 < limit &&

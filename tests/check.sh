@@ -842,6 +842,63 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/macro-reference-expanded"
 fi
 
+cat >"$work/rescan.c" <<'SRC'
+#define QUOTE(x) #x
+#define EXPAND(x) QUOTE(x)
+#define EMPTY
+#define N 2
+#define INCR(x) x+1
+#define V(...) head ## __VA_OPT__(tail) ## End
+#define Q(...) #__VA_OPT__(a+b __VA_ARGS__)
+#define R(...) __VA_OPT__(__VA_ARGS__) ## 42
+#define ORDER(...) ab ## __VA_OPT__(X Y) ## cd
+#define A() A
+#define AGAIN(x) x()
+#define ADD(x,y) ((x)+(y))
+#define START ADD(
+#define OUTER START (15+
+#define PICK(a,b,c,d,e,f,g,h,i,j,k,l,...) l __VA_OPT__(+ __VA_ARGS__)
+#define MULTI(...) __VA_OPT__(x ## y)
+#define xy 42
+int headEnd = 1, headtailEnd = 2;
+int equal_text(char *s, char *t) {
+    while (*s && *s == *t) {s++; t++;}
+    return *s == *t;
+}
+int main(void) {
+    if (V() != 1 || V(EMPTY) != 1 || V(0) != 2) return 1;
+    if (R() != 42 || R(N) != 242 || MULTI(1) != 42) return 2;
+    if (!equal_text(Q(), "") || !equal_text(Q(N), "a+b 2")) return 3;
+    if (!equal_text(EXPAND(INCR(N)), "2+1") || !equal_text(EXPAND(a/**/+b), "a +b")) return 4;
+    if (!equal_text(EXPAND(ORDER(1)), "abX Ycd") || !equal_text(EXPAND(ORDER()), "abcd")) return 5;
+    if (!equal_text(EXPAND(AGAIN(A())), "A()")) return 6;
+    if (START 20,22) != 42 || OUTER 5),22) != 42) return 7;
+    if (PICK(1,2,3,4,5,6,7,8,9,10,11,40,2) != 42) return 8;
+    return 42;
+}
+#define LAST(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32, p33, p34, p35, p36, p37, p38, p39, p40, p41, p42, p43, p44, p45, p46, p47, p48, p49, p50, p51, p52, p53, p54, p55, p56, p57, p58, p59, p60, p61, p62, p63, p64, p65, p66, p67, p68, p69, p70, p71, p72, p73, p74, p75, p76, p77, p78, p79, p80, p81, p82, p83, p84, p85, p86, p87, p88, p89, p90, p91, p92, p93, p94, p95, p96, p97, p98, p99, p100, p101, p102, p103, p104, p105, p106, p107, p108, p109, p110, p111, p112, p113, p114, p115, p116, p117, p118, p119, p120, p121, p122, p123, p124, p125, p126) p126
+static_assert(LAST(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126) == 126);
+SRC
+"$compiler" "$work/rescan.c" -o "$work/rescan"
+status_is 42 "$work/rescan"
+"$compiler" -E "$work/rescan.c" >"$work/rescan-expanded.c"
+"$compiler" "$work/rescan-expanded.c" -o "$work/rescan-expanded"
+status_is 42 "$work/rescan-expanded"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/rescan.c" -o "$work/rescan-host"
+    status_is 42 "$work/rescan-host"
+fi
+echo '#define BAD(...) __VA_OPT__(__VA_OPT__(x))' >"$work/broken.c"
+reject 'invalid __VA_OPT__' "$work/broken.c"
+echo '#define BAD(...) __VA_OPT__(x ##)' >"$work/broken.c"
+reject 'misplaced macro token paste' "$work/broken.c"
+echo '#define BAD(x) __VA_ARGS__' >"$work/broken.c"
+reject '__VA_ARGS__ requires a variadic macro' "$work/broken.c"
+echo '#define BAD(...) __VA_OPT__(x' >"$work/broken.c"
+reject 'unterminated __VA_OPT__' "$work/broken.c"
+printf '#define F(x) x\n#define START F(\nSTART 42\n' >"$work/broken.c"
+reject 'unterminated macro argument list' "$work/broken.c"
+
 cat >"$work/interop.c" <<'SRC'
 typedef long cell;
 int host_add(int n);
