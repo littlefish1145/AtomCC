@@ -45,6 +45,11 @@ void save_return_pointer(long offset) {
 
 void change_stack(long amount) {
     if (!amount) return;
+    /* One word of padding. Cleanup may clobber caller-saved rcx. */
+    if (optimize && (amount == 8 || amount == -8)) {
+        byte(amount > 0 ? 0x50 : 0x59);
+        return;
+    }
     long opcode = 0xec;
     if (amount < 0) {
         opcode = 0xc4;

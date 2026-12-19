@@ -74,6 +74,7 @@ long macro_active[2048];
 long macro_depth;
 long macro_floor;
 long prescan_depth;
+long in_condition;
 long macro_stack[128];
 long macro_cursor[128];
 long macro_limit[128];
@@ -122,37 +123,7 @@ long active_cond(void) {
     return !cond_depth || cond_active[cond_depth - 1];
 }
 
-long condition_value(void) {
-    horizontal_space();
-    long negated = source[cursor] == '!';
-    if (negated) {
-        cursor = cursor + 1;
-        horizontal_space();
-    }
-    long p = cursor;
-    long n = identifier_end(p) - p;
-    long value;
-    if (named(p, n, "defined")) {
-        cursor = p + n;
-        horizontal_space();
-        long parens = source[cursor] == '(';
-        if (parens) cursor = cursor + 1;
-        value = macro_operand() != 0;
-        if (parens) {
-            horizontal_space();
-            if (source[cursor] != ')') fail("expected ')' after defined");
-            cursor = cursor + 1;
-        }
-    } else if (n == 1 && (source[p] == '0' || source[p] == '1')) {
-        value = source[p] == '1';
-        cursor = p + 1;
-    } else {
-        fail("expected 0, 1 or defined in preprocessing condition");
-        value = 0;
-    }
-    if (negated) return !value;
-    return value;
-}
+long condition_value(void);
 
 void include_file(void) {
     horizontal_space();
@@ -390,7 +361,7 @@ void space(void) {
                 }
                 if (cursor + 1 >= limit) fail("unterminated comment");
                 cursor = cursor + 2;
-            } else if (!active_cond()) {
+            } else if (!prescan_depth && !active_cond()) {
                 directive_skip();
             } else {
                 more = 0;
@@ -465,7 +436,7 @@ long scan(void) {
             else literal_type = TY_ULONG;
         } else if (longs == 2) literal_type = TY_LLONG;
         else if (!longs && value <= 2147483647ul) literal_type = TY_INT;
-        else if (!longs && base != 10 && value <= 0xfffffffful) literal_type = TY_UINT;
+        else if (!in_condition && !longs && base != 10 && value <= 0xfffffffful) literal_type = TY_UINT;
         else literal_type = TY_LONG;
         number = (long)value;
         return NUM;

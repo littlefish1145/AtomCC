@@ -349,3 +349,92 @@ void scan_expanded(void) {
         limit = end;
     }
 }
+
+long precedence(long op);
+long unsigned_type(long type);
+long fold_binary(long op, long a, long b, long type, long *out);
+void descend(void);
+void ascend(void);
+
+/* Parse skipped operands for syntax and signedness without evaluating them. */
+long pp_unsigned;
+
+long pp_expr(long min, long evaluate) {
+    descend();
+    long op = token;
+    long a = 0;
+    pp_unsigned = 0;
+    if (word("defined")) {
+        long t = scan();
+        long parens = t == '(';
+        if (parens) t = scan();
+        if (t != ID) fail("expected a macro identifier");
+        a = macro_lookup(start, cursor - start) != 0;
+        if (parens && scan() != ')') fail("expected ')' after defined");
+        scan_expanded();
+    } else if (op == NUM || op == ID) {
+        if (op == NUM) {
+            a = number;
+            pp_unsigned = unsigned_type(literal_type);
+        } else a = word("true");
+        scan_expanded();
+    } else {
+        scan_expanded();
+        if (op == '(') {
+            a = pp_expr(2, evaluate);
+            if (token != ')') fail("expected ')' in #if");
+            scan_expanded();
+        } else if (op == '+' || op == '-' || op == '!' || op == '~') {
+            a = pp_expr(13, evaluate);
+            if (op == '-') a = 0ul - a;
+            if (op == '~') a = ~a;
+            if (op == '!') {
+                a = !a;
+                pp_unsigned = 0;
+            }
+        } else fail("expected expression in #if");
+    }
+    while (precedence(token) >= min) {
+        op = token;
+        long p = precedence(op);
+        long uns = pp_unsigned;
+        scan_expanded();
+        if (op == '?') {
+            long yes = pp_expr(2, evaluate && a);
+            uns = pp_unsigned;
+            if (token != ':') fail("expected ':' in #if");
+            scan_expanded();
+            long no = pp_expr(2, evaluate && !a);
+            a = a ? yes : no;
+            pp_unsigned = uns || pp_unsigned;
+        } else {
+            long run = evaluate && !(op == AND && !a) && !(op == OR && a);
+            long b = pp_expr(p + 1, run);
+            if (op != SHL && op != SHR) uns = uns || pp_unsigned;
+            pp_unsigned = uns && p > 4 && p != 8 && p != 9;
+            if (op == AND) a = a && b;
+            else if (op == OR) a = a || b;
+            else if (run && !fold_binary(op, a, b, uns ? TY_ULONG : TY_LONG, &a))
+                fail("invalid arithmetic in #if");
+        }
+    }
+    ascend();
+    return a;
+}
+
+long condition_value(void) {
+    long end = limit;
+    long begin = cursor;
+    directive_skip();
+    limit = cursor;
+    cursor = begin;
+    in_condition = 1;
+    prescan_depth = 1;
+    scan_expanded();
+    long selected = pp_expr(2, 1);
+    if (token) fail("unexpected token in #if");
+    prescan_depth = 0;
+    in_condition = 0;
+    limit = end;
+    return selected != 0;
+}

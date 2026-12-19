@@ -47,7 +47,7 @@ build/stage3 -lc program.c -o program
 - 支持命名结构体和联合体、前置声明、自引用指针、嵌套成员、成员数组、`.`／`->`、聚合赋值及函数间的聚合指针。支持显式花括号列表、成员与数组下标指定、块作用域复合字面量。已用 GCC 对照聚合布局，并验证跨目标文件的结构体指针调用。支持由整数和指针组成的聚合体按值传参和返回，已验证 GCC 双向调用。位域、柔性数组成员、匿名成员和初始化器花括号省略仍待实现。
 - 支持普通枚举和 C23 固定底层类型枚举，包括命名和匿名枚举、固定底层类型的前置声明、作用域遮蔽、显式及递增枚举常量。枚举可用于数组长度、`switch`、指针和标量调用。可用 `alignof`／`_Alignof` 查询当前支持的完整对象类型。
 - 已实现受支持类型上的 `typeof` 和 `typeof_unqual`，部分整数常量表达式中的 `static_assert` 和 `_Static_assert`，以及 C23 的二进制字面量、数字分隔符、`true` 和 `false`。支持整数标量 `constexpr`、块作用域的 `auto` 推导、`nullptr` 和固定大小数组或标量的空初始化器 `{}`。
-- 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。普通 `#if` / `#elif` 的条件限于 `0`、`1` 或 `defined`，可加前导 `!`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，诊断行号按拼接后的逻辑行计算。完整重扫描及 `__VA_OPT__` 与拼接组合仍待完善。
+- 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。暂不支持 `__has_include`、`__has_embed` 和 `__has_c_attribute`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，诊断行号按拼接后的逻辑行计算。完整重扫描及 `__VA_OPT__` 与拼接组合仍待完善。
 - 支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。复杂嵌套声明符仍待实现。
 - `-c` 生成包含符号表和 x86-64 重定位的 ELF64 `ET_REL`。已验证 GCC 与 AtomCC 双向调用，以及由系统链接器解析的函数、全局变量和字符串引用。
 - `-lc` 直接生成 Linux x86-64 glibc 的 ELF 解释器、动态表与函数重定位，适用于已声明且使用当前支持类型的函数。原生链接尚未加载外部目标文件、任意共享库或静态库。常规输出和自举版无需动态加载器。当前 AMD64 System V ABI 支持至多 16 个参数，涵盖整数、指针及由这些类型组成的聚合体。支持寄存器和栈传参、寄存器及隐藏指针返回，并可调用接收这些类型的外部变参函数。浮点 ABI 和 AtomCC 原生变参读取仍待实现。
@@ -64,14 +64,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto`，去符号 | 59,472 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 105,763 |
-| AtomCC Stage 2，`-O0` | 184,486 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 23,408 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 102,104 |
+| AtomCC Stage 2，`-O0` | 188,678 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 23,564 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 43%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 22.9 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 46%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 23.0 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

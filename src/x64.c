@@ -222,6 +222,12 @@ void condition(long opcode) {
     pending_cc = opcode;
 }
 
+void boolean_value(void) {
+    if (optimize && pending_cc) return;
+    bytes(0xc08548, 3);
+    condition(0x95);
+}
+
 void scale(long reg, long amount) {
     if (amount > 127) {
         bytes(0xc06948 + reg * 0x90000, 3);

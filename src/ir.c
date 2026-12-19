@@ -125,9 +125,9 @@ long fold_binary(long op, long a, long b, long type, long *out) {
         }
         value = x << y;
     } else {
-        /* Constrain signed arithmetic before evaluating in the host. */
-        if (!uns && (a < -1000000000 || a > 1000000000 ||
-                     b < -1000000000 || b > 1000000000)) return 0;
+        /* Add/subtract/multiply use unsigned intermediates. Guard idiv. */
+        if (!uns && (op == '/' || op == '%') && b == -1 && x == (1ul << 63))
+            return 0;
         if (op == '+') value = x + y;
         else if (op == '-') value = x - y;
         else if (op == '*') value = x * y;

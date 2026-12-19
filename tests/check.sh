@@ -165,6 +165,22 @@ cat >"$work/features.c" <<'SRC'
 #if defined(DISABLED)
 #error undef failed
 #endif
+#define TWICE(n) ((n) * 2)
+#if !defined TEN || defined(DISABLED) || MISSING || false
+#error identifier conversion
+#elif TWICE(TEN + 11) == 42 && (1 || 1 / 0)
+#if (0 && 1 / 0) || (true ? 0 : (1 / 0))
+#error short circuit
+#endif
+#else
+#error macro expression
+#endif
+#if (0xffffffff + 1 != (1LL << 32)) || (-1 < 1u) || ((1 ? -1 : 0u) < 1)
+#error preprocessing integer conversions
+#endif
+#if ((~0u >> 63) != 1) || (('A' ^ 1) != 64) || ((7 & 3) | 4) != 7
+#error bitwise expression
+#endif
 static_assert(sizeof(wide) == 8);
 int main(void) {
     static_assert(6 * 7 == 42, "integer constants");
@@ -920,5 +936,10 @@ echo 'int f(void){return _Generic(1, int: 0, signed int: 1);}' > "$work/broken.c
 reject 'duplicate generic type' "$work/broken.c"
 echo 'int f(void){return _Generic(1, default: 0, default: 1);}' > "$work/broken.c"
 reject 'duplicate generic default' "$work/broken.c"
+
+printf '#if 10 / 0\n#endif\n' > "$work/broken.c"
+reject 'invalid arithmetic in #if' "$work/broken.c"
+printf '#if 1 || (3 + )\n#endif\n' > "$work/broken.c"
+reject 'expected expression in #if' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"

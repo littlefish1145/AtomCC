@@ -486,8 +486,7 @@ void convert_value(long to, long explicit_cast) {
         fail("nullptr requires a pointer or bool destination");
     if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
     if (scalar_base(to) == TY_BOOL && scalar_base(result) != TY_BOOL) {
-        bytes(0xc08548, 3);
-        condition(0x95);
+        boolean_value();
     } else if (!optimize || width(to) < width(result) ||
                (width(to) == width(result) && unsigned_type(to) != unsigned_type(result))) {
         normalize_type(to);
@@ -759,8 +758,7 @@ void increment(long op, long post) {
         bytes(amount, 4);
     }
     if (scalar_base(result) == TY_BOOL) {
-        bytes(0xc08548, 3);
-        condition(0x95);
+        boolean_value();
     } else normalize_type(result);
     store(width(result));
     if (post) bytes(0xd08948, 3);
@@ -1097,8 +1095,7 @@ void expression_inner(long min) {
                 expression(p + 1);
                 rvalue();
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
-                bytes(0xc08548, 3);
-                condition(0x95);
+                boolean_value();
                 long end = jump(0xe9);
                 patch(short_path, pc);
                 immediate(op == OR);
