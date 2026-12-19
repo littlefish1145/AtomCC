@@ -46,6 +46,10 @@ int g_declared_count[4096];
 long input_unit;
 long declared_global;
 char g_inline[4096];
+int g_inline_unit[4096];
+int g_body_unit[4096];
+char g_prior_definition[4096];
+long g_prior_address[4096];
 char g_external_definition[4096];
 char g_inline_violation[4096];
 char g_allocated[4096];
@@ -6405,11 +6409,14 @@ long function(long g, long t, long signature) {
         return 0;
     }
     if (parameter_star) fail("unspecified array bound in definition");
-    if (g_defined[g] || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
+    if (g_body_unit[g] == input_unit || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
     /* Bounds are parsed before the body but depend on incoming arguments.
      * Enter their code only after the ABI prologue has saved all parameters. */
     long bounds_end = 0;
     if (pc != parameter_mark[0]) bounds_end = jump(0xe9);
+    g_prior_definition[g] = g_defined[g];
+    g_prior_address[g] = g_address[g];
+    g_body_unit[g] = input_unit;
     g_defined[g] = 1;
     g_address[g] = pc;
     bytes(0xe5894855, 4);
@@ -6530,6 +6537,12 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         return 0;
     }
     if (signature) {
+        if (g_inline_unit[g] != input_unit) {
+            g_inline_unit[g] = input_unit;
+            g_inline[g] = 0;
+            g_external_definition[g] = 0;
+            g_inline_violation[g] = 0;
+        }
         if (flags & 32) g_inline[g] = 1;
         if (!active_function && (!(flags & 32) || (storage & ST_EXTERN)))
             g_external_definition[g] = 1;
@@ -6708,9 +6721,15 @@ void translation_unit(void) {
     /* Only an unresolved tentative array acquires a default bound of one. */
     long g = 1;
     while (g <= globals) {
-        if (g_unit[g] == input_unit && g_inline[g] && !g_static[g] &&
+        if (g_inline_unit[g] == input_unit && g_inline[g] && !g_static[g] &&
             !g_external_definition[g] && g_inline_violation[g])
             fail("external inline definition uses internal linkage or modifiable static storage");
+        if (g_body_unit[g] == input_unit && !g_static[g]) {
+            if (g_inline[g] && !g_external_definition[g]) {
+                g_defined[g] = g_prior_definition[g];
+                g_address[g] = g_prior_address[g];
+            } else if (g_prior_definition[g]) fail("duplicate external function definition");
+        }
         if (g_tentative[g] && !g_allocated[g]) {
             if (!g_size[g]) g_size[g] = width(g_type[g]);
             g_address[g] = allocate(g_size[g], g_tentative[g], 0);

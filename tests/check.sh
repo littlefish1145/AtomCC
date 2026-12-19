@@ -34,6 +34,7 @@ echo 'static const int x=42; inline int f(void) { return x; }' >"$work/broken.c"
 reject 'external inline definition uses internal linkage' "$work/broken.c"
 cat >"$work/inline.c" <<'SRC'
 inline int const_local(void) { static const int x = 21; return x; }
+extern int const_local(void);
 static inline int private_fn(void) { static int x = 20; return x++; }
 inline int public_fn(void) { static int x = 1; return x; }
 extern int public_fn(void);
@@ -349,6 +350,44 @@ int main(void) { return sizeof *rows() + 30; }
 SRC
 "$compiler" "$work/fnview-file.c" -o "$work/fnview"
 status_is 42 "$work/fnview"
+
+echo 'inline int step(int n) { return n + 1; }' >"$work/inlink.h"
+cat >"$work/inlink-left.c" <<'SRC'
+#include "inlink.h"
+int left(void) { return step(20); }
+SRC
+cat >"$work/inlink-right.c" <<'SRC'
+#include "inlink.h"
+int left(void);
+int main(void) { return left() + step(20); }
+SRC
+cat >"$work/inlink-definition.c" <<'SRC'
+#include "inlink.h"
+extern int step(int);
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inlink-left.c" "$work/inlink-right.c" "$work/inlink-definition.c" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+    "$compiler" "$mode" "$work/inlink-definition.c" "$work/inlink-left.c" "$work/inlink-right.c" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+done
+"$compiler" -c "$work/inlink-left.c" -o "$work/inlink-left.o"
+if command -v nm >/dev/null; then
+    nm "$work/inlink-left.o" | grep -E ' U step$' >/dev/null
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/inlink-right.c" "$work/inlink-definition.c" "$work/inlink-left.o" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+    "$compiler" -c "$work/inlink-definition.c" -o "$work/inlink-definition.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/inlink-left.c" "$work/inlink-right.c" "$work/inlink-definition.o" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+fi
+reject 'undefined function: step' "$work/inlink-left.c" "$work/inlink-right.c"
+echo 'int step(int n){return n;} int main(void){return step(42);}' >"$work/inlink-duplicate.c"
+reject 'duplicate external function definition' "$work/inlink-definition.c" "$work/inlink-duplicate.c"
+echo 'extern inline int explicit_inline(int n){return n;} int main(void){return explicit_inline(42);}' >"$work/inlink-explicit.c"
+"$compiler" "$work/inlink-explicit.c" -o "$work/inlink"
+status_is 42 "$work/inlink"
 
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
