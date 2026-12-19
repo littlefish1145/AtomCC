@@ -282,6 +282,41 @@ echo 'extern int sizes[3]; int main(void){{extern int sizes[]; return sizeof siz
 "$compiler" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
 status_is 42 "$work/bounds"
 
+echo 'int a[3]; int (*p)[3] = &a;' >"$work/view-left.c"
+echo 'extern int (*p)[]; int main(void){return sizeof *p;}' >"$work/view-right.c"
+reject 'sizeof requires a complete object type' "$work/view-left.c" "$work/view-right.c"
+echo 'extern int (*p)[]; int f(void){{extern int (*p)[3];} return sizeof *p;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+cat >"$work/view-right.c" <<'SRC'
+extern int (*p)[];
+int main(void) {
+    extern int (*p)[3];
+    extern int (*p)[];
+    return sizeof *p + 30;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/view-left.c" "$work/view-right.c" -o "$work/view"
+    status_is 42 "$work/view"
+done
+cat >"$work/view-file.c" <<'SRC'
+extern int (*p)[];
+extern int (*p)[3];
+extern int (*p)[];
+int a[3];
+int (*p)[3] = &a;
+int main(void) { return sizeof *p + 30; }
+SRC
+"$compiler" "$work/view-file.c" -o "$work/view"
+status_is 42 "$work/view"
+cat >"$work/view-function.c" <<'SRC'
+int identity(int);
+int main(void) { int identity(int); int identity(int); return identity(42); }
+int identity(int x) { return x; }
+SRC
+"$compiler" "$work/view-function.c" -o "$work/view"
+status_is 42 "$work/view"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

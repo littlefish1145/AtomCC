@@ -15,6 +15,7 @@ long globals;
 long g_name[4096];
 long g_len[4096];
 long g_type[4096];
+int g_source_type[4096];
 int g_signature[4096];
 long runtime_helpers[8];
 long runtime_needed;
@@ -210,6 +211,7 @@ long new_global(long p, long n, long type) {
     g_name[globals] = p;
     g_len[globals] = n;
     g_type[globals] = type;
+    g_source_type[globals] = type;
     return globals;
 }
 
@@ -2737,6 +2739,10 @@ long add_local_backing(long p, long n, long t, long count, long g, long is_regis
 
 void bind_external(long p, long n, long t, long count) {
     long old = local(p, n);
+    if (old && l_global[old] == declared_global)
+        t = composite_type(l_type[old], t);
+    else if (!function_type(t) && g_visible_unit[declared_global] == input_unit)
+        t = composite_type(g_source_type[declared_global], t);
     if (count < 0) {
         if (old && l_global[old] == declared_global && l_array[old] > 0) count = l_array[old];
         else if (g_visible_unit[declared_global] == input_unit && g_declared_count[declared_global] > 0)
@@ -2745,6 +2751,7 @@ void bind_external(long p, long n, long t, long count) {
     if (old > scope_start) {
         if (l_global[old] != declared_global || !compatible_type(l_type[old], t))
             fail("conflicting block-scope extern declaration");
+        l_type[old] = t;
         if (count > 0) l_array[old] = count;
         return;
     }
@@ -3457,7 +3464,7 @@ void primary(void) {
                 bytes(0, 4);
                 relocation(23, g, site);
             } else object_address(g, g_address[g]);
-            result = g_type[g];
+            result = local_backing ? l_type[local_backing] : g_source_type[g];
             lvalue = g_kind[g] == GLOBAL_OBJECT;
             if (g_const[g]) {
                 lvalue = 2;
@@ -4560,11 +4567,11 @@ void sa_primary(void) {
             sa_addend = 0;
             sa_lvalue = 1;
             if (g_kind[g] == GLOBAL_ARRAY) {
-                long el = g_type[g];
+                long el = l ? l_type[l] : g_source_type[g];
                 long es = width(el);
                 if (!es) fail("incomplete array element");
                 sa_type = array_of(el, g_size[g] / es);
-            } else sa_type = g_type[g];
+            } else sa_type = l ? l_type[l] : g_source_type[g];
             return;
         }
         fail("initializer element is not constant");
@@ -6491,6 +6498,11 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         fail("conflicting global type");
     }
     declared_global = g;
+    if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
+        if (previous && g_visible_unit[g] == input_unit)
+            g_source_type[g] = composite_type(g_source_type[g], t);
+        else g_source_type[g] = t;
+    }
     if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
         if (!previous || g_visible_unit[g] != input_unit || declarator_count > 0 ||
             g_declared_count[g] <= 0)
