@@ -1162,6 +1162,36 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/pointer-types.c" <<'SRC'
+int *pick(int flag, void *p) { return flag ? p : 0; }
+int main(void) {
+    int x = 42;
+    int *p = &x;
+    void *v = p;
+    int *q = 2 * 3 - 6;
+    if (q != nullptr || p != v || pick(0, p) != 0) return 1;
+    if (!pick(1, p) || (1 ? p : v) != p) return 2;
+    int (*fn)(void) = 0;
+    if (fn != 0) return 3;
+    return *pick(1, v);
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/pointer-types.c" -o "$work/pointer-types"
+    status_is 42 "$work/pointer-types"
+done
+for code in 'int *p = 1;' 'int f(int *p) { return p; }' 'int *f(int n) { return n; }'; do
+    echo "$code" > "$work/broken.c"
+    reject 'invalid implicit pointer conversion' "$work/broken.c"
+done
+for code in 'int *f(long *p) { return p; }' 'void f(int **p) { void **q = p; }' \
+    'int f(int *p, long *q) { return p == q; }' 'void f(int *p); void g(long *q) { f(q); }'; do
+    echo "$code" > "$work/broken.c"
+    reject 'incompatible object pointer conversion' "$work/broken.c"
+done
+echo 'int f(int *p) { return p == 1; }' > "$work/broken.c"
+reject 'invalid pointer comparison' "$work/broken.c"
+
 cat > "$work/recursive.c" <<'SRC'
 #include <stddef.h>
 typedef int Row[3];

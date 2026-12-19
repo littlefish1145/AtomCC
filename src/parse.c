@@ -789,6 +789,21 @@ void fp_binary(long op, long lhs, long rhs) {
     result = TY_INT;
 }
 
+long null_constant(void) {
+    return result == TY_NULL || (result < TY_POINTER && !floating(result) &&
+        width(result) && constant_end == pc && !constant_value);
+}
+
+long pointer_common(long a, long b) {
+    if (a < TY_POINTER || b < TY_POINTER) return 0;
+    if (compatible_type(a, b)) return a;
+    if (function_type(a - TY_POINTER) || function_type(b - TY_POINTER))
+        fail("incompatible function pointer conversion");
+    if (a == TY_VOID + TY_POINTER || b == TY_VOID + TY_POINTER) return TY_VOID + TY_POINTER;
+    fail("incompatible object pointer conversion");
+    return 0;
+}
+
 void convert_value(long to, long explicit_cast) {
     rvalue();
     assignable(to, result);
@@ -797,13 +812,9 @@ void convert_value(long to, long explicit_cast) {
         result = to;
         return;
     }
-    if (!explicit_cast && (function_type(to - TY_POINTER) ||
-                          function_type(result - TY_POINTER))) {
-        long null_pointer = result == TY_NULL ||
-            (result < TY_POINTER && constant_end == pc && !constant_value);
-        if (to != result && to != TY_BOOL && !(function_type(to - TY_POINTER) && null_pointer))
-            fail("incompatible function pointer conversion");
-    }
+    if (!explicit_cast && to != TY_BOOL && (to >= TY_POINTER || result >= TY_POINTER) &&
+        !(to >= TY_POINTER && null_constant()) && !pointer_common(to, result))
+        fail("invalid implicit pointer conversion");
     if (result == TY_NULL && !(to == TY_NULL || to == TY_BOOL || to >= TY_POINTER))
         fail("nullptr requires a pointer or bool destination");
     if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
@@ -1558,6 +1569,7 @@ void expression_inner(long min) {
             expression_list();
             rvalue();
             long on_true = result;
+            long true_null = null_constant();
             expect(':');
             long end = jump(0xe9);
             patch(otherwise, pc);
@@ -1565,10 +1577,12 @@ void expression_inner(long min) {
             rvalue();
             if (aggregate(on_true) || aggregate(result)) {
                 if (on_true != result) fail("incompatible conditional aggregate operands");
-            } else if (on_true == TY_NULL && result >= TY_POINTER) {
+            } else if (true_null && result >= TY_POINTER) {
                 /* The pointer type is already in result. */
-            } else if (on_true >= TY_POINTER && result == TY_NULL) {
+            } else if (on_true >= TY_POINTER && null_constant()) {
                 result = on_true;
+            } else if (on_true >= TY_POINTER && result >= TY_POINTER) {
+                result = pointer_common(on_true, result);
             } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
                        result != TY_NULL && width(on_true) && width(result)) {
                 if (floating(on_true) || floating(result)) {
@@ -2187,6 +2201,7 @@ void initializer(long t, long count, long at) {
             value = scalar_constant(floating(t) ? t : 0);
         }
         if (callback && value) fail("expected a function address or null pointer");
+        if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
         if (scalar_base(t) == TY_BOOL) value = value != 0;
         put(data, at - data_base, value, width(t));
         return;
@@ -2747,6 +2762,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 else {
                     if (t == TY_NULL) fail("expected nullptr_t value");
                     init = scalar_constant(floating(t) ? t : 0);
+                    if (t >= TY_POINTER && init) fail("invalid implicit pointer conversion");
                 }
                 if (scalar_base(t) == TY_BOOL) init = init != 0;
             }

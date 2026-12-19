@@ -227,10 +227,19 @@ void binary_ir(struct BinaryIR *inst) {
     if ((lhs == TY_NULL && rhs < TY_POINTER && rhs != TY_NULL && (!(flags & 2) || b)) ||
         (rhs == TY_NULL && lhs < TY_POINTER && lhs != TY_NULL && (!(flags & 1) || a)))
         fail("nullptr comparison requires a null pointer constant or pointer");
+    if ((lhs >= TY_POINTER || rhs >= TY_POINTER) &&
+        (precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
+        if (op == EQ || op == NE) {
+            if (!(lhs == TY_NULL || rhs == TY_NULL || ((flags & 1) && !a) ||
+                ((flags & 2) && !b) || pointer_common(lhs, rhs)))
+                fail("invalid pointer comparison");
+        } else if (!compatible_type(lhs, rhs) || function_type(lhs - TY_POINTER))
+            fail("invalid relational pointer comparison");
+    }
     long common = integer_type(lhs, rhs);
     if (op == SHL || op == SHR) common = promote(lhs);
     long output;
-    if ((optimize || constant_context) && inst->flags == 3 &&
+    if (inst->flags == 3 &&
         fold_binary(op, a, b, common, &output)) {
         ir_record(inst, "constant");
         depth = depth - 1;

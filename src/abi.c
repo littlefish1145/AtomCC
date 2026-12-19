@@ -159,7 +159,7 @@ void call_signature(long symbol, long system_call, long signature) {
             expression(1);
             long t = result;
             if (system_call) {
-                convert(TY_LONG);
+                convert_value(TY_LONG, 1);
                 t = TY_LONG;
             } else if (argc < expected) {
                 t = signature_args[signature * MAX_ARGS + argc];
