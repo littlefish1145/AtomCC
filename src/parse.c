@@ -46,6 +46,11 @@ long return_type;
 long return_slot;
 long active_function;
 char g_attributes[4096];
+char g_tls[4096];
+long g_tls_off[4096];
+long g_tls_align[4096];
+long tls_size;
+long tls_align;
 long discarded_call;
 long tag_count;
 long tag_base;
@@ -205,7 +210,7 @@ long variable_array(long t) {
 /* Qualified types occupy a separate range so that each pointer level
  * retains its own qualifiers. Only the outer layer is lost on a load. */
 int qual_base[16384];
-char qual_bits[16384];
+int qual_bits[16384];
 long qual_count;
 
 long qualifiers(long t) {
@@ -238,6 +243,8 @@ long qualify(long t, long q) {
     if (function_type(t)) fail("qualified function type");
     if ((q & 4) && (t < TY_POINTER || function_type(t - TY_POINTER)))
         fail("restrict requires an object pointer");
+    if ((q & 8) && (t == TY_VOID || function_type(t)))
+        fail("invalid atomic type");
     long i = qual_count;
     while (i && (qual_base[i] != t || qual_bits[i] != q)) i = i - 1;
     if (!i) {
@@ -350,15 +357,18 @@ long integer_specifier(void) {
 }
 
 long qualifier(void) {
+    if (word("_Atomic")) return peek_token() != '(';
     return word("const") || word("volatile") || word("restrict");
 }
 
 long read_qualifiers(void) {
     long q = 0;
     while (qualifier()) {
+        if (word("_Atomic") && peek_token() == '(') break;
         if (word("const")) q = q | 1;
         else if (word("volatile")) q = q | 2;
-        else q = q | 4;
+        else if (word("restrict")) q = q | 4;
+        else q = q | 8;
         next();
     }
     return q;
@@ -440,7 +450,7 @@ long alias_type(void) {
 }
 
 long typename(void) {
-    return qualifier() || integer_specifier() || word("float") || word("double") || word("void") ||
+    return qualifier() || word("_Atomic") || integer_specifier() || word("float") || word("double") || word("void") ||
            word("bool") || word("_Bool") || word("_Complex") || word("_Decimal32") ||
            word("_Decimal64") || word("_Decimal128") || word("typeof") || word("typeof_unqual") ||
            word("enum") || word("struct") || word("union") || alias_type();
@@ -496,6 +506,16 @@ long expression_type(void) {
 long type_specifier(void) {
     long t;
     long q = read_qualifiers();
+    if (word("_Atomic") && peek_token() == '(') {
+        next();
+        expect('(');
+        long inner = type();
+        expect(')');
+        t = qualify(inner, q | 8);
+        q = read_qualifiers();
+        if (q & 8) fail("duplicate _Atomic");
+        return qualify(t, q);
+    }
     if (keyword("_Complex")) {
         q = q | read_qualifiers();
         long real = TY_DOUBLE;
@@ -2698,10 +2718,203 @@ void cx_conj_builtin(void) {
     array_size = 0;
 }
 
+long atomic_target_type(long ptr) {
+    if (ptr < TY_POINTER) fail("atomic operation requires a pointer");
+    long t = plain(element_type(ptr - TY_POINTER));
+    if (!width(t) || width(t) > 8 || aggregate(t) || complex_type(t) || decimal_type(t) ||
+        function_type(t) || t == TY_NULL || t == TY_VA)
+        fail("unsupported atomic operand type");
+    return t;
+}
+
+void atomic_builtin(long op) {
+    if (op == 9) {
+        expect('(');
+        expect(')');
+        byte(0x0f);
+        byte(0xae);
+        byte(0xf0);
+        result = TY_VOID;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    expect('(');
+    expression(1);
+    rvalue();
+    long target = atomic_target_type(result);
+    long w = width(target);
+    long ptr_slot = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr_slot);
+    long val_slot = 0;
+    long exp_slot = 0;
+    long des_slot = 0;
+    if (op == 1 || op == 2 || (op >= 3 && op <= 7)) {
+        if ((op == 3 || op == 4) && floating(target))
+            fail("atomic fetch add requires an integer or pointer");
+        if (op >= 5 && op <= 7 && (floating(target) || target >= TY_POINTER))
+            fail("atomic bitwise operation requires an integer");
+        expect(',');
+        expression(1);
+        if ((op == 3 || op == 4) && target >= TY_POINTER) {
+            rvalue();
+            if (!width(result) || result >= TY_POINTER || floating(result) ||
+                complex_type(result) || decimal_type(result) || aggregate(result) ||
+                result == TY_NULL || result == TY_VA)
+                fail("atomic pointer arithmetic requires an integer");
+            convert(TY_LONG);
+        } else convert(target);
+        val_slot = reserve_frame(TY_LONG, 0);
+        store_at(w, 1, val_slot);
+    } else if (op == 8) {
+        expect(',');
+        expression(1);
+        rvalue();
+        if (result < TY_POINTER) fail("atomic compare exchange requires a pointer");
+        if (plain(element_type(result - TY_POINTER)) != target) fail("incompatible atomic expected pointer");
+        exp_slot = reserve_frame(TY_LONG, 0);
+        store_at(8, 1, exp_slot);
+        expect(',');
+        expression(1);
+        convert(target);
+        des_slot = reserve_frame(TY_LONG, 0);
+        store_at(w, 1, des_slot);
+    }
+    expect(')');
+    if (op == 0) {
+        frame_operand(0x8b48, 2, ptr_slot);
+        load(w, unsigned_type(target) || floating(target) ? 1 : 0);
+        byte(0x0f);
+        byte(0xae);
+        byte(0xf0);
+        result = target;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (op == 1) {
+        frame_operand(0x8b48, 2, ptr_slot);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, val_slot);
+        store_at(w, 0, 0);
+        byte(0x0f);
+        byte(0xae);
+        byte(0xf0);
+        result = TY_VOID;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (op == 2) {
+        frame_operand(0x8b48, 2, ptr_slot);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, val_slot);
+        if (w == 8) bytes(0x018748, 3);
+        else if (w == 4) bytes(0x0187, 2);
+        else if (w == 2) bytes(0x018766, 3);
+        else bytes(0x0186, 2);
+        normalize_type(target);
+        byte(0x0f);
+        byte(0xae);
+        byte(0xf0);
+        result = target;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (op == 3 || op == 4) {
+        if (floating(target)) fail("atomic fetch add requires an integer or pointer");
+        frame_operand(0x8b48, 2, ptr_slot);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, val_slot);
+        if (op == 4) bytes(0xd8f748, 3);
+        byte(0xf0);
+        if (w == 8) byte(0x48);
+        if (w == 2) byte(0x66);
+        if (w == 1) bytes(0x01c00f, 3);
+        else bytes(0x01c10f, 3);
+        normalize_type(target);
+        result = target;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (op >= 5 && op <= 7) {
+        if (floating(target) || target >= TY_POINTER)
+            fail("atomic bitwise operation requires an integer");
+        frame_operand(0x8b48, 2, ptr_slot);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, val_slot);
+        bytes(0xc28948, 3);
+        if (w == 8) bytes(0x018b48, 3);
+        else if (w == 4) bytes(0x018b, 2);
+        else if (w == 2) bytes(0x01b70f, 3);
+        else bytes(0x01b60f, 3);
+        long loop = pc;
+        bytes(0xc68948, 3);
+        if (op == 5) bytes(0xd62148, 3);
+        else if (op == 6) bytes(0xd60948, 3);
+        else bytes(0xd63148, 3);
+        byte(0xf0);
+        if (w == 8) byte(0x48);
+        else if (w == 2) byte(0x66);
+        else if (w == 1) byte(0x40);
+        if (w == 1) bytes(0x31b00f, 3);
+        else bytes(0x31b10f, 3);
+        long retry = jump(0x850f);
+        patch(retry, loop);
+        normalize_type(target);
+        result = target;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+    if (op == 8) {
+        frame_operand(0x8b48, 2, ptr_slot);
+        mov_rcx_rax();
+        frame_operand(0x8b48, 2, exp_slot);
+        bytes(0xc78948, 3);
+        frame_operand(0x8b48, 2, des_slot);
+        bytes(0xc68948, 3);
+        if (w == 8) bytes(0x078b48, 3);
+        else if (w == 4) bytes(0x078b, 2);
+        else if (w == 2) bytes(0x070fb7, 3);
+        else bytes(0x070fb6, 3);
+        byte(0xf0);
+        if (w == 8) byte(0x48);
+        else if (w == 2) byte(0x66);
+        else if (w == 1) byte(0x40);
+        if (w == 1) bytes(0x31b00f, 3);
+        else bytes(0x31b10f, 3);
+        bytes(0xc2940f, 3);
+        long success = jump(0x840f);
+        if (w == 8) bytes(0x078948, 3);
+        else if (w == 4) bytes(0x0789, 2);
+        else if (w == 2) bytes(0x078966, 3);
+        else bytes(0x0788, 2);
+        patch(success, pc);
+        bytes(0xc2b60f, 3);
+        result = TY_BOOL;
+        lvalue = 0;
+        array_size = 0;
+        return;
+    }
+}
+
 void primary(void) {
     lvalue = 0;
     array_size = 0;
-    if (keyword("__builtin_complex")) builtin_complex();
+    if (keyword("__atom_atomic_load")) atomic_builtin(0);
+    else if (keyword("__atom_atomic_store")) atomic_builtin(1);
+    else if (keyword("__atom_atomic_exchange")) atomic_builtin(2);
+    else if (keyword("__atom_atomic_fetch_add")) atomic_builtin(3);
+    else if (keyword("__atom_atomic_fetch_sub")) atomic_builtin(4);
+    else if (keyword("__atom_atomic_fetch_and")) atomic_builtin(5);
+    else if (keyword("__atom_atomic_fetch_or")) atomic_builtin(6);
+    else if (keyword("__atom_atomic_fetch_xor")) atomic_builtin(7);
+    else if (keyword("__atom_atomic_cmpxchg")) atomic_builtin(8);
+    else if (keyword("__atom_atomic_fence")) atomic_builtin(9);
+    else if (keyword("__builtin_complex")) builtin_complex();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
     else if (keyword("__atom_cx_conj")) cx_conj_builtin();
@@ -2824,7 +3037,16 @@ void primary(void) {
         } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
             const_address = pc;
             const_fix = fix_count;
-            object_address(g, g_address[g]);
+            if (g_tls[g]) {
+                byte(0x64);
+                byte(0x48);
+                bytes(0x25048b, 3);
+                bytes(0, 4);
+                bytes(0x0548, 2);
+                long site = pc;
+                bytes(0, 4);
+                relocation(23, g, site);
+            } else object_address(g, g_address[g]);
             result = g_type[g];
             lvalue = g_kind[g] == GLOBAL_OBJECT;
             if (g_const[g]) {
@@ -3855,7 +4077,7 @@ long aggregate_specifier(long is_union) {
                 long base = plain(field);
                 if (requested || declarator_count || !field_size || base >= TY_POINTER ||
                     aggregate(base) || floating(base) || complex_type(base) || decimal_type(base) ||
-                    base == TY_NULL || base == TY_VA)
+                    (qualifiers(field) & 8) || base == TY_NULL || base == TY_VA)
                     fail("invalid bit-field type or alignment");
                 long name = declarator_name;
                 long len = declarator_length;
@@ -4447,7 +4669,8 @@ long infer_array(long t, long align, long l, long g) {
 void statement(void);
 
 long declaration_start(void) {
-    return typename() || word("alignas") || word("_Alignas") || word("typedef") || word("constexpr") || word("auto");
+    return typename() || word("alignas") || word("_Alignas") || word("typedef") ||
+           word("constexpr") || word("auto") || word("_Thread_local") || word("thread_local");
 }
 
 void unwind_vla(long from, long target) {
@@ -4578,14 +4801,21 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags);
+long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls);
 
 void declaration(long flags) {
     long requested = requested_alignment();
     long alias = keyword("typedef");
     long readonly = keyword("constexpr");
     long inferred = active_function && keyword("auto");
+    long tls = 0;
+    while (word("_Thread_local") || word("thread_local")) {
+        if (tls) fail("duplicate thread_local");
+        tls = 1;
+        next();
+    }
     if (requested && (alias || inferred)) fail("invalid aligned declaration");
+    if (tls && active_function) fail("block-scope thread_local is not supported");
     long tag = word("enum") || word("struct") || word("union");
     long base = inferred ? 0 : type_specifier();
     if (tag && !alias && !readonly && accept(';')) return;
@@ -4597,7 +4827,7 @@ void declaration(long flags) {
         if (!alias) t = split_array(t);
         if (inferred && (t || !first)) fail("invalid auto declarator");
         if (active_function) local_declarator(t, requested, alias, readonly, inferred);
-        else if (global_declarator(t, requested, alias, readonly, flags | extra)) {
+        else if (global_declarator(t, requested, alias, readonly, flags | extra, tls)) {
             if (!first) fail("function definition in declaration list");
             return;
         }
@@ -5092,10 +5322,20 @@ long function(long g, long t, long previous, long signature) {
     return 1;
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags) {
+void register_tls(long g, long bytes, long align) {
+    if (g_tls[g]) return;
+    g_tls[g] = 1;
+    g_tls_off[g] = (tls_size + align - 1) & -align;
+    g_tls_align[g] = align;
+    tls_size = g_tls_off[g] + bytes;
+    if (align > tls_align) tls_align = align;
+}
+
+long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls) {
     long pos = declarator_name;
     long len = declarator_length;
     if (requested && (function_type(t) || token == '(')) fail("invalid aligned declaration");
+    if (tls && (alias || readonly)) fail("invalid thread_local declaration");
     long signature = 0;
     if (!alias && function_type(t)) {
         signature = t - TY_FUNCTION;
@@ -5113,7 +5353,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
         g_kind[g] = GLOBAL_TYPEDEF;
     } else if (signature) {
-        if (readonly || (previous && g_kind[g] != GLOBAL_FUNCTION)) fail("conflicting function declaration");
+        if (readonly || tls || (previous && g_kind[g] != GLOBAL_FUNCTION)) fail("conflicting function declaration");
         if (tag_base) return function(g, t, previous, signature + TY_FUNCTION);
         if (previous && g_signature[g] != signature + TY_FUNCTION) fail("conflicting function declaration");
         g_signature[g] = signature + TY_FUNCTION;
@@ -5124,7 +5364,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         long n = declarator_count;
         if (n == -1) {
             if (readonly) fail("constexpr arrays are not supported");
-            infer_array(t, object_alignment(t, requested, 1), 0, g);
+            long arr_align = object_alignment(t, requested, 1);
+            infer_array(t, arr_align, 0, g);
+            if (tls) register_tls(g, g_size[g], arr_align);
             return 0;
         }
         long align = object_alignment(t, requested, n);
@@ -5146,6 +5388,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
                 g_address[g] = allocate(bytes_count, align, 1);
                 initializer(t, n, g_address[g]);
+                if (tls) register_tls(g, bytes_count, align);
                 return 0;
             }
             if (!empty_initializer()) {
@@ -5164,6 +5407,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         else if (init && complex_type(t)) complex_write(g_address[g], t, init);
         else if (init && decimal_type(t)) decimal_write(g_address[g], t, init);
         else if (init) put(data, g_address[g] - data_base, init, size);
+        if (tls) register_tls(g, bytes_count, align);
     }
     return 0;
 }

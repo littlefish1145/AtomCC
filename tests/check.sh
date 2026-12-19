@@ -2607,4 +2607,247 @@ reject 'invalid decimal conversion' "$work/broken.c"
 echo 'int main(void){ _Decimal64 z = 1.0dd; int a[z]; return 0; }' > "$work/broken.c"
 reject 'array bound requires an integer' "$work/broken.c"
 
+cat > "$work/atomic.c" <<'SRC'
+#include <stdatomic.h>
+_Static_assert(sizeof(atomic_int) == 4 && _Alignof(atomic_int) == 4, "ai");
+_Static_assert(sizeof(_Atomic(int)) == 4 && _Alignof(_Atomic long) == 8, "aq");
+_Static_assert(sizeof(atomic_flag) == 1 && sizeof(atomic_llong) == 8, "af");
+#ifdef __STDC_NO_ATOMICS__
+#error atomic support must be advertised
+#endif
+#ifndef __STDC_VERSION_STDATOMIC_H__
+#error stdatomic version macro missing
+#endif
+#if !ATOMIC_INT_LOCK_FREE || !ATOMIC_POINTER_LOCK_FREE || !ATOMIC_BOOL_LOCK_FREE
+#error lock-free macro missing
+#endif
+_Atomic(int) gx = 3;
+_Atomic long gly;
+_Atomic(int *) gp;
+int arr[4];
+int main(void) {
+    atomic_int x = 10;
+    atomic_init(&x, 10);
+    if (atomic_load(&x) != 10 || !atomic_is_lock_free(&x)) return 1;
+    atomic_store_explicit(&x, 20, memory_order_release);
+    if (atomic_load_explicit(&x, memory_order_acquire) != 20) return 2;
+    if (atomic_exchange_explicit(&x, 30, memory_order_acq_rel) != 20 || x != 30) return 3;
+    if (atomic_fetch_add_explicit(&x, 5, memory_order_relaxed) != 30 || x != 35) return 4;
+    if (atomic_fetch_sub(&x, 3) != 35 || x != 32) return 5;
+    if (atomic_fetch_or(&x, 3) != 32 || x != 35) return 6;
+    if (atomic_fetch_and(&x, 0x30) != 35 || x != 0x20) return 7;
+    if (atomic_fetch_xor(&x, 0x21) != 32 || x != 1) return 8;
+    int e = 1;
+    if (!atomic_compare_exchange_strong(&x, &e, 9) || x != 9) return 9;
+    e = 5;
+    if (atomic_compare_exchange_strong(&x, &e, 7) || x != 9 || e != 9) return 10;
+    if (!atomic_compare_exchange_weak(&x, &e, 11) || x != 11) return 11;
+    atomic_flag f = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&f)) return 12;
+    if (!atomic_flag_test_and_set_explicit(&f, memory_order_acquire)) return 13;
+    atomic_flag_clear_explicit(&f, memory_order_release);
+    if (atomic_flag_test_and_set(&f)) return 14;
+    _Atomic signed char sc = -5;
+    if (atomic_fetch_sub(&sc, 3) != -5 || sc != -8) return 15;
+    _Atomic unsigned char uc = 250;
+    if (atomic_fetch_add(&uc, 10) != 250 || uc != 4) return 16;
+    _Atomic short ss = 300;
+    if (atomic_fetch_add(&ss, 20) != 300 || ss != 320) return 17;
+    _Atomic unsigned short us = 1;
+    atomic_fetch_xor(&us, 0x1234);
+    if (us != 0x1235) return 18;
+    atomic_long l = 0;
+    if (atomic_fetch_add(&l, 1L) || l != 1) return 19;
+    atomic_ullong ul = 0;
+    atomic_fetch_sub(&ul, 1ULL);
+    if (ul != ~0ULL) return 20;
+    atomic_bool ab = 0;
+    atomic_store(&ab, 1);
+    if (!atomic_load(&ab)) return 21;
+    atomic_uintptr_t up = 0;
+    atomic_store(&up, (unsigned long)&x);
+    if (atomic_load(&up) != (unsigned long)&x) return 22;
+    if (atomic_load(&gx) != 3 || atomic_load(&gly) != 0) return 23;
+    atomic_fetch_add(&gly, 5000000000L);
+    if (atomic_load(&gly) != 5000000000L) return 24;
+    if ((long)(_Atomic(int))x != 11) return 25;
+    _Atomic(int *) p = &arr[0];
+    if (atomic_load(&p) != &arr[0]) return 26;
+    if (atomic_exchange(&p, &arr[2]) != &arr[0] || atomic_load(&p) != &arr[2]) return 27;
+    int *ep = &arr[2];
+    if (!atomic_compare_exchange_strong(&p, &ep, &arr[1]) || atomic_load(&p) != &arr[1]) return 28;
+    ep = &arr[0];
+    if (atomic_compare_exchange_strong(&p, &ep, &arr[3]) || ep != &arr[1]) return 29;
+    atomic_store(&p, &arr[2]);
+    if (atomic_fetch_add(&p, 4) != &arr[2]) return 30;
+    unsigned long raw = (unsigned long)&arr[2] + 4;
+    if ((unsigned long)atomic_load(&p) != raw) return 31;
+    if ((unsigned long)atomic_fetch_sub(&p, 2) != raw || (unsigned long)atomic_load(&p) != raw - 2) return 32;
+    if (kill_dependency(x) != 11) return 33;
+    atomic_thread_fence(memory_order_seq_cst);
+    atomic_signal_fence(memory_order_acquire);
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/atomic.c" -o "$work/atomic"
+    status_is 42 "$work/atomic"
+done
+
+cat > "$work/tls.c" <<'SRC'
+_Alignas(16) _Thread_local int aligned = 9;
+_Thread_local int a = 5;
+_Thread_local long b;
+thread_local char c = 7;
+_Thread_local int arr[3] = {1, 2, 3};
+int seven(void) { return 7; }
+_Thread_local int (*fp)(void) = seven;
+_Thread_local int only;
+int *addr_a(void) { return &a; }
+int main(void) {
+    if (a != 5 || b != 0 || c != 7) return 1;
+    if (arr[0] != 1 || arr[1] != 2 || arr[2] != 3) return 2;
+    if (aligned != 9 || ((unsigned long)&aligned & 15) != 0) return 3;
+    if (only != 0 || fp() != 7) return 4;
+    int *p = addr_a();
+    if (*p != 5) return 5;
+    *p = 9;
+    if (a != 9) return 6;
+    a += 3; b = 1000; c = 8;
+    arr[1] = 4; only = 2;
+    if (a != 12 || b != 1000 || c != 8 || arr[1] != 4 || only != 2) return 7;
+    if (sizeof(a) != 4 || sizeof(arr) != 12 || &arr[0] + 1 != &arr[1]) return 8;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/tls.c" -o "$work/tls"
+    status_is 42 "$work/tls"
+done
+cat > "$work/tls-only.c" <<'SRC'
+_Thread_local int only_initialized = 17;
+int main(void) { return only_initialized; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/tls-only.c" -o "$work/tls-only"
+    status_is 17 "$work/tls-only"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    cat > "$work/tls-lib.c" <<'SRC'
+_Thread_local int ta = 5;
+_Thread_local long tb;
+thread_local char tc = 7;
+_Thread_local int tarr[3] = {1, 2, 3};
+int tget_a(void) { return ta; }
+long tget_b(void) { return tb; }
+int tget_c(void) { return tc; }
+void tset_all(int v) { ta = v; tb = v * 2; tc = (char)v; tarr[1] = v + 1; }
+int *taddr_a(void) { return &ta; }
+int tarr_sum(void) { return tarr[0] + tarr[1] + tarr[2]; }
+SRC
+    cat > "$work/tls-main.c" <<'SRC'
+int tget_a(void);
+long tget_b(void);
+int tget_c(void);
+void tset_all(int v);
+int *taddr_a(void);
+int tarr_sum(void);
+extern _Thread_local int ta;
+extern _Thread_local long tb;
+extern _Thread_local char tc;
+extern _Thread_local int tarr[3];
+int main(void) {
+    if (tget_a() != 5 || tget_b() != 0 || tget_c() != 7 || tarr_sum() != 6) return 1;
+    if (*taddr_a() != 5) return 2;
+    ta = 10; tb = 20; tc = 30; tarr[1] = 40;
+    if (tget_a() != 10 || tget_b() != 20 || tget_c() != 30 || tarr_sum() != 44) return 3;
+    tset_all(9);
+    if (ta != 9 || tb != 18 || tc != 9 || tarr_sum() != 14) return 4;
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/tls-lib.c" -o "$work/tls-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/tls-main.c" "$work/tls-lib.o" -o "$work/tls-linked"
+        status_is 42 "$work/tls-linked"
+        "${REFERENCE_CC:-cc}" -std=c2x -no-pie "$work/tls-main.c" "$work/tls-lib.o" -o "$work/tls-linked"
+        status_is 42 "$work/tls-linked"
+    done
+fi
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    cat > "$work/tls-pthread.c" <<'SRC'
+#include <stdatomic.h>
+int printf(const char *, ...);
+int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+int pthread_join(unsigned long, void **);
+_Thread_local int tv = 5;
+_Thread_local int results[4];
+atomic_int counter;
+void *worker(void *arg) {
+    long id = (long)arg;
+    if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0)
+        return (void *)1;
+    tv = (int)(10 + id);
+    results[id] = tv;
+    if (results[id] != tv) return (void *)2;
+    int i = 0;
+    while (i < 20000) {
+        atomic_fetch_add(&counter, 1);
+        i = i + 1;
+    }
+    if (tv != 10 + id || results[id] != 10 + id) return (void *)2;
+    return (void *)0;
+}
+int main(void) {
+    unsigned long th[4];
+    long i;
+    for (i = 0; i < 4; i++) {
+        if (pthread_create(&th[i], (void *)0, worker, (void *)i) != 0) return 1;
+    }
+    if (tv != 5) return 2;
+    for (i = 0; i < 4; i++) {
+        void *ret = (void *)0;
+        if (pthread_join(th[i], &ret) != 0 || ret != (void *)0) return 3;
+    }
+    if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0) return 5;
+    if (atomic_load(&counter) != 80000) return 6;
+    printf("ok %d\n", atomic_load(&counter));
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -lc "$work/tls-pthread.c" -o "$work/tls-pthread"
+        status_is 42 "$work/tls-pthread" >"$work/tls-pthread-out"
+        grep -Fx 'ok 80000' "$work/tls-pthread-out" >/dev/null
+    done
+fi
+echo 'int main(void){ _Atomic(void) x; return 0; }' > "$work/broken.c"
+reject 'invalid atomic type' "$work/broken.c"
+echo 'struct S { _Atomic int x : 3; };' > "$work/broken.c"
+reject 'invalid bit-field type or alignment' "$work/broken.c"
+echo 'int main(void){ float x = 0; __atom_atomic_fetch_add(&x, 1.0f); return 0; }' > "$work/broken.c"
+reject 'atomic fetch add requires an integer or pointer' "$work/broken.c"
+echo 'int main(void){ int *p = 0; __atom_atomic_fetch_and(&p, 1); return 0; }' > "$work/broken.c"
+reject 'atomic bitwise operation requires an integer' "$work/broken.c"
+echo 'struct S { int a; }; int main(void){ _Atomic struct S s; __atom_atomic_load(&s); return 0; }' > "$work/broken.c"
+reject 'unsupported atomic operand type' "$work/broken.c"
+echo 'int main(void){ __atom_atomic_load(5); return 0; }' > "$work/broken.c"
+reject 'atomic operation requires a pointer' "$work/broken.c"
+echo 'int main(void){ _Atomic int x = 0; long e = 0; __atom_atomic_cmpxchg(&x, &e, 1); return 0; }' > "$work/broken.c"
+reject 'incompatible atomic expected pointer' "$work/broken.c"
+echo 'int main(void){ _Atomic int x = 0; __atom_atomic_cmpxchg(&x, 0, 1); return 0; }' > "$work/broken.c"
+reject 'atomic compare exchange requires a pointer' "$work/broken.c"
+echo 'int main(void){ _Atomic(int *) p = 0; __atom_atomic_fetch_add(&p, 1.0); return 0; }' > "$work/broken.c"
+reject 'atomic pointer arithmetic requires an integer' "$work/broken.c"
+echo 'int main(void){ _Atomic int x = 1; int *p = &x; return 0; }' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo '_Thread_local int f(void){ return 0; }' > "$work/broken.c"
+reject 'conflicting function declaration' "$work/broken.c"
+echo 'int main(void){ _Thread_local int x; return 0; }' > "$work/broken.c"
+reject 'block-scope thread_local is not supported' "$work/broken.c"
+echo 'constexpr _Thread_local int x = 1;' > "$work/broken.c"
+reject 'invalid thread_local declaration' "$work/broken.c"
+echo '_Thread_local _Thread_local int x = 1;' > "$work/broken.c"
+reject 'duplicate thread_local' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

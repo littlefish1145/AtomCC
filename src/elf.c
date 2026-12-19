@@ -31,6 +31,11 @@ void segment(long at, long flags, long offset, long address, long files, long me
 }
 
 void write_elf(char *path) {
+    long tls_aligned = 0;
+    if (tls_size) {
+        tls_aligned = (tls_size + tls_align - 1) & -tls_align;
+        if (!tls_aligned) tls_aligned = 1;
+    }
     long m = 1;
     while (m <= globals && !named(g_name[m], g_len[m], "main")) m = m + 1;
     if (m > globals || g_kind[m] != GLOBAL_FUNCTION || !g_defined[m]) fail("missing main definition");
@@ -44,6 +49,12 @@ void write_elf(char *path) {
     long i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 5) {
+            i = i + 1;
+            continue;
+        }
+        if (fix_kind[i] == 23) {
+            long tg = fix_symbol[i];
+            put(code, fix_site[i], g_tls_off[tg] - tls_aligned, 4);
             i = i + 1;
             continue;
         }
@@ -78,7 +89,49 @@ void write_elf(char *path) {
         }
         i = i + 1;
     }
+    long tls_file_at = 0;
+    if (tls_size) {
+        tls_file_at = (dc + tls_align - 1) & -tls_align;
+        if (tls_file_at + tls_size > 1048576) fail("global storage capacity exceeded");
+        long k = 0;
+        while (k < tls_size) {
+            data[tls_file_at + k] = 0;
+            k = k + 1;
+        }
+        long gi = 1;
+        while (gi <= globals) {
+            if (g_tls[gi]) {
+                long sz = g_size[gi];
+                long off = g_tls_off[gi];
+                long addr = g_address[gi];
+                long j = 0;
+                while (j < sz) {
+                    char val;
+                    if (addr >= bss_base) val = 0;
+                    else val = data[addr - data_base + j];
+                    data[tls_file_at + off + j] = val;
+                    j = j + 1;
+                }
+            }
+            gi = gi + 1;
+        }
+        dc = tls_file_at + tls_size;
+    }
     long entry = pc;
+    long tls_fs_site = 0;
+    if (tls_size && !libc_mode) {
+        byte(0xbf);
+        bytes(0x1002, 4);
+        byte(0x48);
+        byte(0xbe);
+        tls_fs_site = pc;
+        bytes(0, 8);
+        byte(0xb8);
+        bytes(158, 4);
+        bytes(0x050f, 2);
+        /* Static TLS uses FS:0 as the self pointer, like a minimal TCB. */
+        bytes(0x368948, 3);
+    }
     if (arity == 2) {
         bytes(0x243c8b48, 4);
         bytes(0x24748d48, 4);
@@ -111,14 +164,16 @@ void write_elf(char *path) {
         if (fix_kind[i] == 5) put(code, fix_site[i], fix_symbol[i] + data_bias, 4);
         i = i + 1;
     }
+    if (tls_size && !libc_mode && tls_fs_site)
+        put(code, tls_fs_site, data_base + data_bias + tls_file_at + tls_aligned, 8);
     elf_header(2);
     put(code, 24, text_base + entry, 8);
     put(code, 32, 64, 8);
     put(code, 54, 56, 2);
     long text_header = 64;
-    long count = 2 + has_data;
+    long count = 2 + has_data + (tls_size != 0);
     if (libc_mode) {
-        count = 5;
+        count = 5 + (tls_size != 0);
         text_header = 120;
         segment(64, 4, end + interp_offset, data_base + interp_offset, interp_size, interp_size);
         put(code, 64, 3, 4);
@@ -130,6 +185,10 @@ void write_elf(char *path) {
     if (has_data) {
         long memory = dc;
         if (bss) memory = bss_base - data_base - data_bias + bss;
+        if (tls_size && !libc_mode) {
+            long tls_need = tls_file_at + tls_aligned + 8;
+            if (tls_need > memory) memory = tls_need;
+        }
         segment(stack_header, 6, end, data_base + data_bias, dc, memory);
         stack_header = stack_header + 56;
     }
@@ -138,6 +197,18 @@ void write_elf(char *path) {
                 dynamic_size, dynamic_size);
         put(code, stack_header, 2, 4);
         put(code, stack_header + 48, 8, 8);
+        stack_header = stack_header + 56;
+    }
+    if (tls_size) {
+        long tls_vaddr = data_base + data_bias + tls_file_at;
+        put(code, stack_header, 7, 4);
+        put(code, stack_header + 4, 4, 4);
+        put(code, stack_header + 8, end + tls_file_at, 8);
+        put(code, stack_header + 16, tls_vaddr, 8);
+        put(code, stack_header + 24, tls_vaddr, 8);
+        put(code, stack_header + 32, tls_size, 8);
+        put(code, stack_header + 40, tls_size, 8);
+        put(code, stack_header + 48, tls_align, 8);
         stack_header = stack_header + 56;
     }
     put(code, stack_header, 0x6474e551, 4);

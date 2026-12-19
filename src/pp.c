@@ -864,7 +864,7 @@ long predefined_text(void) {
         "#define __DEC128_MAX__ 9.999999999999999999999999999999999E6144DL\n"
         "#define __DEC128_EPSILON__ 1E-33DL\n"
         "#define __DEC128_SUBNORMAL_MIN__ 0.000000000000000000000000000000001E-6143DL\n"
-        "#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_THREADS__ 1\n"
+        "#define __STDC_NO_THREADS__ 1\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     long now = syscall(201, 0, 0, 0);

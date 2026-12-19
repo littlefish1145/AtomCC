@@ -44,8 +44,8 @@ int main(int argc, char **argv) {
     aggregate_align[0] = 16;
     long definitions = predefined_text();
     long definitions_end = source_size - 1;
-    pc = 232;
-    if (libc_mode) pc = 344;
+    pc = object_mode ? 232 : 288;
+    if (libc_mode) pc = 400;
     i = 1;
     while (i < argc) {
         if (equal(argv[i], "-o") || equal(argv[i], "-I")) i = i + 1;

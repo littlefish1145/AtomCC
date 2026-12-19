@@ -2,8 +2,12 @@
 char object_strings[1048576];
 char object_symbols[98328];
 char object_relas[393216];
+char object_tdata[1048576];
 long object_string_size = 1;
 long object_index[4096];
+long object_tls_off[4096];
+long object_tls_sec[4096];
+long object_extra_fix_tls[4096];
 
 long symbol_name(long g) {
     long at = object_string_size;
@@ -45,19 +49,95 @@ void write_object(char *path) {
         if (!(fix_kind[fi] == 4 && fs > 0 && helper_global[fs])) reloc_count = reloc_count + 1;
         fi = fi + 1;
     }
-    long data_rela_name = sizeof("\0.text\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack");
-    long names_size = data_rela_name;
-    long section_size = 576;
-    char *names = "\0.text\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.rela.data";
-    if (data_fix_count) {
-        names_size = names_size + 11;
-        section_size = section_size + 64;
+    long has_tls = tls_size != 0;
+    long tdata_size = 0;
+    long tbss_size = 0;
+    long tdata_align = 1;
+    long tbss_align = 1;
+    if (has_tls) {
+        long tg = 1;
+        while (tg <= globals) {
+            if (g_tls[tg]) {
+                long align = g_tls_align[tg];
+                if (align < 1) align = 1;
+                long sz = g_size[tg];
+                long nonzero = 0;
+                long addr = g_address[tg];
+                if (addr && addr < bss_base) {
+                    long base = addr - data_base;
+                    long j = 0;
+                    while (j < sz) {
+                        if (data[base + j]) {
+                            nonzero = 1;
+                            break;
+                        }
+                        j = j + 1;
+                    }
+                    long d = 0;
+                    while (!nonzero && d < data_fix_count) {
+                        if (data_fix_site[d] >= base && data_fix_site[d] < base + sz)
+                            nonzero = 1;
+                        d = d + 1;
+                    }
+                }
+                if (nonzero) {
+                    long off = (tdata_size + align - 1) & -align;
+                    object_tls_off[tg] = off;
+                    object_tls_sec[tg] = 1;
+                    long j = 0;
+                    while (j < sz) {
+                        object_tdata[off + j] = data[addr - data_base + j];
+                        j = j + 1;
+                    }
+                    tdata_size = off + sz;
+                    if (align > tdata_align) tdata_align = align;
+                } else {
+                    long off = (tbss_size + align - 1) & -align;
+                    object_tls_off[tg] = off;
+                    object_tls_sec[tg] = 2;
+                    tbss_size = off + sz;
+                    if (align > tbss_align) tbss_align = align;
+                }
+            }
+            tg = tg + 1;
+        }
     }
+    long tls_fix_count = 0;
+    long plain_fix_count = 0;
+    long df = 0;
+    while (df < data_fix_count) {
+        long found = -1;
+        if (has_tls) {
+            long tg = 1;
+            while (tg <= globals && found < 0) {
+                if (g_tls[tg] && object_tls_sec[tg] == 1) {
+                    long addr = g_address[tg];
+                    long base = addr - data_base;
+                    long site = data_fix_site[df];
+                    if (site >= base && site < base + g_size[tg])
+                        found = object_tls_off[tg] + (site - base);
+                }
+                tg = tg + 1;
+            }
+        }
+        object_extra_fix_tls[df] = found;
+        if (found >= 0) tls_fix_count = tls_fix_count + 1;
+        else plain_fix_count = plain_fix_count + 1;
+        df = df + 1;
+    }
+    long names_size = 107;
+    long section_size = 576 + (has_tls ? 128 : 0) + (tls_fix_count ? 64 : 0) +
+                        (plain_fix_count ? 64 : 0);
+    char *names = "\0.text\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.tdata\0.tbss\0.rela.tdata\0.rela.data";
     long text_offset = 64;
     long data_offset = (text_offset + text_size + 15) & -16;
-    long rela_offset = (data_offset + dc + 15) & -16;
-    long data_rela_offset = rela_offset + reloc_count * 24;
-    long sym_offset = data_rela_offset + data_fix_count * 24;
+    long tdata_offset = (data_offset + dc + 15) & -16;
+    long tdata_end = has_tls ? tdata_offset + tdata_size : data_offset + dc;
+    long rela_offset = (tdata_end + 15) & -16;
+    long tbss_offset = tdata_offset + tdata_size;
+    long tdata_rela_offset = rela_offset + reloc_count * 24;
+    long data_rela_offset = tdata_rela_offset + tls_fix_count * 24;
+    long sym_offset = data_rela_offset + plain_fix_count * 24;
     long symbols = 2;
 
     elf_symbol(1, 0, 3, 2, 0, 0);
@@ -89,6 +169,10 @@ void write_object(char *path) {
                     index = 1;
                     value = g_address[g] - 232;
                 }
+            } else if (g_tls[g]) {
+                index = object_tls_sec[g] == 1 ? 9 : 10;
+                value = object_tls_off[g];
+                info = 22;
             } else if (g_address[g] >= bss_base) {
                 index = 3;
                 value = g_address[g] - bss_base;
@@ -115,6 +199,7 @@ void write_object(char *path) {
         long addend = -4;
         if (g < 0) addend = -g - 5;
         else index = object_index[g];
+        if (fix_kind[i] == 23) addend = 0;
         put(object_relas, rel * 24, fix_site[i] - 232, 8);
         put(object_relas, rel * 24 + 8, (index << 32) + fix_kind[i], 8);
         put(object_relas, rel * 24 + 16, addend, 8);
@@ -138,15 +223,34 @@ void write_object(char *path) {
     long zero[2] = {0};
     write_all(fd, (char *)zero, data_offset - text_offset - text_size);
     write_all(fd, data, dc);
-    write_all(fd, (char *)zero, rela_offset - data_offset - dc);
+    if (has_tls) {
+        write_all(fd, (char *)zero, tdata_offset - (data_offset + dc));
+        write_all(fd, object_tdata, tdata_size);
+        write_all(fd, (char *)zero, rela_offset - (tdata_offset + tdata_size));
+    } else {
+        write_all(fd, (char *)zero, rela_offset - (data_offset + dc));
+    }
     write_all(fd, object_relas, reloc_count * 24);
     i = 0;
     while (i < data_fix_count) {
-        char record[24];
-        put(record, 0, data_fix_site[i], 8);
-        put(record, 8, (object_index[data_fix_symbol[i]] << 32) + 1, 8);
-        put(record, 16, 0, 8);
-        write_all(fd, record, 24);
+        if (object_extra_fix_tls[i] >= 0) {
+            char record[24];
+            put(record, 0, object_extra_fix_tls[i], 8);
+            put(record, 8, (object_index[data_fix_symbol[i]] << 32) + 1, 8);
+            put(record, 16, 0, 8);
+            write_all(fd, record, 24);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < data_fix_count) {
+        if (object_extra_fix_tls[i] < 0) {
+            char record[24];
+            put(record, 0, data_fix_site[i], 8);
+            put(record, 8, (object_index[data_fix_symbol[i]] << 32) + 1, 8);
+            put(record, 16, 0, 8);
+            write_all(fd, record, 24);
+        }
         i = i + 1;
     }
     write_all(fd, object_symbols, symbols * 24);
@@ -177,12 +281,30 @@ void write_object(char *path) {
     put(code, 320 + 44, first_global, 4);
     put(code, 320 + 48, 8, 8);
     put(code, 320 + 56, 24, 8);
-    if (data_fix_count) {
-        section(576, data_rela_name, 4, 64, data_rela_offset, data_fix_count * 24);
-        put(code, 576 + 40, 5, 4);
-        put(code, 576 + 44, 2, 4);
-        put(code, 576 + 48, 8, 8);
-        put(code, 576 + 56, 24, 8);
+    long next_section = 9;
+    if (has_tls) {
+        section(576, 71, 1, 0x403, tdata_offset, tdata_size);
+        put(code, 576 + 48, tdata_align, 8);
+        section(640, 78, 8, 0x403, tbss_offset, tbss_size);
+        put(code, 640 + 48, tbss_align, 8);
+        next_section = 11;
+    }
+    if (tls_fix_count) {
+        long rela_section = next_section * 64;
+        section(rela_section, 84, 4, 64, tdata_rela_offset, tls_fix_count * 24);
+        put(code, rela_section + 40, 5, 4);
+        put(code, rela_section + 44, 9, 4);
+        put(code, rela_section + 48, 8, 8);
+        put(code, rela_section + 56, 24, 8);
+        next_section = next_section + 1;
+    }
+    if (plain_fix_count) {
+        long rela_section = next_section * 64;
+        section(rela_section, 96, 4, 64, data_rela_offset, plain_fix_count * 24);
+        put(code, rela_section + 40, 5, 4);
+        put(code, rela_section + 44, 2, 4);
+        put(code, rela_section + 48, 8, 8);
+        put(code, rela_section + 56, 24, 8);
     }
     write_all(fd, code, section_size);
     finish_output(fd, temp, path);
