@@ -96,6 +96,20 @@ int label_name[4096];
 int label_len[4096];
 int label_address[4096];
 int label_pending[4096];
+/* Each live VLA links to the preceding declaration, including across
+ * nested blocks. Offsets refer to slots in the fixed RBP frame. */
+long vla_top;
+long vla_count;
+int vla_parent[4096];
+int vla_saved[4096];
+long break_vla;
+long continue_vla;
+long switch_vla;
+int label_vla[4096];
+long exit_count;
+int exit_site[4096];
+int exit_label[4096];
+int exit_vla[4096];
 long nesting;
 long breaks[8192];
 
@@ -401,6 +415,7 @@ long type(void);
 
 long expression_type(void) {
     if (!array_size) return result;
+    if (array_size < -1048576) return array_of(result - TY_POINTER, array_size + 1048576);
     if (array_size < 0) fail("incomplete array type");
     long item = result - TY_POINTER;
     return array_of(item, array_size / width(item));
@@ -532,7 +547,7 @@ long array_of(long t, long n) {
         i = arrays;
         element[i] = t;
         bound[i] = n;
-        array_bytes[i] = n * size;
+        array_bytes[i] = n < 0 ? 0 : n * size;
     }
     return TY_ARRAY + i;
 }
@@ -548,7 +563,7 @@ void record_op(long op) {
 }
 
 void parameter_list(long bind);
-long array_bound(void);
+long array_bound(long dynamic);
 
 /* In a parameter, (name) groups a declarator but (type) starts a prototype. */
 long grouped_name(void) {
@@ -561,7 +576,8 @@ long grouped_name(void) {
     return group;
 }
 
-/* Modes: abstract, named, parameter, file-scope non-typedef. */
+/* Modes: abstract, named, parameter, file-scope non-typedef, local declaration,
+ * abstract type in a block-scope sizeof. */
 void declarator_ops(long mode, long mark) {
     descend();
     if (accept('*')) {
@@ -574,17 +590,17 @@ void declarator_ops(long mode, long mark) {
     }
     long pos = start;
     long len = 0;
-    if (token == '(' && (mode == 1 || mode == 3 || peek_token() == '*' ||
+    if (token == '(' && (mode == 1 || mode == 3 || mode == 4 || peek_token() == '*' ||
         peek_token() == '(' || peek_token() == '[' || (mode == 2 && grouped_name()))) {
         next();
         declarator_ops(mode, mark);
         expect(')');
         pos = declarator_name;
         len = declarator_length;
-    } else if (mode && token == ID) {
+    } else if (mode && mode != 5 && token == ID) {
         len = length;
         next();
-    } else if (mode == 1 || mode == 3) fail("expected a declarator name");
+    } else if (mode == 1 || mode == 3 || mode == 4) fail("expected a declarator name");
     while (token == '(' || (token == '[' && peek_token() != '[')) {
         if (accept('(')) {
             long tags = tag_count;
@@ -609,12 +625,12 @@ void declarator_ops(long mode, long mark) {
             long minimum = keyword("static");
             long q = read_qualifiers();
             if (!minimum) minimum = keyword("static");
-            if (minimum || !accept(']')) array_bound();
+            if (minimum || !accept(']')) array_bound(0);
             record_op(-256 - q);
         } else {
             if (peek_token() == ']') break;
             next();
-            record_op(array_bound());
+            record_op(array_bound(mode >= 4 && top_op == mark));
         }
     }
     declarator_name = pos;
@@ -639,7 +655,7 @@ long declarator(long t, long mode) {
             long flags = -op - 1;
             top_op = top_op - (flags >> 1);
             t = intern_signature(plain(t), decl_ops + top_op, flags >> 1, flags & 1);
-        } else t = array_of(t, op);
+        } else t = array_of(t, op > 1048576 ? 1048576 - op : op);
     }
     return t;
 }
@@ -947,8 +963,27 @@ long object_alignment(long t, long requested, long array) {
     return requested;
 }
 
-long array_bound(void) {
-    long n = integer_constant();
+long reserve_frame(long t, long count);
+
+long array_bound(long dynamic) {
+    long n;
+    if (dynamic) {
+        long mark[7];
+        mark_output(mark);
+        expression(1);
+        rvalue();
+        if (!width(result) || floating(result) || aggregate(result) ||
+            result >= TY_POINTER || result == TY_NULL) fail("array bound requires an integer");
+        if (constant_end != pc || constant_start != mark[0]) {
+            long slot = reserve_frame(TY_LONG, 0);
+            store_at(8, 1, slot);
+            expect(']');
+            /* Keep operator codes positive and disjoint from fixed bounds. */
+            return 1048576 - slot;
+        }
+        n = constant_value;
+        discard_output(mark);
+    } else n = integer_constant();
     if (n <= 0 || n > 1048576) fail("expected a positive array bound");
     expect(']');
     return n;
@@ -1186,7 +1221,10 @@ void primary(void) {
                 const_value = l_value[l];
             }
             if (!lvalue) {
-                array_size = l_array[l] * width(result);
+                if (l_array[l] < -2) {
+                    load(8, 0);
+                    array_size = l_array[l] - 1048576;
+                } else array_size = l_array[l] * width(result);
                 result = result + TY_POINTER;
             }
         } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
@@ -1422,6 +1460,7 @@ void postfix(void) {
 void unary(void);
 
 void compound_literal(long t, long count) {
+    if (count < 0) fail("variable length compound literal");
     if (!active_function) fail("file-scope compound literals are not supported");
     long at = reserve_frame(t, count);
     initializer(t, count, at);
@@ -1455,10 +1494,18 @@ void unary_inner(void) {
         long size = 0;
         if (accept('(')) {
             if (typename()) {
-                long t = type();
+                long t = declarator(type_specifier(), active_function ? 5 : 0);
                 t = split_array(t);
                 long count = declarator_count;
                 expect(')');
+                if (count < 0) {
+                    if (token == '{') fail("variable length compound literal");
+                    frame_operand(0x8b48, 2, count);
+                    scale(0, width(t));
+                    result = TY_ULONG;
+                    lvalue = array_size = 0;
+                    return;
+                }
                 if (token == '{') {
                     long old_frame = frame;
                     compound_literal(t, count);
@@ -1478,12 +1525,15 @@ void unary_inner(void) {
         }
         if (!size) {
             size = array_size;
-            if (size < 0) fail("sizeof of flexible array");
+            if (size < 0 && size >= -1048576) fail("sizeof of flexible array");
             if (!size) size = width(result);
             if (!size) fail("sizeof requires a complete object type");
         }
         discard_output(mark);
-        immediate(size);
+        if (size < -1048576) {
+            frame_operand(0x8b48, 2, size + 1048576);
+            scale(0, width(result - TY_POINTER));
+        } else immediate(size);
         result = TY_ULONG;
         lvalue = 0;
         array_size = 0;
@@ -1914,6 +1964,7 @@ long aggregate_specifier(long is_union) {
             declarator_length = 0;
             if (!unnamed) field = declarator(specifier, 1);
             field = split_array(field);
+            if (declarator_count < 0) fail("variable length array member");
             attributes(0);
             long field_size = width(field);
             long item = element_type(field);
@@ -2335,6 +2386,56 @@ long declaration_start(void) {
     return typename() || word("alignas") || word("_Alignas") || word("typedef") || word("constexpr") || word("auto");
 }
 
+void unwind_vla(long from, long target) {
+    long saved = 0;
+    while (from != target) {
+        if (!from) fail("jump into scope of variable length array");
+        if (vla_saved[from]) saved = vla_saved[from];
+        from = vla_parent[from];
+    }
+    if (!saved) return;
+    bytes(0xa58b48, 3);  /* mov rsp, [rbp + saved] */
+    bytes(saved, 4);
+}
+
+void leave_vlas(long target) {
+    unwind_vla(vla_top, target);
+    vla_top = target;
+}
+
+void enter_vla(long saved) {
+    if (vla_count == 4095) fail("variable length array capacity exceeded");
+    vla_count = vla_count + 1;
+    vla_parent[vla_count] = vla_top;
+    vla_saved[vla_count] = saved;
+    vla_top = vla_count;
+}
+
+void local_vla(long p, long n, long t, long count) {
+    long i = add_local(p, n, t, count);
+    long saved = reserve_frame(TY_LONG, 0);
+    l_offset[i] = reserve_frame(TY_LONG, 0);
+    enter_vla(saved);
+    bytes(0xa58948, 3);  /* mov [rbp + saved], rsp */
+    bytes(saved, 4);
+    frame_operand(0x8b48, 2, count);
+    scale(0, width(t));
+    long zero = accept('=');
+    if (zero) {
+        if (!accept('{') || !accept('}')) fail("variable length array requires empty initializer");
+        bytes(0xc18948, 3);  /* rcx = byte count */
+    }
+    bytes(0xc42948, 3);  /* sub rsp, rax */
+    bytes(0xf0e48348, 4); /* align for calls */
+    bytes(0xe08948, 3);
+    store_at(8, 1, l_offset[i]);
+    if (zero) {
+        bytes(0xc78948, 3);
+        bytes(0xc031, 2);
+        bytes(0xaaf3, 2);
+    }
+}
+
 void local_declarator(long t, long requested, long alias, long readonly, long inferred) {
     long p = declarator_name;
     long n = declarator_length;
@@ -2363,12 +2464,18 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         return;
     }
     if (alias) {
+        if (array_type(t) && bound[t - TY_ARRAY] < 0) enter_vla(0);
         add_local(p, n, t, -1);
         return;
     }
     long offset = inferred_string(t, 1);
     long count = offset < 0 ? declarator_count : dc - offset;
     long align = object_alignment(t, requested, count);
+    if (count < 0) {
+        if (readonly) fail("constexpr variable length array");
+        local_vla(p, n, t, count);
+        return;
+    }
     long i = add_local(p, n, t, count);
     frame = (frame + align - 1) & -align;
     l_offset[i] = -frame;
@@ -2400,7 +2507,7 @@ void declaration(long flags) {
     long first = 1;
     do {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
-        long t = declarator(base, !active_function && !alias ? 3 : 1);
+        long t = declarator(base, active_function ? 4 : alias ? 1 : 3);
         long extra = attributes(0);
         if (!alias) t = split_array(t);
         if (inferred && (t || !first)) fail("invalid auto declarator");
@@ -2434,6 +2541,8 @@ long named_label(void) {
     long i = label_index();
     if (label_address[i]) fail("duplicate label");
     label_address[i] = pc;
+    label_vla[i] = vla_top;
+    if (vla_top && label_pending[i]) fail("jump into scope of variable length array");
     long site = label_pending[i];
     while (site) {
         long next_site = signed_word(site);
@@ -2452,7 +2561,14 @@ void go_to(void) {
     next();
     expect(';');
     long site = jump(0xe9);
-    if (label_address[i]) {
+    if (vla_top) {
+        if (exit_count == 4096) fail("VLA goto capacity exceeded");
+        exit_site[exit_count] = site;
+        exit_label[exit_count] = i;
+        exit_vla[exit_count] = vla_top;
+        exit_count = exit_count + 1;
+    } else if (label_address[i]) {
+        if (label_vla[i]) fail("jump into scope of variable length array");
         patch(site, label_address[i]);
     } else {
         put(code, site, label_pending[i], 4);
@@ -2464,6 +2580,7 @@ long case_label(void) {
     long is_case = keyword("case");
     if (!is_case && !keyword("default")) return 0;
     if (!switch_type) fail("case or default outside a switch");
+    if (vla_top != switch_vla) fail("jump into scope of variable length array");
     if (is_case) {
         long value = integer_constant();
         if (switch_type == TY_UINT) value = (unsigned int)value;
@@ -2487,6 +2604,7 @@ long case_label(void) {
 }
 
 void block(long function_body) {
+    long outer = vla_top;
     long saved = scope_start;
     long count = local_count;
     long saved_tag_base = tag_base;
@@ -2504,6 +2622,7 @@ void block(long function_body) {
         else statement();
     }
     expect('}');
+    leave_vlas(outer);
     local_count = count;
     scope_start = saved;
     tag_base = saved_tag_base;
@@ -2519,8 +2638,13 @@ void test(void) {
 
 void loop_body(long target) {
     long previous = loop_target;
+    long old_break = break_vla;
+    long old_continue = continue_vla;
+    break_vla = continue_vla = vla_top;
     loop_target = target;
     statement();
+    break_vla = old_break;
+    continue_vla = old_continue;
     patch(jump(0xe9), target);
     loop_target = previous;
 }
@@ -2547,7 +2671,12 @@ void switch_statement(void) {
     switch_type = t;
     switch_base = base;
     switch_default = 0;
+    long old_break = break_vla;
+    long old_switch = switch_vla;
+    break_vla = switch_vla = vla_top;
     statement();
+    break_vla = old_break;
+    switch_vla = old_switch;
     long exit = jump(0xe9);
     patch(dispatch, pc);
 
@@ -2651,6 +2780,7 @@ void statement_inner(void) {
         patch(branch(1), head);
         patch_breaks(base);
     } else if (keyword("for")) {
+        long outer = vla_top;
         expect('(');
         long count = local_count;
         long saved = scope_start;
@@ -2687,6 +2817,7 @@ void statement_inner(void) {
         loop_body(increment);
         if (end) patch(end, pc);
         patch_breaks(base);
+        leave_vlas(outer);
         local_count = count;
         scope_start = saved;
         tag_count = tags;
@@ -2695,11 +2826,13 @@ void statement_inner(void) {
         if (!loop_target && !switch_type) fail("break outside a loop or switch");
         expect(';');
         if (break_count >= 8192) fail("break relocation capacity exceeded");
+        unwind_vla(vla_top, break_vla);
         breaks[break_count] = jump(0xe9);
         break_count = break_count + 1;
     } else if (keyword("continue")) {
         if (!loop_target) fail("continue outside a loop");
         expect(';');
+        unwind_vla(vla_top, continue_vla);
         patch(jump(0xe9), loop_target);
     } else if (!accept(';')) {
         discarded_call = token == ID ? start : -1;
@@ -2783,13 +2916,14 @@ long function(long g, long t, long previous, long signature) {
         if (width(t) > 16) save_return_pointer(return_slot);
     }
     save_parameters(g);
+    vla_count = exit_count = 0;
     label_count = 0;
     active_function = g;
     block(1);
     active_function = 0;
     long i = 0;
     while (i < label_count) {
-        if (label_pending[i]) {
+        if (!label_address[i]) {
             say(2, "undefined label: ");
             write_all(2, source + label_name[i], label_len[i]);
             say(2, "\n");
@@ -2801,6 +2935,19 @@ long function(long g, long t, long previous, long signature) {
     if (!optimize || last_return_end != pc || last_join == pc) {
         immediate(0);
         ret();
+    }
+    /* Resolve gotos after all labels have a known VLA scope. Only edges
+     * leaving a scope need an out-of-line stack restoration. */
+    i = 0;
+    while (i < exit_count) {
+        long label = exit_label[i];
+        long target = label_address[label];
+        if (exit_vla[i] != label_vla[label]) {
+            patch(exit_site[i], pc);
+            unwind_vla(exit_vla[i], label_vla[label]);
+            patch(jump(0xe9), target);
+        } else patch(exit_site[i], target);
+        i = i + 1;
     }
     put(code, frame_site, (frame + 15) & -16, 4);
     local_count = 0;

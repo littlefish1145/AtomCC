@@ -1162,6 +1162,60 @@ reject 'invalid auto declarator' "$work/broken.c"
 echo 'int a, f(void) {return 1;}' > "$work/broken.c"
 reject 'function definition in declaration list' "$work/broken.c"
 
+cat > "$work/vla.c" <<'SRC'
+int plus(int x) { return x+1; }
+int run(int n) {
+    typedef int Row[n++];
+    Row x = {};
+    typeof(x) y;
+    y[6] = 9;
+    if (n != 8 || sizeof(Row) != 28 || sizeof y != 28 || y[6] != 9) return 4;
+    if (sizeof(int[n++]) != 32 || n != 9) return 5;
+    n=7;
+    int a[n++] = {};
+    if (n != 8 || sizeof a != 28 || a[5]) return 1;
+    a[6] = 40;
+    for (int i=0;i<5000;i++) {
+        long b[n*100] = {};
+        b[n*100-1] = plus(i);
+        if (b[n*100-1]!=i+1) return 2;
+        if (i%2) continue;
+        while (1) {
+            int row[n][3];
+            row[n-1][2] = i;
+            if (sizeof row != 96 || row[n-1][2] != i) return 3;
+            break;
+        }
+    }
+    int k=0;
+again:
+    if (k++ < 4000) {
+        int c[n*100];
+        c[0]=k;
+        goto again;
+    }
+    return a[6]+2;
+}
+int main(void) { return run(7); }
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/vla.c" -o "$work/vla"
+    (ulimit -s 2048; status_is 42 "$work/vla")
+done
+for code in 'void f(int n) { goto L; int a[n]; L: ; }' \
+    'void f(int n) { switch(n) { int a[n]; case 1: ; } }' \
+    'void f(int n) { int a[n]; goto L; int b[n]; L: ; }' \
+    'void f(int n) { goto L; typedef int A[n]; L: ; }'; do
+    echo "$code" > "$work/broken.c"
+    reject 'jump into scope of variable length array' "$work/broken.c"
+done
+echo 'void f(int n) { int a[n] = {1}; }' > "$work/broken.c"
+reject 'variable length array requires empty initializer' "$work/broken.c"
+echo 'void f(float n) { int a[n]; }' > "$work/broken.c"
+reject 'array bound requires an integer' "$work/broken.c"
+echo 'void f(int n) { typedef int A[n]; struct S { A a; }; }' > "$work/broken.c"
+reject 'variable length array member' "$work/broken.c"
+
 cat > "$work/qualified.c" <<'SRC'
 typedef int *Ptr;
 typedef const int CI;
