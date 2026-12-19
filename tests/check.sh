@@ -1105,4 +1105,68 @@ reject 'string too long for character array' "$work/broken.c"
 echo 'char bad[] = "\x100";' > "$work/broken.c"
 reject 'escape exceeds byte range' "$work/broken.c"
 
+cat > "$work/declarations.c" <<'SRC'
+typedef int Int, *Ptr, Unary(int);
+int inc(int), twice(int), base = 2, data[2] = {3,4};
+int (*callback)(int) = inc, other = 5;
+struct Pair { int a,b; } left = {1,2}, right = {.b=3};
+char first[] = "a", second[] = "bc";
+int inc(int x) { return x + 1; }
+int twice(int x) { return x * 2; }
+int main(void) {
+    typedef Int Num, *Pointer;
+    Num x = base, *p = &x, a[2] = {*p, x+1}, y = a[1];
+    Pointer q = p;
+    Unary *fn = twice, *next = callback;
+    int sum = 0, z = (*q, y);
+    for (int i = 0, n = 3; i < n; i++) sum += i;
+    if (sizeof(first) != 2 || sizeof(second) != 3 || z != 3) return 1;
+    return fn(10) + next(3) + sum + data[1] + other + left.b + right.b + 1;
+}
+SRC
+"$compiler" "$work/declarations.c" -o "$work/decl"
+status_is 42 "$work/decl"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c11 "$work/declarations.c" -o "$work/refdecl"
+    status_is 42 "$work/refdecl"
+fi
+cat > "$work/unnamed.c" <<'SRC'
+struct Pair { long x,y; };
+int take(int, struct Pair, int x, int, int, int, int y) { return x + y; }
+int main(void) {
+    struct Pair p = {1,2};
+    return take(1,p,20,4,5,6,22);
+}
+SRC
+"$compiler" "$work/unnamed.c" -o "$work/unnamed"
+status_is 42 "$work/unnamed"
+echo 'int f(void){int x, x;}' > "$work/broken.c"
+reject 'duplicate local declaration' "$work/broken.c"
+echo 'int f(void){auto a=1,b=2;}' > "$work/broken.c"
+reject 'invalid auto declarator' "$work/broken.c"
+echo 'int a, f(void) {return 1;}' > "$work/broken.c"
+reject 'function definition in declaration list' "$work/broken.c"
+
+cat > "$work/tables.c" <<'SRC'
+int plus(int x) { return x + 1; }
+int twice(int x) { return x * 2; }
+int (*ops[2])(int) = {plus, &twice}, (*single)(int) = plus;
+struct Table { int (*call[2])(int); };
+struct Table table = { {twice, plus} };
+int apply(int (*[])(int), int);
+int apply(int (*f[])(int), int v) { return f[1](v); }
+int main(void) {
+    int x = 9, (*p) = &x, (*local[2])(int) = {plus, twice};
+    if (sizeof(ops) != 16 || sizeof(table) != 16 || *p != x) return 1;
+    return ops[0](9) + single(1) + table.call[0](5) + apply(local,10);
+}
+SRC
+"$compiler" "$work/tables.c" -o "$work/tables"
+status_is 42 "$work/tables"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/tables.c" -o "$work/tables.o"
+    "${REFERENCE_CC:-cc}" "$work/tables.o" -o "$work/linked"
+    status_is 42 "$work/linked"
+fi
+
 echo "Passed AtomCC regression checks with $compiler"

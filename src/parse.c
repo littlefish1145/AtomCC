@@ -18,6 +18,7 @@ char signature_variadic[4096];
 int signature_args[65536];
 long declarator_name;
 long declarator_length;
+long declarator_count;
 enum GlobalKind g_kind[4096];
 long g_address[4096];
 long g_defined[4096];
@@ -340,63 +341,54 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
     return TY_FUNCTION + i;
 }
 
-long parameter_type(void);
+long parameter_list(long t, long bind);
 
 long prototype_signature(long t) {
-    descend();
     expect('(');
-    int params[MAX_ARGS];
-    long count = 0;
-    long variadic = 0;
     long tags = tag_count;
     long outside = tag_base;
     long locals = local_count;
     tag_base = tags + 1;
-    if (token != ')') {
-        do {
-            if (accept(DOTS)) {
-                variadic = 1;
-                break;
-            }
-            long pt = parameter_type();
-            if (!count && pt == TY_VOID && token == ')') break;
-            if (!width(pt) || count >= MAX_ARGS) fail("invalid function pointer parameter");
-            params[count] = pt;
-            count = count + 1;
-        } while (accept(','));
-    }
-    expect(')');
+    long signature = parameter_list(t, 0);
     tag_count = tags;
     tag_base = outside;
     local_count = locals;
-    ascend();
-    return intern_signature(t, params, count, variadic);
+    return signature;
 }
 
-long function_pointer_declarator(long t, long allow_name) {
+long extent(void);
+
+/* Modes: abstract, named, parameter. In (*name[N]) the bound
+ * belongs to the array of pointers and may be omitted on parameters. */
+long grouped_declarator(long t, long mode) {
+    declarator_count = 0;
     declarator_length = 0;
     if (token != '(' || peek_token() != '*') return t;
     expect('(');
     long pointers = pointer_type(0);
     long pos = start;
     long len = 0;
-    if (allow_name && token == ID) {
+    if (mode && token == ID) {
         len = length;
         next();
     }
+    long count = 0;
+    if (mode == 2 && token == '[' && peek_token() == ']') {
+        next();
+        next();
+        count = -1;
+    } else if (len || mode == 2) count = extent();
     expect(')');
-    long signature = prototype_signature(t);
+    if (token == '(') t = prototype_signature(t);
+    else if (token == '[') fail("pointer to array is not supported");
     declarator_name = pos;
     declarator_length = len;
-    return signature + pointers;
+    declarator_count = count;
+    return t + pointers;
 }
 
 long type(void) {
-    return function_pointer_declarator(pointer_type(type_specifier()), 0);
-}
-
-long named_type(void) {
-    return function_pointer_declarator(pointer_type(type_specifier()), 1);
+    return grouped_declarator(pointer_type(type_specifier()), 0);
 }
 
 void declarator_identifier(void) {
@@ -408,11 +400,12 @@ void declarator_identifier(void) {
 }
 
 long parameter_type(void) {
-    long t = named_type();
+    long t = grouped_declarator(pointer_type(type_specifier()), 2);
     long grouped = declarator_length;
     if (!grouped && token == ID) declarator_identifier();
     long pos = declarator_name;
     long len = declarator_length;
+    if (declarator_count) t = t + TY_POINTER;
     if (!grouped && token == '(') t = prototype_signature(t);
     if (function_type(t)) t = t + TY_POINTER;
     if (accept('[')) {
@@ -534,6 +527,11 @@ long extent(void) {
     return n;
 }
 
+long declared_extent(void) {
+    if (declarator_count) return declarator_count;
+    return extent();
+}
+
 long reserve_frame(long t, long count) {
     long size = width(t);
     long align = alignment(t);
@@ -546,7 +544,7 @@ long reserve_frame(long t, long count) {
 }
 
 long add_local(long p, long n, long t, long count) {
-    if (local(p, n) > scope_start) fail("duplicate local declaration");
+    if (n && local(p, n) > scope_start) fail("duplicate local declaration");
     if (local_count >= 4095) fail("local symbol capacity exceeded");
     long offset = 0;
     if (count >= 0) offset = reserve_frame(t, count);
@@ -1336,7 +1334,7 @@ long aggregate_specifier(long is_union) {
         unnamed = unnamed && token == ';';
         do {
             if (last && member_array[last] < 0) fail("flexible array must be last");
-            long field = function_pointer_declarator(pointer_type(specifier), 1);
+            long field = grouped_declarator(pointer_type(specifier), 1);
             if (!unnamed) declarator_identifier();
             long field_size = width(field);
             if (aggregate(field) && flexible[field - TY_AGGREGATE]) {
@@ -1361,7 +1359,7 @@ long aggregate_specifier(long is_union) {
                 flexible[index] = 1;
                 count = -1;
                 field_size = 0;
-            } else count = extent();
+            } else count = declared_extent();
             long field_align = object_alignment(field, requested, count);
             member_array[m] = count;
             if (count > 0) field_size = field_size * count;
@@ -1741,18 +1739,7 @@ long declaration_start(void) {
     return typename() || word("alignas") || word("_Alignas") || word("typedef") || word("constexpr") || word("auto");
 }
 
-void declaration(void) {
-    long requested = requested_alignment();
-    long alias = keyword("typedef");
-    long readonly = keyword("constexpr");
-    long inferred = keyword("auto");
-    if (requested && (alias || inferred)) fail("invalid aligned declaration");
-    long t = 0;
-    long tag_decl = word("enum") || word("struct") || word("union");
-    declarator_length = 0;
-    if (!inferred) t = named_type();
-    if (tag_decl && !declarator_length && !alias && !readonly && t < TY_POINTER && accept(';')) return;
-    declarator_identifier();
+void local_declarator(long t, long requested, long alias, long readonly, long inferred) {
     long p = declarator_name;
     long n = declarator_length;
     if (inferred) {
@@ -1777,16 +1764,15 @@ void declaration(void) {
         } else store_at(width(t), 1, l_offset[i]);
         l_const[i] = readonly;
         l_value[i] = value;
-        expect(';');
         return;
     }
     if (alias) {
+        if (token == '(') t = prototype_signature(t);
         add_local(p, n, t, -1);
-        expect(';');
         return;
     }
     long offset = inferred_string(t, 1);
-    long count = offset < 0 ? extent() : dc - offset;
+    long count = offset < 0 ? declared_extent() : dc - offset;
     long align = object_alignment(t, requested, count);
     long i = add_local(p, n, t, count);
     frame = (frame + align - 1) & -align;
@@ -1803,6 +1789,33 @@ void declaration(void) {
     else if (accept('=')) {
         initializer(t, count, l_offset[i]);
     }
+}
+
+long global_declarator(long t, long requested, long alias, long readonly);
+
+void declaration(void) {
+    long requested = requested_alignment();
+    long alias = keyword("typedef");
+    long readonly = keyword("constexpr");
+    long inferred = active_function && keyword("auto");
+    if (requested && (alias || inferred)) fail("invalid aligned declaration");
+    long tag = word("enum") || word("struct") || word("union");
+    long base = inferred ? 0 : type_specifier();
+    if (tag && !alias && !readonly && accept(';')) return;
+    long first = 1;
+    do {
+        /* Only the specifiers are shared. Restart pointer parsing after each comma. */
+        long t = grouped_declarator(pointer_type(base), 1);
+        declarator_identifier();
+        if (alias && declarator_count) fail("array typedef is not supported");
+        if (inferred && (t || !first)) fail("invalid auto declarator");
+        if (active_function) local_declarator(t, requested, alias, readonly, inferred);
+        else if (global_declarator(t, requested, alias, readonly)) {
+            if (!first) fail("function definition in declaration list");
+            return;
+        }
+        first = 0;
+    } while (accept(','));
     expect(';');
 }
 
@@ -2105,17 +2118,11 @@ void statement(void) {
     ascend();
 }
 
-void function(long g, long t, long previous) {
-    if (aggregate(t) && !width(t)) fail("incomplete function return type");
+long parameter_list(long t, long bind) {
+    descend();
     int params[MAX_ARGS];
     long argc = 0;
     long variadic = 0;
-    long tags = tag_count;
-    tag_base = tags + 1;
-    frame = 0;
-    scope_start = 0;
-    local_count = 0;
-    return_type = t;
     if (token != ')') {
         do {
             if (accept(DOTS)) {
@@ -2123,11 +2130,11 @@ void function(long g, long t, long previous) {
                 break;
             }
             long pt = parameter_type();
-            if (!argc && pt == TY_VOID && token == ')') break;
+            if (!argc && pt == TY_VOID && !declarator_length && token == ')') break;
             if (!width(pt) || argc >= MAX_ARGS) fail("invalid parameter list");
             params[argc] = pt;
-            if (declarator_length || token == ID) {
-                declarator_identifier();
+            /* Unnamed parameters still consume their ABI slots. */
+            if (bind) {
                 long l = add_local(declarator_name, declarator_length, pt, 0);
                 // Register aggregates occupy whole eightbytes on entry.
                 if (aggregate(pt)) {
@@ -2139,17 +2146,29 @@ void function(long g, long t, long previous) {
         } while (accept(','));
     }
     expect(')');
-    long signature = intern_signature(t, params, argc, variadic);
+    ascend();
+    return intern_signature(t, params, argc, variadic);
+}
+
+long function(long g, long t, long previous) {
+    if (aggregate(t) && !width(t)) fail("incomplete function return type");
+    long tags = tag_count;
+    tag_base = tags + 1;
+    frame = 0;
+    scope_start = 0;
+    local_count = 0;
+    return_type = t;
+    long signature = parameter_list(t, 1);
     if (previous && signature != g_signature[g]) fail("conflicting function declaration");
     g_kind[g] = GLOBAL_FUNCTION;
     g_signature[g] = signature;
-    if (accept(';')) {
+    if (token == ';' || token == ',') {
         local_count = 0;
         tag_count = tags;
         tag_base = 0;
-        return;
+        return 0;
     }
-    if (g_defined[g] || argc != local_count) fail("invalid function definition");
+    if (g_defined[g] || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
     g_defined[g] = 1;
     g_address[g] = pc;
     bytes(0xe5894855, 4);
@@ -2188,91 +2207,84 @@ void function(long g, long t, long previous) {
     local_count = 0;
     tag_count = tags;
     tag_base = 0;
+    return 1;
+}
+
+long global_declarator(long t, long requested, long alias, long readonly) {
+    long pos = declarator_name;
+    long len = declarator_length;
+    if (alias && token == '(') t = prototype_signature(t);
+    if (requested && (function_type(t) || token == '(')) fail("invalid aligned declaration");
+    long signature = 0;
+    if (!alias && function_type(t)) {
+        signature = t - TY_FUNCTION;
+        t = signature_result[signature];
+    }
+    long g = global(pos, len);
+    long previous = g != 0;
+    if (!g) {
+        g = new_global(pos, len, t);
+    } else if (!compatible_type(g_type[g], t)) {
+        fail("conflicting global type");
+    }
+    if (alias) {
+        if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
+        g_kind[g] = GLOBAL_TYPEDEF;
+    } else if (signature) {
+        if (readonly || (previous && (g_kind[g] != GLOBAL_FUNCTION ||
+            g_signature[g] != signature + TY_FUNCTION))) fail("conflicting function declaration");
+        g_signature[g] = signature + TY_FUNCTION;
+        g_kind[g] = GLOBAL_FUNCTION;
+    } else if (accept('(')) {
+        if (readonly) fail("constexpr functions are not supported");
+        if (previous && g_kind[g] != GLOBAL_FUNCTION) fail("conflicting global declaration");
+        return function(g, t, previous);
+    } else {
+        if (previous || !width(t)) fail("invalid global declaration");
+        long offset = inferred_string(t, requested ? requested : 1);
+        long n = offset < 0 ? declared_extent() : dc - offset;
+        long align = object_alignment(t, requested, n);
+        long size = width(t);
+        long bytes_count = size;
+        if (n) bytes_count = n * size;
+        long init = 0;
+        g_kind[g] = GLOBAL_OBJECT;
+        if (n) g_kind[g] = GLOBAL_ARRAY;
+        g_size[g] = bytes_count;
+        if (offset >= 0 && !readonly) {
+            g_address[g] = data_base + offset;
+            return 0;
+        }
+        if (readonly) {
+            if (n) fail("constexpr arrays are not supported");
+            expect('=');
+            init = constexpr_value(t);
+            g_const[g] = 1;
+            g_value[g] = init;
+        } else if (accept('=')) {
+            if ((n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+                g_address[g] = allocate(bytes_count, align, 1);
+                initializer(t, n, g_address[g]);
+                return 0;
+            }
+            if (!empty_initializer()) {
+                if (n || aggregate(t)) fail("static aggregate initializer requires braces");
+                if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
+                else {
+                    if (t == TY_NULL) fail("expected nullptr_t value");
+                    init = integer_constant();
+                }
+                if (scalar_base(t) == TY_BOOL) init = init != 0;
+            }
+        }
+        g_address[g] = allocate(bytes_count, align, init != 0);
+        if (init) put(data, g_address[g] - data_base, init, size);
+    }
+    return 0;
 }
 
 void translation_unit(void) {
     while (token) {
-        if (static_assertion()) continue;
-        long requested = requested_alignment();
-        long alias = keyword("typedef");
-        long readonly = keyword("constexpr");
-        long tag_decl = word("enum") || word("struct") || word("union");
-        long t = named_type();
-        if (tag_decl && !declarator_length && !alias && !readonly && t < TY_POINTER && accept(';')) continue;
-        declarator_identifier();
-        long pos = declarator_name;
-        long len = declarator_length;
-        if (requested && (alias || function_type(t) || token == '(')) fail("invalid aligned declaration");
-        if (alias && token == '(') t = prototype_signature(t);
-        long signature = 0;
-        if (!alias && function_type(t)) {
-            signature = t - TY_FUNCTION;
-            t = signature_result[signature];
-        }
-        long g = global(pos, len);
-        long previous = g != 0;
-        if (!g) {
-            g = new_global(pos, len, t);
-        } else if (!compatible_type(g_type[g], t)) {
-            fail("conflicting global type");
-        }
-        if (alias) {
-            if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
-            g_kind[g] = GLOBAL_TYPEDEF;
-            expect(';');
-        } else if (signature) {
-            if (readonly || (previous && (g_kind[g] != GLOBAL_FUNCTION ||
-                g_signature[g] != signature + TY_FUNCTION))) fail("conflicting function declaration");
-            g_signature[g] = signature + TY_FUNCTION;
-            g_kind[g] = GLOBAL_FUNCTION;
-            expect(';');
-        } else if (accept('(')) {
-            if (readonly) fail("constexpr functions are not supported");
-            if (previous && g_kind[g] != GLOBAL_FUNCTION) fail("conflicting global declaration");
-            function(g, t, previous);
-        } else {
-            if (previous || !width(t)) fail("invalid global declaration");
-            long offset = inferred_string(t, requested ? requested : 1);
-            long n = offset < 0 ? extent() : dc - offset;
-            long align = object_alignment(t, requested, n);
-            long size = width(t);
-            long bytes_count = size;
-            if (n) bytes_count = n * size;
-            long init = 0;
-            g_kind[g] = GLOBAL_OBJECT;
-            if (n) g_kind[g] = GLOBAL_ARRAY;
-            g_size[g] = bytes_count;
-            if (offset >= 0 && !readonly) {
-                g_address[g] = data_base + offset;
-                expect(';');
-                continue;
-            }
-            if (readonly) {
-                if (n) fail("constexpr arrays are not supported");
-                expect('=');
-                init = constexpr_value(t);
-                g_const[g] = 1;
-                g_value[g] = init;
-            } else if (accept('=')) {
-                if ((n && token == STR) || (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
-                    g_address[g] = allocate(bytes_count, align, 1);
-                    initializer(t, n, g_address[g]);
-                    expect(';');
-                    continue;
-                }
-                if (!empty_initializer()) {
-                    if (n || aggregate(t)) fail("static aggregate initializer requires braces");
-                    if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
-                    else {
-                        if (t == TY_NULL) fail("expected nullptr_t value");
-                        init = integer_constant();
-                    }
-                    if (scalar_base(t) == TY_BOOL) init = init != 0;
-                }
-            }
-            g_address[g] = allocate(bytes_count, align, init != 0);
-            if (init) put(data, g_address[g] - data_base, init, size);
-            expect(';');
-        }
+        if (!static_assertion()) declaration();
     }
 }
