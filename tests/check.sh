@@ -73,6 +73,27 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/constant-bounds"
 done
 
+# Typedef names and enumeration constants have no linkage.
+cat >"$work/types-left.c" <<'SRC'
+typedef int Local;
+enum Left { TOKEN = 20 };
+Local left_type(void) { return TOKEN; }
+SRC
+cat >"$work/types-right.c" <<'SRC'
+typedef long Local;
+enum Right { TOKEN = 22 };
+int left_type(void);
+int main(void) { return left_type() + TOKEN + (sizeof(Local) != 8); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/types-left.c" "$work/types-right.c" -o "$work/types"
+    status_is 42 "$work/types"
+done
+echo 'int main(void) { return TOKEN; }' >"$work/type-leak.c"
+reject 'undeclared object' "$work/types-left.c" "$work/type-leak.c"
+echo 'Local x; int main(void) { return 0; }' >"$work/type-leak.c"
+reject 'expected a supported type' "$work/types-left.c" "$work/type-leak.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

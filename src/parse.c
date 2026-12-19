@@ -167,7 +167,7 @@ long global(long p, long n) {
     while (i) {
         if (same(p, n, g_name[i], g_len[i])) {
             if (g_unit[i] == input_unit) return i;
-            if (!g_static[i]) fallback = i;
+            if (!g_static[i] && g_kind[i] < GLOBAL_TYPEDEF) fallback = i;
         }
         i = i - 1;
     }

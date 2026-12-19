@@ -18,11 +18,11 @@ build/seed.c: $(SOURCES) | build
 build/atomcc: build/seed.c $(HEADERS)
 	$(CC) -std=c2x -D_DEFAULT_SOURCE -include unistd.h -Isrc $(CPPFLAGS) $(CFLAGS) $(SIZEFLAGS) $< $(LDFLAGS) -Wl,--gc-sections,--build-id=none,-z,noseparate-code -s -o $@
 
-build/stage2: build/atomcc $(SOURCES) $(HEADERS)
-	build/atomcc -Oz $(SOURCES) -o $@
+build/stage2: build/atomcc build/seed.c $(HEADERS)
+	build/atomcc -Isrc -Oz build/seed.c -o $@
 
-build/stage3: build/stage2 $(SOURCES) $(HEADERS)
-	build/stage2 -Oz $(SOURCES) -o $@
+build/stage3: build/stage2 build/seed.c $(HEADERS)
+	build/stage2 -Isrc -Oz build/seed.c -o $@
 
 bootstrap: build/stage3
 	cmp build/stage2 build/stage3
@@ -36,11 +36,11 @@ build/atomcc-sanitize: build/seed.c $(HEADERS)
 
 sanitize: build/atomcc-sanitize build/stage2
 	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 sh tests/check.sh build/atomcc-sanitize
-	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build/atomcc-sanitize -Oz $(SOURCES) -o build/sanitized-stage2
+	ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 build/atomcc-sanitize -Isrc -Oz build/seed.c -o build/sanitized-stage2
 	cmp build/stage2 build/sanitized-stage2
 
-build/stage2-O0: build/atomcc $(SOURCES) $(HEADERS)
-	build/atomcc -O0 $(SOURCES) -o $@
+build/stage2-O0: build/atomcc build/seed.c $(HEADERS)
+	build/atomcc -Isrc -O0 build/seed.c -o $@
 
 size: bootstrap build/stage2-O0
 	wc -c build/atomcc build/stage2 build/stage3 build/stage2-O0
