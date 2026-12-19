@@ -2815,6 +2815,7 @@ void save_parameters(long g);
 void finish_return(void);
 void save_return_pointer(long offset);
 long direct_return_size(long size);
+long fp_class(long t);
 
 void function_address(long g) {
     if (object_mode) bytes(0x058b48, 3);
@@ -6425,7 +6426,7 @@ long function(long g, long t, long signature) {
     long frame_site = pc;
     bytes(0, 4);
     return_slot = 0;
-    if (aggregate(t) && !direct_return_size(width(t))) {
+    if (aggregate(t) && (!direct_return_size(width(t)) || fp_class(t) >= 8)) {
         long slots = 1;
         if (width(t) > 8 && width(t) <= 16) slots = 2;
         return_slot = reserve_frame(TY_LONG, slots);

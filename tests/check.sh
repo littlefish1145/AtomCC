@@ -423,6 +423,48 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/va-reference"
 fi
 
+cat >"$work/mix-lib.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+struct Mix bump(struct Mix x) { x.x+=1; x.y+=2; return x; }
+struct Reverse back(struct Reverse x) { x.x+=1; return x; }
+struct Pair floats(struct Pair x) { x.c+=3; return x; }
+double exhausted(long a,long b,long c,long d,long e,long f,struct Mix x,double next) { return x.x+x.y+next+a+f; }
+double exhausted_fp(double a,double b,double c,double d,double e,double f,double g,double h,struct Mix x,long next) { return x.x+x.y+next+a+h; }
+SRC
+cat >"$work/mix-main.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+struct Mix bump(struct Mix);
+struct Reverse back(struct Reverse);
+struct Pair floats(struct Pair);
+double exhausted(long,long,long,long,long,long,struct Mix,double);
+double exhausted_fp(double,double,double,double,double,double,double,double,struct Mix,long);
+int main(void) {
+    struct Mix x={20,20}; x=bump(x);
+    if(x.x!=21 || x.y!=22) return 1;
+    struct Reverse r={1,2}; r=back(r); if(r.x!=3 || r.y!=1)return 2;
+    struct Pair p={1,2,3}; p=floats(p); if(p.a!=1||p.b!=2||p.c!=6)return 3;
+    if(exhausted(1,2,3,4,5,6,x,2)!=52)return 4;
+    if(exhausted_fp(1,2,3,4,5,6,7,8,x,2)!=54)return 5;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/mix-lib.c" "$work/mix-main.c" -o "$work/mix"
+    status_is 42 "$work/mix"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/mix-lib.c" -o "$work/mix-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/mix-main.c" "$work/mix-lib.o" -o "$work/mix"
+    status_is 42 "$work/mix"
+    "$compiler" -c "$work/mix-main.c" -o "$work/mix-main.o"
+    "${REFERENCE_CC:-cc}" "$work/mix-lib.c" "$work/mix-main.o" -o "$work/mix"
+    status_is 42 "$work/mix"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

@@ -3,12 +3,47 @@
 /* Slots 0..5 are integer registers, 6..13 are XMM0..XMM7.
  * fp class 1 uses XMM registers, class 2 is stack-only x87. */
 struct Argument {
-    int words, staged, reg, stack, align, fp, bytes;
+    int words, staged, reg, stack, align, fp, bytes, reg2;
 };
 
 /* Classes: 0 integer, 1 SSE, 2 x87, 3 SSE complex float,
  * 4 two-register SSE complex double, 5 memory/return-ST complex long double,
  * 6 decimal floating in one XMM register. */
+/* Merge INTEGER and SSE classes for one eightbyte. INTEGER dominates. */
+long aggregate_chunk(long t, long offset, long chunk) {
+    t = plain(t);
+    if (array_type(t)) {
+        long item = element[t - TY_ARRAY];
+        long i = 0;
+        long cls = 0;
+        while (i < bound[t - TY_ARRAY]) {
+            cls = cls | aggregate_chunk(item, offset + i * width(item), chunk);
+            i = i + 1;
+        }
+        return cls;
+    }
+    if (aggregate(t)) {
+        long m = aggregate_first[t - TY_AGGREGATE];
+        long cls = 0;
+        while (m) {
+            long count = member_array[m];
+            if (!count) count = 1;
+            long i = 0;
+            while (i < count) {
+                cls = cls | aggregate_chunk(member_type[m], offset + member_offset[m] +
+                    i * width(member_type[m]), chunk);
+                i = i + 1;
+            }
+            m = member_next[m];
+        }
+        return cls;
+    }
+    if (offset >= chunk + 8 || offset + width(t) <= chunk) return 0;
+    if (t == TY_FLOAT || t == TY_DOUBLE || t == TY_CFLOAT || t == TY_CDOUBLE ||
+        t == TY_DEC32 || t == TY_DEC64) return 2;
+    return 1;
+}
+
 long fp_class(long t) {
     t = plain(t);
     if (decimal_type(t)) return 6;
@@ -18,11 +53,19 @@ long fp_class(long t) {
         return 5;
     }
     if (floating(t)) return t == TY_EXT ? 2 : 1;
+    long original = t;
     while (aggregate(t) && width(t) == 16) {
         long m = aggregate_first[t - TY_AGGREGATE];
-        if (!m || member_next[m]) return 0;
+        if (!m || member_next[m]) break;
         t = plain(element_type(member_type[m]));
         if (t == TY_EXT) return 2;
+    }
+    t = original;
+    if (aggregate(t) && width(t) <= 16) {
+        long a = aggregate_chunk(t, 0, 0);
+        long b = width(t) > 8 ? aggregate_chunk(t, 0, 8) : 0;
+        long mask = (a == 2) + 2 * (b == 2);
+        if (mask) return 8 + mask;
     }
     return 0;
 }
@@ -109,7 +152,18 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long i = 0;
     while (i < argc) {
         long words = args[i].words;
-        if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6) && xmm_count < 8) {
+        long mask = args[i].fp - 8;
+        long nf = (mask & 1) + ((mask >> 1) & 1);
+        if (args[i].fp >= 8 && reg + words - nf <= 6 && xmm_count + nf <= 8) {
+            args[i].reg = (mask & 1) ? 6 + xmm_count : reg;
+            if (mask & 1) xmm_count = xmm_count + 1;
+            else reg = reg + 1;
+            if (words == 2) {
+                args[i].reg2 = (mask & 2) ? 6 + xmm_count : reg;
+                if (mask & 2) xmm_count = xmm_count + 1;
+                else reg = reg + 1;
+            }
+        } else if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6) && xmm_count < 8) {
             args[i].reg = 6 + xmm_count;
             xmm_count = xmm_count + 1;
         } else if (args[i].fp == 4 && xmm_count + 2 <= 8) {
@@ -282,7 +336,15 @@ void call_signature(long symbol, long system_call, long signature) {
         while (i < argc) {
             long from = (out + staged - args[i].staged) * 8;
             long slot = args[i].reg;
-            if (slot >= 6) {
+            if (slot >= 0 && args[i].fp >= 8) {
+                long j = 0;
+                while (j < args[i].words) {
+                    long r = j ? args[i].reg2 : slot;
+                    if (r >= 6) xmm_mem(r - 6, TY_DOUBLE, 1, from + j * 8);
+                    else abi_mem(0x8b, arg_reg(r), 8, 1, from + j * 8);
+                    j = j + 1;
+                }
+            } else if (slot >= 6) {
                 if (args[i].fp == 6 && args[i].bytes == 16) xmm128_mem(slot - 6, 1, from);
                 else xmm_mem(slot - 6, TY_DOUBLE, 1, from);
                 if (args[i].fp == 4) xmm_mem(slot - 5, TY_DOUBLE, 1, from + 8);
@@ -331,8 +393,20 @@ void call_signature(long symbol, long system_call, long signature) {
     } else if (fp_class(t) == 2) ext_spill();
     else if (aggregate(t)) {
         if (!hidden) {
-            abi_mem(0x89, 0, 8, 0, temporary);
-            if (width(t) > 8) abi_mem(0x89, 2, 8, 0, temporary + 8);
+            long cls = fp_class(t);
+            long gp = 0;
+            long fp = 0;
+            long j = 0;
+            while (j < arg_words(t)) {
+                if (cls >= 8 && ((cls - 8) & (1 << j))) {
+                    xmm_mem(fp, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, temporary + j * 8);
+                    fp = fp + 1;
+                } else {
+                    abi_mem(0x89, gp ? 2 : 0, 8, 0, temporary + j * 8);
+                    gp = gp + 1;
+                }
+                j = j + 1;
+            }
         }
         local_address(temporary);
     } else if (floating(t)) fp_bits(t, 1, 0xc0);
@@ -389,7 +463,15 @@ void save_parameters(long g) {
         long slot = args[i].reg;
         long t = plain(l_type[i + 1]);
         long offset = l_offset[i + 1];
-        if (slot >= 6) {
+        if (slot >= 0 && args[i].fp >= 8) {
+            long j = 0;
+            while (j < args[i].words) {
+                long r = j ? args[i].reg2 : slot;
+                if (r >= 6) xmm_mem(r - 6, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, offset + j * 8);
+                else abi_mem(0x89, arg_reg(r), 8, 0, offset + j * 8);
+                j = j + 1;
+            }
+        } else if (slot >= 6) {
             long cls = args[i].fp;
             if (cls == 4) {
                 xmm_mem(slot - 6, TY_DOUBLE, 0, offset);
@@ -440,7 +522,26 @@ void finish_return(void) {
     rvalue();
     long size = width(return_type);
     if (fp_class(return_type) == 2) ext_load(TY_EXT, 0);
-    else if (size > 16) {
+    else if (fp_class(return_type) >= 8) {
+        abi_mem(0x8d, 1, 8, 0, return_slot);
+        copy_object(size);
+        long cls = fp_class(return_type) - 8;
+        long gp = 0;
+        long fp = 0;
+        long j = 0;
+        while (j < arg_words(return_type)) {
+            if (cls & (1 << j)) {
+                byte(fp_prefix(size - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE));
+                byte(15);
+                abi_mem(0x10, fp, 4, 0, return_slot + j * 8);
+                fp = fp + 1;
+            } else {
+                abi_mem(0x8b, gp ? 2 : 0, 8, 0, return_slot + j * 8);
+                gp = gp + 1;
+            }
+            j = j + 1;
+        }
+    } else if (size > 16) {
         abi_mem(0x8b, 1, 8, 0, return_slot);
         copy_object(size);
     } else if (direct_return_size(size)) {
