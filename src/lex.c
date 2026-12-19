@@ -431,13 +431,18 @@ long scan(void) {
         }
         long uns = 0;
         long longs = 0;
+        long wb = 0;
         long suffix = source[cursor];
         if (suffix == 'u' || suffix == 'U') {
             uns = 1;
             cursor = cursor + 1;
         }
         suffix = source[cursor];
-        if (suffix == 'l' || suffix == 'L') {
+        if ((suffix == 'w' && source[cursor+1] == 'b') ||
+            (suffix == 'W' && source[cursor+1] == 'B')) {
+            wb = 1;
+            cursor = cursor + 2;
+        } else if (suffix == 'l' || suffix == 'L') {
             longs = 1;
             cursor = cursor + 1;
             if (source[cursor] == suffix) {
@@ -453,7 +458,16 @@ long scan(void) {
             fail("unsupported integer literal");
         if (!uns && base == 10 && value > 9223372036854775807ul)
             fail("decimal literal too large for a signed integer");
-        if (uns || value > 9223372036854775807ul) {
+        if (wb) {
+            long bits = 2 - uns;
+            unsigned long rest = value >> 1;
+            while (rest) {
+                bits = bits + 1;
+                rest = rest >> 1;
+            }
+            if (bits > 64) fail("bit-precise literal exceeds 64 bits");
+            literal_type = TY_BIT + bits * 2 + uns;
+        } else if (uns || value > 9223372036854775807ul) {
             if (!longs && value <= 0xfffffffful) literal_type = TY_UINT;
             else if (longs == 2) literal_type = TY_ULLONG;
             else literal_type = TY_ULONG;

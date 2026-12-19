@@ -153,7 +153,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 rvalue();
                 t = result;
                 if (!width(t)) fail("invalid variadic argument");
-                if (!aggregate(t) && width(t) < 4) {
+                if (!aggregate(t) && !bitint(t) && width(t) < 4) {
                     convert(TY_INT);
                     t = TY_INT;
                 }

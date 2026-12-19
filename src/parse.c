@@ -154,13 +154,30 @@ long function_type(long type) {
     return type >= TY_FUNCTION && type < TY_POINTER;
 }
 
+/* Bit-precise types encode their precision and a low unsigned bit. */
+long bitint(long t) {
+    return t >= TY_BIT && t < TY_ENUM;
+}
+
 long width(long type) {
+    if (bitint(type)) {
+        long n = (type - TY_BIT) >> 1;
+        if (n <= 8) return 1;
+        if (n <= 16) return 2;
+        if (n <= 32) return 4;
+        return 8;
+    }
     if (type >= TY_POINTER) return 8;
     if (aggregate(type)) return aggregate_size[type - TY_AGGREGATE];
     if (function_type(type)) return 0;
     type = scalar_base(type);
     /* Four bits per scalar type, following the TY_ order in atom.h. */
     return (0x88842218108410ul >> (type * 4)) & 15;
+}
+
+long precision(long t) {
+    if (bitint(t)) return (t - TY_BIT) >> 1;
+    return width(t) * 8;
 }
 
 long alignment(long type) {
@@ -170,16 +187,19 @@ long alignment(long type) {
 
 long unsigned_type(long type) {
     type = scalar_base(type);
-    return type < TY_ENUM && ((0x2ea0 >> type) & 1);
+    if (bitint(type)) return type & 1;
+    return type < TY_BIT && ((0x2ea0 >> type) & 1);
 }
 
 long promote(long type) {
-    if (width(type) < 4) return TY_INT;
+    if (!bitint(type) && width(type) < 4) return TY_INT;
     return scalar_base(type);
 }
 
+long integer_constant(void);
+
 long integer_specifier(void) {
-    return word("signed") || word("unsigned") || word("char") ||
+    return word("_BitInt") || word("signed") || word("unsigned") || word("char") ||
            word("short") || word("int") || word("long");
 }
 
@@ -188,7 +208,16 @@ long integer_specifiers(void) {
     long size = 0;
     long longs = 0;
     long has_int = 0;
+    long bits = 0;
     while (integer_specifier()) {
+        if (keyword("_BitInt")) {
+            if (bits) fail("duplicate _BitInt");
+            expect('(');
+            bits = integer_constant();
+            expect(')');
+            if (bits <= 0 || bits > 64) fail("unsupported _BitInt width");
+            continue;
+        }
         if (word("signed") || word("unsigned")) {
             if (sign) fail("duplicate integer sign");
             sign = 1 + word("unsigned");
@@ -204,6 +233,10 @@ long integer_specifiers(void) {
             else size = 2;
         }
         next();
+    }
+    if (bits) {
+        if (size || longs || has_int || (bits == 1 && sign != 2)) fail("invalid _BitInt type");
+        return TY_BIT + bits * 2 + (sign == 2);
     }
     if (size == 1) {
         if (has_int) fail("char cannot be combined with int");
@@ -250,7 +283,6 @@ void descend(void);
 void ascend(void);
 long enum_specifier(void);
 long aggregate_specifier(long is_union);
-long integer_constant(void);
 void initializer(long t, long count, long at);
 long static_assertion(void);
 
@@ -477,9 +509,10 @@ long parameter_type(void) {
 }
 
 long integer_rank(long t) {
-    if (t == TY_LLONG || t == TY_ULLONG) return 3;
-    if (t == TY_LONG || t == TY_ULONG) return 2;
-    return 1;
+    if (bitint(t)) return precision(t) * 2;
+    if (t == TY_LLONG || t == TY_ULLONG) return 130;
+    if (t == TY_LONG || t == TY_ULONG) return 129;
+    return 65;
 }
 
 long integer_type(long a, long b) {
@@ -492,7 +525,8 @@ long integer_type(long a, long b) {
         a = b;
         b = swap;
     }
-    if (!unsigned_type(a) && unsigned_type(b) && width(a) <= width(b)) {
+    if (!unsigned_type(a) && unsigned_type(b) && precision(a) <= precision(b)) {
+        if (bitint(a)) return a | 1;
         if (a == TY_LLONG) return TY_ULLONG;
         if (a == TY_LONG) return TY_ULONG;
         return TY_UINT;
@@ -500,12 +534,26 @@ long integer_type(long a, long b) {
     return a;
 }
 
-void load_type(long t) {
-    load(width(t), unsigned_type(t));
+long narrow_bits(long t, long value) {
+    long shift = 64 - precision(t);
+    unsigned long high = (unsigned long)value << shift;
+    if (unsigned_type(t)) return high >> shift;
+    return (long)high >> shift;
 }
 
 void normalize_type(long t) {
-    normalize(width(t), unsigned_type(t));
+    if (bitint(t) && precision(t) != width(t) * 8) {
+        long shift = 64 - precision(t);
+        bytes(0xe0c148, 3);
+        byte(shift);
+        bytes(unsigned_type(t) ? 0xe8c148 : 0xf8c148, 3);
+        byte(shift);
+    } else normalize(width(t), unsigned_type(t));
+}
+
+void load_type(long t) {
+    load(width(t), unsigned_type(t));
+    if (bitint(t)) normalize_type(t);
 }
 
 void rvalue(void) {
@@ -539,9 +587,14 @@ void convert_value(long to, long explicit_cast) {
     if (result == TY_NULL && !(to == TY_NULL || to == TY_BOOL || to >= TY_POINTER))
         fail("nullptr requires a pointer or bool destination");
     if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
-    if (scalar_base(to) == TY_BOOL && scalar_base(result) != TY_BOOL) {
+    if ((bitint(to) || bitint(result)) && constant_end == pc &&
+        to < TY_POINTER && to != TY_BOOL && (optimize || constant_context)) {
+        long value = narrow_bits(to, constant_value);
+        erase_code(constant_start);
+        immediate(value);
+    } else if (scalar_base(to) == TY_BOOL && scalar_base(result) != TY_BOOL) {
         boolean_value();
-    } else if (!optimize || width(to) < width(result) ||
+    } else if (!optimize || bitint(to) || (bitint(result) && unsigned_type(to)) || width(to) < width(result) ||
                (width(to) == width(result) && unsigned_type(to) != unsigned_type(result))) {
         normalize_type(to);
     }
@@ -1086,6 +1139,7 @@ void unary_inner(void) {
             }
             if (op == '~') value = ~value;
             if (op == '-') value = (long)(0ul - (unsigned long)value);
+            if (bitint(result)) value = narrow_bits(result, value);
             if (result == TY_UINT) value = value & 0xffffffff;
             erase_code(constant_start);
             immediate(value);
@@ -1222,15 +1276,31 @@ void expression_inner(long min) {
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
             if (op == AND || op == OR) {
-                long short_path = branch(op == OR);
+                long known = (constant_context || optimize) && constant_end == pc && lhs < TY_POINTER;
+                long begin = constant_start;
+                long skip = (constant_value != 0) == (op == OR);
+                long mark[7];
+                long short_path = 0;
+                if (known) {
+                    erase_code(begin);
+                    mark_output(mark);
+                } else short_path = branch(op == OR);
                 expression(p + 1);
                 rvalue();
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
-                boolean_value();
-                long end = jump(0xe9);
-                patch(short_path, pc);
-                immediate(op == OR);
-                patch(end, pc);
+                if (known && (skip || (constant_end == pc && constant_start == begin && result < TY_POINTER))) {
+                    long truth = skip ? op == OR : constant_value != 0;
+                    discard_output(mark);
+                    immediate(truth);
+                } else {
+                    boolean_value();
+                    if (!known) {
+                        long end = jump(0xe9);
+                        patch(short_path, pc);
+                        immediate(op == OR);
+                        patch(end, pc);
+                    }
+                }
                 result = TY_INT;
             } else {
                 struct BinaryIR inst;
@@ -1307,10 +1377,10 @@ long integer_fits(long value, long from, long to) {
     long uns = unsigned_type(from);
     if (scalar_base(to) == TY_BOOL) return value >= 0 && value <= 1;
     if (unsigned_type(to)) {
-        unsigned long max = ~0ul >> (64 - width(to) * 8);
+        unsigned long max = ~0ul >> (64 - precision(to));
         return (uns || value >= 0) && (unsigned long)value <= max;
     }
-    long bits = width(to) * 8 - 1;
+    long bits = precision(to) - 1;
     long max = 9223372036854775807 >> (63 - bits);
     if (uns) return (unsigned long)value <= (unsigned long)max;
     return value >= -1 - max && value <= max;
@@ -1475,7 +1545,7 @@ long enum_specifier(void) {
     long base = 0;
     if (accept(':')) {
         base = type_specifier();
-        if (base == TY_NULL || base >= TY_ENUM || !width(base))
+        if (base == TY_NULL || base >= TY_BIT || !width(base))
             fail("enum requires an integer underlying type");
     }
     long definition = token == '{';
@@ -1940,6 +2010,7 @@ long case_label(void) {
         long value = integer_constant();
         if (switch_type == TY_UINT) value = (unsigned int)value;
         if (switch_type == TY_INT) value = (int)value;
+        if (bitint(switch_type)) value = narrow_bits(switch_type, value);
         long i = switch_base;
         while (i < case_count) {
             if (case_value[i] == value) fail("duplicate case value");

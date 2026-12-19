@@ -30,7 +30,8 @@
 #define TY_ULONG 11
 #define TY_LLONG 12
 #define TY_ULLONG 13
-#define TY_ENUM 16
+#define TY_BIT 16
+#define TY_ENUM 146
 #define TY_AGGREGATE 2048
 #define TY_FUNCTION 4096
 #define TY_POINTER 8192

@@ -24,6 +24,14 @@ void lower_binary(long op, long lhs, long rhs) {
     result = integer_type(lhs, rhs);
     if (op == SHL || op == SHR) result = promote(lhs);
     long uns = unsigned_type(result) || pointer;
+    if (bitint(result) && uns && op != SHL && op != SHR && lhs != rhs) {
+        if (rhs != result) normalize_type(result);
+        if (lhs != result) {
+            bytes(0x9148, 2);
+            normalize_type(result);
+            bytes(0x9148, 2);
+        }
+    }
     if (result == TY_UINT) {
         bytes(0xc089, 2);
         bytes(0xc989, 2);
@@ -102,12 +110,12 @@ long fold_binary(long op, long a, long b, long type, long *out) {
     unsigned long x = a;
     unsigned long y = b;
     unsigned long value;
-    long bits = width(type) * 8;
+    long bits = precision(type);
     long shift = op == SHL || op == SHR;
     if (shift && (b < 0 || b >= bits)) return 0;
-    if (type == TY_UINT) {
-        x = x & 0xfffffffful;
-        y = y & 0xfffffffful;
+    if (uns && bits < 64) {
+        x = narrow_bits(type, a);
+        if (!shift) y = narrow_bits(type, b);
     }
 
     if (op == EQ) value = x == y;
@@ -143,10 +151,11 @@ long fold_binary(long op, long a, long b, long type, long *out) {
             else value = a % b;
         } else return 0;
     }
-    if (type == TY_UINT) value = value & 0xfffffffful;
+    if (uns && bits < 64) value = narrow_bits(type, value);
     long signed_value = (long)value;
     if (type == TY_INT && (signed_value < -2147483648 || signed_value > 2147483647))
         return 0;
+    if (bitint(type) && !uns && narrow_bits(type, signed_value) != signed_value) return 0;
     *out = signed_value;
     return 1;
 }
@@ -211,7 +220,7 @@ void binary_ir(struct BinaryIR *inst) {
     char *ops = "+|  &-^";
     long ext = 0;
     while (ext < 7 && ops[ext] != op) ext = ext + 1;
-    if (optimize && (flags & 2) && b >= -128 && b <= 127 &&
+    if (optimize && !bitint(common) && (flags & 2) && b >= -128 && b <= 127 &&
         lhs < TY_POINTER && lhs != TY_NULL && !aggregate(lhs) &&
         (ext < 7 || precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
         ir_record(inst, "imm8");

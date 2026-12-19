@@ -1232,4 +1232,68 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/staging"
 done
 
+cat > "$work/bit.c" <<'SRC'
+#if __BITINT_MAXWIDTH__ != 64
+#error incorrect maximum
+#endif
+typedef unsigned _BitInt(5) U;
+typedef _BitInt(5) S;
+typedef _BitInt(32 + 1) Wide;
+static_assert(sizeof(U) == 1 && sizeof(Wide) == 8);
+static_assert(1 || (1 / 0));
+static_assert(!(0 && (1 / 0)));
+static_assert(_Generic(31uwb, U: 1,default:0));
+static_assert(_Generic(15WB, S: 1,default:0));
+static_assert(_Generic(0WBU, unsigned _BitInt(1): 1,default:0));
+static_assert((U)31 + (U)1 == 0);
+static_assert((S)31 == -1);
+static_assert(((U)1 << 4) == 16);
+static_assert((S)-1 == (U)31);
+static_assert((U)31 > (S)-2);
+static_assert(_Generic((S)1 + 1,int:1,default:0));
+static_assert(_Generic((Wide)1 + 1u,Wide:1,default:0));
+constexpr _BitInt(9) negative = -256;
+unsigned _BitInt(64) high = 18446744073709551615uwb;
+U add(U x,U y){return x+y;}
+int main(void) {
+    U a=31,b=1;
+    S s=-1;
+    if(a+b || add(a,b) || a != s) return 1;
+    if((s / b) != 31 || -b != 31 || ~b != 30) return 2;
+    if(a++ != 31 || a || --a != 31) return 3;
+    if((a>>1) != 15 || (s>>1) != -1) return 4;
+    if(negative != -256 || high + 1 != 0) return 5;
+    switch(a) { case 31: return 42; default: return 6; }
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/bit.c" -o "$work/bit"
+    status_is 42 "$work/bit"
+done
+echo '_BitInt(1) x;' >"$work/broken.c"
+reject 'invalid _BitInt type' "$work/broken.c"
+echo 'unsigned _BitInt(65) x;' >"$work/broken.c"
+reject 'unsupported _BitInt width' "$work/broken.c"
+echo 'constexpr unsigned _BitInt(9) x = 512;' >"$work/broken.c"
+reject 'constexpr initializer is out of range' "$work/broken.c"
+cat > "$work/bitcallee.c" <<'SRC'
+_BitInt(33) sum(_BitInt(9) a, unsigned _BitInt(17) b, _BitInt(33) c) {
+    return a + (_BitInt(33))b + c;
+}
+SRC
+cat > "$work/bitcaller.c" <<'SRC'
+_BitInt(33) sum(_BitInt(9), unsigned _BitInt(17), _BitInt(33));
+int main(void) {
+    return sum(-256, 131071, -4294967296LL) == -4294836481LL ? 42 : 1;
+}
+SRC
+if "${REFERENCE_CC:-cc}" -std=c2x -c "$work/bitcallee.c" -o "$work/ref.o" 2>/dev/null; then
+    "$compiler" -c "$work/bitcaller.c" -o "$work/atom.o"
+    "${REFERENCE_CC:-cc}" "$work/atom.o" "$work/ref.o" -o "$work/cross"
+    status_is 42 "$work/cross"
+    "$compiler" -c "$work/bitcallee.c" -o "$work/atom.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/bitcaller.c" "$work/atom.o" -o "$work/cross"
+    status_is 42 "$work/cross"
+fi
+
 echo "Passed AtomCC regression checks with $compiler"

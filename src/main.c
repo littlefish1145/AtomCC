@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') {
             if (!dump_tokens && equal(argv[i], output)) fail("output path matches an input");
             macro_count = 0;
-            char *defs = "#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n";
+            char *defs = "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n";
             cursor = pp_source(defs, 0, slen(defs));
             limit = source_size - 1;
             space();
