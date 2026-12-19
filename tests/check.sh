@@ -24,6 +24,26 @@ reject() {
     test ! -e "$work/rejected"
 }
 
+echo 'inline int x;' >"$work/broken.c"
+reject 'function specifier requires a function declaration' "$work/broken.c"
+echo '_Noreturn int x;' >"$work/broken.c"
+reject 'function specifier requires a function declaration' "$work/broken.c"
+echo 'inline int f(void) { static int x; return x++; }' >"$work/broken.c"
+reject 'external inline definition uses internal linkage' "$work/broken.c"
+echo 'static const int x=42; inline int f(void) { return x; }' >"$work/broken.c"
+reject 'external inline definition uses internal linkage' "$work/broken.c"
+cat >"$work/inline.c" <<'SRC'
+inline int const_local(void) { static const int x = 21; return x; }
+static inline int private_fn(void) { static int x = 20; return x++; }
+inline int public_fn(void) { static int x = 1; return x; }
+extern int public_fn(void);
+int main(void) { return const_local() + private_fn() + public_fn(); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inline.c" -o "$work/inline"
+    status_is 42 "$work/inline"
+done
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

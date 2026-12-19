@@ -38,6 +38,9 @@ long g_value[4096];
 char g_static[4096];
 int g_unit[4096];
 long input_unit;
+char g_inline[4096];
+char g_external_definition[4096];
+char g_inline_violation[4096];
 char g_allocated[4096];
 char g_initialized[4096];
 char g_tentative[4096];
@@ -3272,10 +3275,13 @@ void primary(void) {
         long n = length;
         long l = local(p, n);
         long g = 0;
+        long local_backing = l && l_global[l];
         if (l && l_global[l]) {
             g = l_global[l];
             l = 0;
         } else g = global(p, n);
+        if (!l && !local_backing && g && g_static[g] && active_function)
+            g_inline_violation[active_function] = 1;
         if (!l && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
         next();
@@ -5607,7 +5613,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         if (token == '=') fail("function declaration cannot have an initializer");
         long save_p = declarator_name;
         long save_n = declarator_length;
-        global_declarator(t, requested, 0, 0, 0, tls, storage & ST_EXTERN, 0);
+        global_declarator(t, requested, 0, 0, flags, tls, storage & ST_EXTERN, 0);
         declarator_name = save_p;
         declarator_length = save_n;
         return;
@@ -5623,6 +5629,8 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         return;
     }
     if (storage & ST_STATIC) {
+        if (!readonly && !(qualifiers(element_type(t)) & 1))
+            g_inline_violation[active_function] = 1;
         if (declarator_count < -1) fail("static local variable length array");
         long save_p = declarator_name;
         long save_n = declarator_length;
@@ -5720,6 +5728,7 @@ void declaration(long flags) {
             storage = storage | ST_REGISTER;
             next();
         } else if (word("inline")) {
+            flags = flags | 32;
             next();
         } else if (word("_Noreturn")) {
             flags = flags | 16;
@@ -5765,6 +5774,7 @@ void declaration(long flags) {
             storage = storage | ST_REGISTER;
             next();
         } else if (word("inline")) {
+            flags = flags | 32;
             next();
         } else if (word("_Noreturn")) {
             flags = flags | 16;
@@ -5800,10 +5810,12 @@ void declaration(long flags) {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
         long t = declarator(base, active_function ? 4 : alias ? -1 : 3);
         long extra = attributes(0);
+        if ((flags & 48) && (alias || !function_type(t)))
+            fail("function specifier requires a function declaration");
         if (!alias) t = split_array(t);
         if (inferred && (t || !first)) fail("invalid auto declarator");
         if (active_function)
-            local_declarator(t, requested, alias, readonly, inferred, storage, tls, extra);
+            local_declarator(t, requested, alias, readonly, inferred, storage, tls, flags | extra);
         else if (global_declarator(t, requested, alias, readonly, flags | extra, tls,
                                    storage, 1)) {
             if (!first) fail("function definition in declaration list");
@@ -6341,6 +6353,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         return 0;
     }
     if (signature) {
+        if (flags & 32) g_inline[g] = 1;
+        if (!active_function && (!(flags & 32) || (storage & ST_EXTERN)))
+            g_external_definition[g] = 1;
         if (readonly || tls || (storage & ST_REGISTER) ||
             (previous && g_kind[g] != GLOBAL_FUNCTION))
             fail("conflicting function declaration");
@@ -6515,6 +6530,9 @@ void translation_unit(void) {
     /* Only an unresolved tentative array acquires a default bound of one. */
     long g = 1;
     while (g <= globals) {
+        if (g_unit[g] == input_unit && g_inline[g] && !g_static[g] &&
+            !g_external_definition[g] && g_inline_violation[g])
+            fail("external inline definition uses internal linkage or modifiable static storage");
         if (g_tentative[g] && !g_allocated[g]) {
             if (!g_size[g]) g_size[g] = width(g_type[g]);
             g_address[g] = allocate(g_size[g], g_tentative[g], 0);
