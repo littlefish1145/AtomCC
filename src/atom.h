@@ -47,6 +47,6 @@
 #define TY_ARRAY 8192
 #define TY_QUAL 16384
 #define TY_POINTER 32768
-#define MAX_ARGS 16
+#define MAX_ARGS 127
 
 #endif

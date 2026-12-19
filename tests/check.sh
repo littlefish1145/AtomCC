@@ -209,6 +209,54 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/block-reference"
 fi
 
+# Exercise the minimum 127 parameters, including the variadic declarator encoding.
+awk 'BEGIN {
+    for (v=0; v<2; v++) {
+        printf "%s %s(", (v ? "double" : "long"), (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%s p%d", (i>1 ? "," : ""), (v ? "double" : "long"), i;
+        printf "%s) { return p1+p7+p127; }\n", (v ? ",..." : "");
+    }
+}' >"$work/arity-lib.c"
+awk 'BEGIN {
+    for (v=0; v<2; v++) {
+        printf "%s %s(", (v ? "double" : "long"), (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%s", (i>1 ? "," : ""), (v ? "double" : "long");
+        printf "%s);\n", (v ? ",..." : "");
+    }
+    print "int main(void) {";
+    for (v=0;v<2;v++) {
+        printf "if (%s(", (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%d", (i>1 ? "," : ""), (i==1 ? 10 : i==7 ? 12 : i==127 ? 20 : 0);
+        printf ") != 42) return %d;\n",v+1;
+    }
+    print "return 42; }";
+}' >"$work/arity-main.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/arity-lib.c" "$work/arity-main.c" -o "$work/arity"
+    status_is 42 "$work/arity"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/arity-lib.c" -o "$work/arity-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/arity-main.c" "$work/arity-lib.o" -o "$work/arity"
+    status_is 42 "$work/arity"
+    "$compiler" -c "$work/arity-main.c" -o "$work/arity-main.o"
+    "${REFERENCE_CC:-cc}" "$work/arity-lib.c" "$work/arity-main.o" -o "$work/arity"
+    status_is 42 "$work/arity"
+fi
+
+awk 'BEGIN {
+    printf "int oversized(";
+    for(i=1;i<=128;i++) printf "%sint p%d",(i>1 ? "," : ""),i;
+    print ");";
+}' >"$work/broken.c"
+reject 'invalid parameter list' "$work/broken.c"
+awk 'BEGIN {
+    printf "int many(...); int main(void) { return many(";
+    for(i=1;i<=128;i++) printf "%s0",(i>1 ? "," : "");
+    print "); }";
+}' >"$work/broken.c"
+reject 'too many arguments' "$work/broken.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

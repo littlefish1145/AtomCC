@@ -41,7 +41,7 @@ void write_elf(char *path) {
     if (m > globals || g_kind[m] != GLOBAL_FUNCTION || !g_defined[m]) fail("missing main definition");
     long signature = g_signature[m] - TY_FUNCTION;
     long arity = signature_arity[signature];
-    long at = signature * MAX_ARGS;
+    long at = signature_base[signature];
     if (g_type[m] != TY_INT || signature_variadic[signature] || (arity != 0 && arity != 2) ||
         (arity == 2 && (signature_args[at] != TY_INT || signature_args[at + 1] != TY_CHAR + 2 * TY_POINTER)))
         fail("main must be int main(void) or int main(int, char **)");

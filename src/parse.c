@@ -25,7 +25,9 @@ long signature_count;
 int signature_result[4096];
 char signature_arity[4096];
 char signature_variadic[4096];
+int signature_base[4096];
 int signature_args[65536];
+long signature_used;
 long declarator_name;
 long declarator_length;
 long declarator_count;
@@ -266,7 +268,7 @@ long compatible_type(long a, long b) {
             !compatible_type(signature_result[x], signature_result[y])) return 0;
         long i = 0;
         while (i < signature_arity[x]) {
-            if (!compatible_type(signature_args[x * MAX_ARGS + i], signature_args[y * MAX_ARGS + i])) return 0;
+            if (!compatible_type(signature_args[signature_base[x] + i], signature_args[signature_base[y] + i])) return 0;
             i = i + 1;
         }
         return 1;
@@ -793,20 +795,23 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
         if (signature_arity[i] == count && signature_variadic[i] == variadic &&
             signature_result[i] == result_type) {
             long j = 0;
-            while (j < count && signature_args[i * MAX_ARGS + j] == params[j])
+            while (j < count && signature_args[signature_base[i] + j] == params[j])
                 j = j + 1;
             if (j == count) return TY_FUNCTION + i;
         }
         i = i + 1;
     }
     if (signature_count >= 4095) fail("function type capacity exceeded");
+    if (count > 65536 - signature_used) fail("function parameter type capacity exceeded");
+    signature_base[i] = signature_used;
+    signature_used = signature_used + count;
     signature_count = i;
     signature_result[i] = result_type;
     signature_arity[i] = count;
     signature_variadic[i] = variadic;
     long j = 0;
     while (j < count) {
-        signature_args[i * MAX_ARGS + j] = params[j];
+        signature_args[signature_base[i] + j] = params[j];
         j = j + 1;
     }
     return TY_FUNCTION + i;
@@ -918,7 +923,7 @@ void declarator_ops(long mode, long mark) {
             long q = read_qualifiers();
             if (!minimum) minimum = keyword("static");
             if (minimum || !accept(']')) array_bound(minimum ? 1 : 2);
-            record_op(-256 - q);
+            record_op(-512 - q);
         } else {
             if (peek_token() == ']') {
                 if (mode == 1 && top_op == mark) break;
@@ -945,9 +950,9 @@ long declarator(long t, long mode) {
         if (op <= -TY_POINTER) {
             if (t > 2147483647 + op) fail("too many pointer levels");
             t = qualify(t + TY_POINTER, -op - TY_POINTER);
-        } else if (op <= -256) {
+        } else if (op <= -512) {
             if (!stride(t)) fail("invalid array element type");
-            t = qualify(t + TY_POINTER, -256 - op);
+            t = qualify(t + TY_POINTER, -512 - op);
         } else if (op < 0) {
             if (array_type(t) || function_type(t)) fail("invalid function return type");
             long flags = -op - 1;
@@ -2476,7 +2481,7 @@ long composite_type(long a, long b) {
         int params[MAX_ARGS];
         long i = 0;
         while (i < signature_arity[x]) {
-            params[i] = composite_type(signature_args[x * MAX_ARGS + i], signature_args[y * MAX_ARGS + i]);
+            params[i] = composite_type(signature_args[signature_base[x] + i], signature_args[signature_base[y] + i]);
             i = i + 1;
         }
         long ret_type = composite_type(signature_result[x], signature_result[y]);

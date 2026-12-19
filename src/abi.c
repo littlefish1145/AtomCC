@@ -192,7 +192,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 convert_value(TY_LONG, 1);
                 t = TY_LONG;
             } else if (argc < expected) {
-                t = signature_args[signature * MAX_ARGS + argc];
+                t = signature_args[signature_base[signature] + argc];
                 if (aggregate(t)) {
                     if (!compatible_type(plain(result), t)) fail("incompatible aggregate argument");
                     rvalue();
