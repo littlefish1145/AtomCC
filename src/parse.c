@@ -39,6 +39,7 @@ char g_static[4096];
 int g_unit[4096];
 int g_visible_unit[4096];
 long input_unit;
+long declared_global;
 char g_inline[4096];
 char g_external_definition[4096];
 char g_inline_violation[4096];
@@ -2726,6 +2727,16 @@ long add_local_backing(long p, long n, long t, long count, long g, long is_regis
     l_global[i] = g;
     l_register[i] = (char)is_register;
     return i;
+}
+
+void bind_external(long p, long n, long t, long count) {
+    long old = local(p, n);
+    if (old > scope_start) {
+        if (l_global[old] != declared_global || !compatible_type(l_type[old], t))
+            fail("conflicting block-scope extern declaration");
+        return;
+    }
+    add_local_backing(p, n, t, count, declared_global, 0);
 }
 
 void expression(long min);
@@ -5733,6 +5744,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         long save_p = declarator_name;
         long save_n = declarator_length;
         global_declarator(t, requested, 0, 0, flags, tls, storage & ST_EXTERN, 0);
+        bind_external(save_p, save_n, t, 0);
         declarator_name = save_p;
         declarator_length = save_n;
         return;
@@ -5743,6 +5755,7 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         long save_p = declarator_name;
         long save_n = declarator_length;
         global_declarator(t, requested, 0, 0, 0, tls, ST_EXTERN, 0);
+        bind_external(save_p, save_n, t, declarator_count);
         declarator_name = save_p;
         declarator_length = save_n;
         return;
@@ -6461,7 +6474,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
-    g_visible_unit[g] = input_unit;
+    declared_global = g;
+    if (!active_function || (storage & ST_STATIC)) g_visible_unit[g] = input_unit;
+    else if (!previous) g_visible_unit[g] = 0;
     if (previous && !alias && !signature) {
         t = composite_type(g_type[g], t);
         g_type[g] = t;

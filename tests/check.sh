@@ -171,6 +171,44 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/visible"
 done
 
+echo 'int f(void){extern int x; return 0;} int main(void){return x;}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){{extern int x;} return x;}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){{int hidden(void);} return hidden();}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){int x; extern int x; return 0;}' >"$work/broken.c"
+reject 'conflicting block-scope extern declaration' "$work/broken.c"
+cat >"$work/block-extern.c" <<'SRC'
+int total(void) {
+    extern int value;
+    extern int value;
+    int add(int);
+    int add(int);
+    return add(value);
+}
+int value = 20;
+int add(int n) { return n + 2; }
+int main(void) {
+    int value = 20;
+    int result = value;
+    {
+        extern int value;
+        extern int value;
+        result += value;
+    }
+    return result + (total() == 22 ? 2 : 0);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/block-extern.c" -o "$work/block-extern"
+    status_is 42 "$work/block-extern"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/block-extern.c" -o "$work/block-reference"
+    status_is 42 "$work/block-reference"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
