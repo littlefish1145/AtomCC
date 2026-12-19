@@ -210,11 +210,28 @@ long array_type(long t) {
     return t >= TY_ARRAY && t < TY_QUAL;
 }
 
+long plain(long t);
+long qualifiers(long t);
+
 long compatible_type(long a, long b) {
     if (a == b) return 1;
     if (a / TY_POINTER != b / TY_POINTER) return 0;
     a = a % TY_POINTER;
     b = b % TY_POINTER;
+    if (qualifiers(a) || qualifiers(b))
+        return qualifiers(a) == qualifiers(b) && compatible_type(plain(a), plain(b));
+    if (function_type(a) && function_type(b)) {
+        long x = a - TY_FUNCTION;
+        long y = b - TY_FUNCTION;
+        if (signature_arity[x] != signature_arity[y] || signature_variadic[x] != signature_variadic[y] ||
+            !compatible_type(signature_result[x], signature_result[y])) return 0;
+        long i = 0;
+        while (i < signature_arity[x]) {
+            if (!compatible_type(signature_args[x * MAX_ARGS + i], signature_args[y * MAX_ARGS + i])) return 0;
+            i = i + 1;
+        }
+        return 1;
+    }
     if (array_type(a) && array_type(b)) {
         long x = bound[a - TY_ARRAY];
         long y = bound[b - TY_ARRAY];
@@ -520,7 +537,7 @@ long type(void);
 long expression_type(void) {
     if (!array_size) return result;
     if (array_size < -1048576) return -array_size - 1048576;
-    if (array_size < 0) fail("incomplete array type");
+    if (array_size < 0) return array_of(result - TY_POINTER, 0);
     long item = result - TY_POINTER;
     return array_of(item, array_size / width(item));
 }
@@ -658,9 +675,9 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
     long i = 1;
     while (i <= signature_count) {
         if (signature_arity[i] == count && signature_variadic[i] == variadic &&
-            compatible_type(signature_result[i], result_type)) {
+            signature_result[i] == result_type) {
             long j = 0;
-            while (j < count && compatible_type(signature_args[i * MAX_ARGS + j], params[j]))
+            while (j < count && signature_args[i * MAX_ARGS + j] == params[j])
                 j = j + 1;
             if (j == count) return TY_FUNCTION + i;
         }
@@ -680,6 +697,7 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
 }
 
 long array_of(long t, long n) {
+    if (array_type(t) && !bound[t - TY_ARRAY]) fail("incomplete inner array");
     long size = width(t);
     if (aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE]) fail("array of flexible structures");
     if (!variable_array(t) && (!size || n > 2147483647 / size))
@@ -737,7 +755,7 @@ void declarator_ops(long mode, long mark) {
     }
     long pos = start;
     long len = 0;
-    if (token == '(' && (mode == 1 || mode == 3 || mode == 4 || peek_token() == '*' ||
+    if (token == '(' && (mode == -1 || mode == 1 || mode == 3 || mode == 4 || peek_token() == '*' ||
         peek_token() == '(' || peek_token() == '[' || (mode == 2 && grouped_name()))) {
         next();
         declarator_ops(mode, mark);
@@ -747,7 +765,7 @@ void declarator_ops(long mode, long mark) {
     } else if (mode && mode != 5 && token == ID) {
         len = length;
         next();
-    } else if (mode == 1 || mode == 3 || mode == 4) fail("expected a declarator name");
+    } else if (mode == -1 || mode == 1 || mode == 3 || mode == 4) fail("expected a declarator name");
     while (token == '(' || (token == '[' && peek_token() != '[')) {
         if (accept('(')) {
             long tags = tag_count;
@@ -787,8 +805,7 @@ void declarator_ops(long mode, long mark) {
             record_op(-256 - q);
         } else {
             if (peek_token() == ']') {
-                if (mode == 1) break;
-                if (top_op != mark) fail("incomplete inner array");
+                if (mode == 1 && top_op == mark) break;
                 next();
                 next();
                 record_op(0);
@@ -2329,12 +2346,39 @@ long null_constant(void) {
         width(result) && constant_end == pc && !constant_value);
 }
 
+/* Called only for compatible types. Retain a known bound even through
+ * nested pointers and prefer a constant bound to a variable one. */
+long composite_type(long a, long b) {
+    if (a == b) return a;
+    long x = a % TY_POINTER;
+    long y = b % TY_POINTER;
+    if (qualifiers(x)) return a - x + qualify(composite_type(plain(x), plain(y)), qualifiers(x));
+    if (function_type(x)) {
+        long ptr = a - x;
+        x = x - TY_FUNCTION;
+        y = y - TY_FUNCTION;
+        int params[MAX_ARGS];
+        long i = 0;
+        while (i < signature_arity[x]) {
+            params[i] = composite_type(signature_args[x * MAX_ARGS + i], signature_args[y * MAX_ARGS + i]);
+            i = i + 1;
+        }
+        long ret_type = composite_type(signature_result[x], signature_result[y]);
+        return ptr + intern_signature(ret_type, params, i, signature_variadic[x]);
+    }
+    if (!array_type(x) || !array_type(y)) return a;
+    long n = bound[x - TY_ARRAY];
+    if (!n || (n < 0 && bound[y - TY_ARRAY] > 0)) n = bound[y - TY_ARRAY];
+    long item = composite_type(element[x - TY_ARRAY], element[y - TY_ARRAY]);
+    return a - x + array_of(item, n);
+}
+
 long pointer_common(long a, long b) {
     if (a < TY_POINTER || b < TY_POINTER) return 0;
     long q = qualifiers(element_type(a - TY_POINTER)) | qualifiers(element_type(b - TY_POINTER));
     a = unqualified(a - TY_POINTER) + TY_POINTER;
     b = unqualified(b - TY_POINTER) + TY_POINTER;
-    if (compatible_type(a, b)) return qualify(a - TY_POINTER, q) + TY_POINTER;
+    if (compatible_type(a, b)) return qualify(composite_type(a, b) - TY_POINTER, q) + TY_POINTER;
     if (function_type(a - TY_POINTER) || function_type(b - TY_POINTER))
         fail("incompatible function pointer conversion");
     if (a == TY_VOID + TY_POINTER || b == TY_VOID + TY_POINTER) return qualify(TY_VOID, q) + TY_POINTER;
@@ -3279,7 +3323,7 @@ void primary(void) {
                 const_value = g_value[g];
             }
             if (!lvalue) {
-                array_size = g_size[g];
+                array_size = g_size[g] ? g_size[g] : -1048576;
                 result = result + TY_POINTER;
             }
         } else {
@@ -3526,6 +3570,7 @@ void indirect(long t) {
     lvalue = !function_type(t);
     if (array_type(t)) {
         array_size = variable_array(t) ? -1048576 - t : width(t);
+        if (!array_size) array_size = -1048576;
         result = element[t - TY_ARRAY] + TY_POINTER;
         lvalue = 0;
     }
@@ -3672,6 +3717,7 @@ void unary_inner(void) {
         if (!size) {
             if (lvalue > 2) fail("sizeof applied to bit-field");
             size = array_size;
+            if (size == -1048576) fail("sizeof requires a complete object type");
             if (size < 0 && size >= -1048576) fail("sizeof of flexible array");
             if (!size) size = width(result);
             if (!size) fail("sizeof requires a complete object type");
@@ -3697,7 +3743,7 @@ void unary_inner(void) {
         unary();
         if (register_lvalue) fail("cannot take address of register object");
         if (lvalue > 2) fail("cannot take address of bit-field");
-        if (array_size > 0 || array_size < -1048576) {
+        if (array_size) {
             result = expression_type();
             array_size = 0;
         } else if (!lvalue && !function_type(result)) fail("address requires an lvalue");
@@ -3708,7 +3754,7 @@ void unary_inner(void) {
     if (accept('*')) {
         unary();
         rvalue();
-        if (result < TY_POINTER || (!stride(result - TY_POINTER) && !function_type(result - TY_POINTER)))
+        if (result < TY_POINTER || (!stride(result - TY_POINTER) && !function_type(result - TY_POINTER) && !array_type(result - TY_POINTER)))
             fail("invalid pointer dereference");
         indirect(result - TY_POINTER);
         return;
@@ -4366,8 +4412,7 @@ void sa_primary(void) {
             return;
         }
         if (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY) {
-            if (g_tls[g]) fail("address of thread-local object is not a static constant");
-            if (!g_address[g]) fail("initializer element is not constant");
+            if (g_tls[g] || g_tls_decl[g]) fail("address of thread-local object is not a static constant");
             sa_symbol = g;
             sa_addend = 0;
             sa_lvalue = 1;
@@ -5047,7 +5092,7 @@ long static_callback(long t) {
     long g = 0;
     if (token == ID) g = global(start, length);
     if (g && g_kind[g] == GLOBAL_FUNCTION) {
-        if (g_signature[g] + TY_POINTER != t) fail("incompatible function pointer conversion");
+        if (!compatible_type(g_signature[g] + TY_POINTER, t)) fail("incompatible function pointer conversion");
         next();
         return g;
     }
@@ -5746,7 +5791,7 @@ void declaration(long flags) {
     long first = 1;
     do {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
-        long t = declarator(base, active_function ? 4 : alias ? 1 : 3);
+        long t = declarator(base, active_function ? 4 : alias ? -1 : 3);
         long extra = attributes(0);
         if (!alias) t = split_array(t);
         if (inferred && (t || !first)) fail("invalid auto declarator");
@@ -6168,12 +6213,11 @@ void parameter_list(long bind) {
     record_op(-1 - 2 * argc - variadic);
 }
 
-long function(long g, long t, long previous, long signature) {
+long function(long g, long t, long signature) {
     if (t == TY_VA || (aggregate(t) && !width(t))) fail("incomplete function return type");
     long tags = tag_base - 1;
     return_type = t;
     g_attributes[g] = g_attributes[g] | attributes(0);
-    if (previous && signature != g_signature[g]) fail("conflicting function declaration");
     g_kind[g] = GLOBAL_FUNCTION;
     g_signature[g] = signature;
     if (token == ';' || token == ',') {
@@ -6278,6 +6322,10 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
+    if (previous && !alias && !signature) {
+        t = composite_type(g_type[g], t);
+        g_type[g] = t;
+    }
     g_attributes[g] = g_attributes[g] | flags;
     if (alias) {
         if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
@@ -6294,18 +6342,21 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         } else if (previous && g_static[g] && !(storage & ST_EXTERN)) {
             fail("non-static declaration follows static declaration");
         }
+        if (previous) {
+            long old = g_signature[g];
+            if (!compatible_type(old, signature + TY_FUNCTION)) fail("conflicting function declaration");
+            signature = composite_type(old, signature + TY_FUNCTION) - TY_FUNCTION;
+            t = signature_result[signature];
+            g_type[g] = t;
+        }
         if (!allow_body) {
             if (token != ';' && token != ',')
                 fail("function definition is not allowed here");
-            if (previous && g_signature[g] != signature + TY_FUNCTION)
-                fail("conflicting function declaration");
             g_signature[g] = signature + TY_FUNCTION;
             g_kind[g] = GLOBAL_FUNCTION;
             return 0;
         }
-        if (tag_base) return function(g, t, previous, signature + TY_FUNCTION);
-        if (previous && g_signature[g] != signature + TY_FUNCTION)
-            fail("conflicting function declaration");
+        if (tag_base) return function(g, t, signature + TY_FUNCTION);
         g_signature[g] = signature + TY_FUNCTION;
         g_kind[g] = GLOBAL_FUNCTION;
         return 0;
@@ -6336,17 +6387,19 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         }
     }
     if (tls) g_tls_decl[g] = 1;
+    if (n == -1 && g_size[g]) {
+        bytes_count = g_size[g];
+        n = bytes_count / size;
+    }
     if (n == -1) {
         if (readonly) fail("constexpr arrays are not supported");
         if (token != '=') {
-            if (storage & ST_EXTERN) {
-                g_kind[g] = GLOBAL_ARRAY;
-                if (g_size[g] == 0) g_size[g] = 0;
-                return 0;
+            g_kind[g] = GLOBAL_ARRAY;
+            if (!(storage & ST_EXTERN)) {
+                if (g_static[g]) fail("incomplete array with internal linkage");
+                g_tentative[g] = align;
             }
-            n = 1;
-            bytes_count = size;
-            align = object_alignment(t, requested, 1);
+            return 0;
         } else {
             if (g_initialized[g]) fail("duplicate global definition");
             long arr_align = object_alignment(t, requested, 1);
@@ -6449,5 +6502,16 @@ void translation_unit(void) {
     while (token) {
         long flags = attributes(0);
         if (!static_assertion()) declaration(flags);
+    }
+    /* Only an unresolved tentative array acquires a default bound of one. */
+    long g = 1;
+    while (g <= globals) {
+        if (g_tentative[g] && !g_allocated[g]) {
+            if (!g_size[g]) g_size[g] = width(g_type[g]);
+            g_address[g] = allocate(g_size[g], g_tentative[g], 0);
+            if (g_tls_decl[g]) register_tls(g, g_size[g], g_tentative[g]);
+            g_allocated[g] = 1;
+        }
+        g = g + 1;
     }
 }

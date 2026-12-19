@@ -1377,6 +1377,50 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     "${REFERENCE_CC:-cc}" -std=c2x "$work/elision.c" -o "$work/elision-host"
     status_is 42 "$work/elision-host"
 fi
+cat >"$work/incomplete.c" <<'SRC'
+typedef int Row[];
+extern Row a;
+int (*p)[] = &a;
+int b[];
+int *bp = b;
+int first(Row *r) { return (*r)[0]; }
+extern int a[3];
+int a[] = {20};
+int b[] = {22, 3};
+int c[];
+extern int c[5];
+int d[];
+extern int (*q)[];
+int (*q)[3] = &a;
+int main(void) {
+    Row local = {1, 2};
+    Row *u = &a;
+    int (*v)[3] = &a;
+    if (sizeof(a) != 12 || sizeof(b) != 8 || sizeof(c) != 20 || sizeof(local) != 8) return 1;
+    if (sizeof(*q) != 12 || sizeof(*(1 ? u : v)) != 12) return 2;
+    if (a[2] || c[4] || sizeof(*(0 ? v : u)) != 12) return 3;
+    return first(p) + bp[0] + d[0];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/incomplete.c" -o "$work/incomplete"
+    status_is 42 "$work/incomplete"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/incomplete.c" -o "$work/incomplete.o"
+    "${REFERENCE_CC:-cc}" "$work/incomplete.o" -o "$work/incomplete"
+    status_is 42 "$work/incomplete"
+fi
+echo 'extern int x[]; int f(void){return sizeof x;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'int x[]; int f(void){return sizeof x;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'static int x[];' >"$work/broken.c"
+reject 'incomplete array with internal linkage' "$work/broken.c"
+echo 'int f(int (*)[]); int f(int (*)[3]); int f(int (*)[4]);' >"$work/broken.c"
+reject 'conflicting function declaration' "$work/broken.c"
+echo 'extern int (*p)[]; extern int (*p)[3]; extern int (*p)[4];' >"$work/broken.c"
+reject 'conflicting global type' "$work/broken.c"
 echo 'int a[] = {};' > "$work/broken.c"
 reject 'empty initializer cannot determine array size' "$work/broken.c"
 echo 'int a[2][] = {{1}};' > "$work/broken.c"
