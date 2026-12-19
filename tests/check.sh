@@ -1443,4 +1443,85 @@ status_is 42 "$work/headers"
 printf '#include <stddef.h>\nstruct A{int n;}; static_assert(offsetof(struct A,missing)==0);\n' > "$work/broken.c"
 reject 'unknown member' "$work/broken.c"
 
+cat > "$work/fp.c" <<'SRC'
+#include <stdarg.h>
+double sum(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double total = 0;
+    for (int i=0; i<n; i++) total += va_arg(ap, double);
+    va_end(ap);
+    return total;
+}
+float plus(float a, int b, double c) { return a+b+c; }
+double many(double a,double b,double c,double d,double e,double f,double g,double h,double i,long j) {
+    return a+b+c+d+e+f+g+h+i*j;
+}
+SRC
+cat > "$work/fp-main.c" <<'SRC'
+double sum(int, ...);
+float plus(float, int, double);
+double many(double,double,double,double,double,double,double,double,double,long);
+int main(void) {
+    if (plus(1.5f,3,1.5)!=6) return 1;
+    if (many(1,2,3,4,5,6,7,8,1.5,4)!=42) return 2;
+    return sum(9,1.0f,2.0,3.0,4.0,5.0,6.0,7.0,8.0,6.0);
+}
+SRC
+cat > "$work/reals.c" <<'SRC'
+int test_f(void) {
+ double a = .5, b = 1.25e1;
+ float x = 1.5f;
+ if (a+b != 13.0 || x*2 != 3 || x/2 != 0.75) return 1;
+ if (-0.0 || !x || x<=a || 0x1.8p+1 != 3) return 2;
+ double y=0.0/a;
+ if(y !=0) return 3;
+ double n=y/y;
+ if (n==n || !(n!=n) || n<0 || n>=0 || !n) return 4;
+ return (b+a)*3+2*x;
+}
+constexpr double g = 3.25 + 1.5;
+float f[1] = {2.0f};
+static_assert(g==4.75);
+int test_gfp(void){
+ double x=39;
+ if(x++!=39 || ++x!=41) return 1;
+ return x+f[0]-1;
+}
+constexpr double top=18446744073709551615UL;
+int test_cast(void){
+ unsigned long u=0x8000000000000800UL;
+ double d=u;
+ if (d!=0x1.0000000000001p63 || (unsigned long)d!=u) return 1;
+ if (top != 0x1p64 || u+0.0!=d || d-u!=0) return 2;
+ float f=(float)u;
+ if ((unsigned long)f!=0x8000000000000000UL) return 3;
+ int n=1;
+ if ((n?3:1.25)!=3.0 || (!n?3.5f:2)!=2.0) return 4;
+ return 42;
+}
+int main(void) { return test_f()==42 && test_gfp()==42 ? test_cast() : 5; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/reals.c" -o "$work/reals"
+    status_is 42 "$work/reals"
+    "$compiler" "$mode" "$work/fp.c" "$work/fp-main.c" -o "$work/fp"
+    status_is 42 "$work/fp"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for part in fp fp-main; do
+        "$compiler" -c "$work/$part.c" -o "$work/$part.o"
+    done
+    "${REFERENCE_CC:-cc}" "$work/fp-main.c" "$work/fp.o" -o "$work/fp"
+    status_is 42 "$work/fp"
+    "${REFERENCE_CC:-cc}" "$work/fp.c" "$work/fp-main.o" -o "$work/fp"
+    status_is 42 "$work/fp"
+fi
+echo 'int main(void){return 1.0 % 2;}' > "$work/broken.c"
+reject 'invalid floating operator' "$work/broken.c"
+echo 'double x=0x1.0;' > "$work/broken.c"
+reject 'hexadecimal float requires an exponent' "$work/broken.c"
+echo 'double x=1e+;' > "$work/broken.c"
+reject 'missing floating exponent' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

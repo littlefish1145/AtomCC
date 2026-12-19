@@ -1,8 +1,8 @@
 #include "atom.h"
 
-/* The supported data types have only INTEGER and MEMORY ABI classes. */
+/* Slots 0..5 are integer registers, 6..13 are XMM0..XMM7. */
 struct Argument {
-    int words, staged, reg, stack, align;
+    int words, staged, reg, stack, align, fp;
 };
 
 long arg_words(long t) {
@@ -39,6 +39,12 @@ void abi_mem(long opcode, long reg, long size, long stack, long offset) {
     }
 }
 
+void xmm_mem(long reg, long t, long stack, long offset) {
+    byte(fp_prefix(t));
+    byte(15);
+    abi_mem(stack ? 0x10 : 0x11, reg, 4, stack, offset);
+}
+
 void save_return_pointer(long offset) {
     abi_mem(0x89, 7, 8, 0, offset);
 }
@@ -66,14 +72,20 @@ void change_stack(long amount) {
     }
 }
 
+long xmm_count;
+
 /* Return the outgoing stack area in eightbytes, without alignment padding. */
 long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long reg = hidden;
+    xmm_count = 0;
     long stack = 0;
     long i = 0;
     while (i < argc) {
         long words = args[i].words;
-        if (words <= 2 && reg + words <= 6) {
+        if (args[i].fp && xmm_count < 8) {
+            args[i].reg = 6 + xmm_count;
+            xmm_count = xmm_count + 1;
+        } else if (!args[i].fp && words <= 2 && reg + words <= 6) {
             args[i].reg = reg;
             reg = reg + words;
         } else {
@@ -159,6 +171,10 @@ void call_signature(long symbol, long system_call, long signature) {
                 rvalue();
                 t = result;
                 if (!width(t)) fail("invalid variadic argument");
+                if (t == TY_FLOAT) {
+                    convert(TY_DOUBLE);
+                    t = TY_DOUBLE;
+                }
                 if (!aggregate(t) && !bitint(t) && width(t) < 4) {
                     convert(TY_INT);
                     t = TY_INT;
@@ -170,6 +186,8 @@ void call_signature(long symbol, long system_call, long signature) {
                 words = arg_words(t);
                 stage_object(width(t), words);
             } else stage_scalar();
+            args[argc].fp = floating(t);
+            if (args[argc].fp) has_aggregate = 1;
             args[argc].align = alignment(t);
             args[argc].words = words;
             staged = staged + words;
@@ -196,6 +214,7 @@ void call_signature(long symbol, long system_call, long signature) {
     long out = 0;
     long temporary = 0;
     if (aggregate(t)) temporary = reserve_frame(TY_LONG, arg_words(t));
+    xmm_count = 0;
     if (!has_aggregate && argc <= 6 && !hidden && !indirect) {
         long i = argc;
         while (i) {
@@ -226,7 +245,8 @@ void call_signature(long symbol, long system_call, long signature) {
         while (i < argc) {
             long from = (out + staged - args[i].staged) * 8;
             long slot = args[i].reg;
-            if (slot >= 0) {
+            if (slot >= 6) xmm_mem(slot - 6, TY_DOUBLE, 1, from);
+            else if (slot >= 0) {
                 abi_mem(0x8b, arg_reg(slot), 8, 1, from);
                 if (args[i].words == 2) abi_mem(0x8b, arg_reg(slot + 1), 8, 1, from + 8);
             }
@@ -235,7 +255,7 @@ void call_signature(long symbol, long system_call, long signature) {
         if (hidden) abi_mem(0x8d, 7, 8, 0, temporary);
     }
 
-    if (variadic) bytes(0xc031, 2);
+    if (variadic) immediate(xmm_count);
     if (indirect) {
         abi_mem(0x8b, 11, 8, 1, (out + staged) * 8);
         bytes(0xd3ff41, 3);
@@ -249,7 +269,8 @@ void call_signature(long symbol, long system_call, long signature) {
             if (width(t) > 8) abi_mem(0x89, 2, 8, 0, temporary + 8);
         }
         local_address(temporary);
-    } else normalize_type(result);
+    } else if (floating(t)) fp_bits(t, 1, 0xc0);
+    else normalize_type(result);
 }
 
 void call(long symbol, long system_call) {
@@ -265,12 +286,14 @@ void call_indirect(long signature) {
 long va_save;
 long va_stack;
 long va_gp;
+long va_fp;
 
 void save_parameters(long g) {
     struct Argument args[MAX_ARGS];
     long argc = signature_arity[g_signature[g] - TY_FUNCTION];
     long i = 0;
     while (i < argc) {
+        args[i].fp = floating(l_type[i + 1]);
         args[i].align = alignment(l_type[i + 1]);
         args[i].words = arg_words(l_type[i + 1]);
         i = i + 1;
@@ -279,7 +302,13 @@ void save_parameters(long g) {
     long stack = place_arguments(args, argc, hidden, &va_gp);
     va_save = 0;
     if (signature_variadic[g_signature[g] - TY_FUNCTION]) {
-        va_save = reserve_frame(TY_LONG, 6);
+        va_save = reserve_frame(TY_LONG, 22);
+        va_fp = 48 + xmm_count * 16;
+        i = xmm_count;
+        while (i < 8) {
+            xmm_mem(i, TY_DOUBLE, 0, va_save + 48 + i * 16);
+            i = i + 1;
+        }
         va_stack = 16 + stack * 8;
         i = va_gp / 8;
         while (i < 6) {
@@ -292,7 +321,8 @@ void save_parameters(long g) {
         long slot = args[i].reg;
         long t = l_type[i + 1];
         long offset = l_offset[i + 1];
-        if (slot >= 0) {
+        if (slot >= 6) xmm_mem(slot - 6, t, 0, offset);
+        else if (slot >= 0) {
             long size = width(t);
             if (aggregate(t)) size = 8;
             long opcode = 0x89;
@@ -361,7 +391,7 @@ void va_builtin(long op) {
         bytes(0x01c7, 2);
         bytes(va_gp, 4);
         bytes(0x0441c7, 3);
-        bytes(48, 4);
+        bytes(va_fp, 4);
         local_address(va_stack);
         bytes(0x08418948, 4);
         local_address(va_save);
@@ -380,12 +410,21 @@ void va_builtin(long op) {
             long done = 0;
             bytes(0xc18948, 3);
             if (size <= 16) {
-                bytes(0x018b, 2);
-                bytes(0xf883, 2);
-                byte(48 - size);
+                if (floating(t)) {
+                    bytes(0x04418b, 3);
+                    byte(0x3d);
+                    bytes(160, 4);
+                } else {
+                    bytes(0x018b, 2);
+                    bytes(0xf883, 2);
+                    byte(48 - size);
+                }
                 long overflow = jump(0x870f);
-                bytes(0x0183, 2);
-                byte(size);
+                if (floating(t)) bytes(0x10044183, 4);
+                else {
+                    bytes(0x0183, 2);
+                    byte(size);
+                }
                 bytes(0x10410348, 4);
                 done = jump(0xe9);
                 patch(overflow, pc);

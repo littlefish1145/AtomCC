@@ -18,6 +18,10 @@ void comparison(long op, long uns) {
 
 void lower_binary(long op, long lhs, long rhs) {
     if (aggregate(lhs) || aggregate(rhs)) fail("invalid aggregate operand");
+    if (floating(lhs) || floating(rhs)) {
+        fp_binary(op, lhs, rhs);
+        return;
+    }
     long pointer = lhs >= TY_POINTER || rhs >= TY_POINTER;
     if ((lhs == TY_NULL || rhs == TY_NULL) && op != EQ && op != NE)
         fail("invalid operation on nullptr");
@@ -181,6 +185,22 @@ void ir_record(struct BinaryIR *inst, char *action) {
     say(1, "\n");
 }
 
+long fold_real(long op, long type, double a, double b) {
+    result = TY_INT;
+    if (op == EQ) return a == b;
+    if (op == NE) return a != b;
+    if (op == '<') return a < b;
+    if (op == '>') return a > b;
+    if (op == LE) return a <= b;
+    if (op == GE) return a >= b;
+    result = type;
+    if (op == '+') return fp_pack(type, a + b);
+    if (op == '-') return fp_pack(type, a - b);
+    if (op == '*') return fp_pack(type, a * b);
+    if (op != '/') fail("invalid floating operator");
+    return fp_pack(type, a / b);
+}
+
 void binary_ir(struct BinaryIR *inst) {
     long op = inst->op;
     long lhs = inst->lhs;
@@ -188,6 +208,22 @@ void binary_ir(struct BinaryIR *inst) {
     long a = inst->left_value;
     long b = inst->right_value;
     long flags = inst->flags;
+    if (floating(lhs) || floating(rhs)) {
+        if (flags == 3 && constant_context) {
+            long type = lhs == TY_DOUBLE || rhs == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+            long x = fp_pack(type, fp_value(lhs, a));
+            long y = fp_pack(type, fp_value(rhs, b));
+            long value = fold_real(op, type, fp_value(type, x), fp_value(type, y));
+            depth = depth - 1;
+            erase_code(inst->left_start);
+            immediate(value);
+            return;
+        }
+        ir_record(inst, "sse");
+        pop(0x59);
+        fp_binary(op, lhs, rhs);
+        return;
+    }
     if ((lhs == TY_NULL && rhs < TY_POINTER && rhs != TY_NULL && (!(flags & 2) || b)) ||
         (rhs == TY_NULL && lhs < TY_POINTER && lhs != TY_NULL && (!(flags & 1) || a)))
         fail("nullptr comparison requires a null pointer constant or pointer");

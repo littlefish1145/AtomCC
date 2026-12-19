@@ -49,7 +49,7 @@ size: bootstrap build/stage2-O0
 build/atomcc-linux-x86_64.tar.xz: build/stage3 Makefile
 	set -eu; trap 'rm -f "$@.tar.tmp" "$@.tmp"' EXIT; \
 	tar --mtime=@0 --owner=0 --group=0 --numeric-owner --transform='s/^stage3$$/atomcc/' -C build -cf "$@.tar.tmp" stage3; \
-	$(XZ) --threads=1 --x86 --lzma2=preset=9e,dict=128KiB,lc=2,lp=0,pb=0,nice=273 -c "$@.tar.tmp" >"$@.tmp"; \
+	$(XZ) --threads=1 --x86 --lzma2=preset=9e,dict=128KiB,lc=2,lp=0,pb=0,nice=64 -c "$@.tar.tmp" >"$@.tmp"; \
 	mv "$@.tmp" "$@"
 
 dist: bootstrap build/atomcc-linux-x86_64.tar.xz

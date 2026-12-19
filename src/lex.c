@@ -470,6 +470,126 @@ void space(void) {
     }
 }
 
+long floating(long t) {
+    return t == TY_FLOAT || t == TY_DOUBLE;
+}
+
+/* Normalize the input digits by exact binary shifts in their original radix.
+ * Keep a guard digit and the remaining tail for round-to-nearest-even. */
+long real_token(void) {
+    long p = start;
+    long hex = source[p] == '0' && (source[p+1] == 'x' || source[p+1] == 'X');
+    long base = hex ? 16 : 10;
+    long marker = hex ? 'p' : 'e';
+    if (hex) p = p + 2;
+    long begin = p;
+    while (digit(source[p]) < base || source[p] == 39) p = p + 1;
+    if (source[p] != '.' && (source[p] | 32) != marker) return 0;
+    if (in_condition) fail("floating constant in preprocessing expression");
+    char d[4096];
+    long first = 1200;
+    long end = first;
+    long point = -1;
+    p = begin;
+    while (1) {
+        long c = source[p];
+        if (c == '.' && point < 0) point = end;
+        else if (digit(c) < base) {
+            if (end >= 2224) fail("too many floating digits");
+            d[end] = digit(c);
+            end = end + 1;
+        } else if (c != 39 || p == begin || digit(source[p-1]) >= base || digit(source[p+1]) >= base) break;
+        p = p + 1;
+    }
+    if (first == end) fail("missing significand");
+    if (point < 0) point = end;
+    long exponent = 0;
+    if ((source[p] | 32) == marker) {
+        p = p + 1;
+        long neg = source[p] == '-';
+        if (neg || source[p] == '+') p = p + 1;
+        if (digit(source[p]) >= 10) fail("missing floating exponent");
+        while (digit(source[p]) < 10) {
+            if (exponent < 10000) exponent = exponent * 10 + digit(source[p]);
+            p = p + 1;
+            if (source[p] == 39 && digit(source[p+1]) < 10) p = p + 1;
+        }
+        if (neg) exponent = -exponent;
+    } else if (hex) fail("hexadecimal float requires an exponent");
+    long single = (source[p] | 32) == 'f';
+    if (single) p = p + 1;
+    if (alpha(source[p]) || digit(source[p]) < 10 || source[p] == 39)
+        fail("unsupported floating suffix");
+    cursor = p;
+    literal_type = single ? TY_FLOAT : TY_DOUBLE;
+    long bits = single ? 23 : 52;
+    long bias = single ? 127 : 1023;
+    number = 0;
+    while (first < end && !d[first]) first = first + 1;
+    if (first == end) return NUM;
+    if (hex) {
+        exponent = exponent + 4 * (point - first - 1);
+        point = first + 1;
+    } else {
+        point = point + exponent;
+        exponent = 0;
+        if (point - first < -330) return NUM;
+        if (point - first > 310) fail("floating constant out of range");
+    }
+    while (first + 1 < point || (first + 1 == point && d[first] > 1)) {
+        long i = first;
+        long carry = 0;
+        while (i < end) {
+            long v = carry * base + d[i];
+            d[i] = v >> 1;
+            carry = v & 1;
+            i = i + 1;
+        }
+        if (carry) {
+            d[end] = base / 2;
+            end = end + 1;
+        }
+        if (!d[first]) first = first + 1;
+        exponent = exponent + 1;
+    }
+    if (exponent > bias && first < point) fail("floating constant out of range");
+    if (exponent < -bias - bits) return NUM;
+    long remaining = bits + 1;
+    if (exponent < 1 - bias) {
+        remaining = remaining + exponent + bias - 1;
+        exponent = 1 - bias;
+    }
+    long mantissa = 0;
+    while (1) {
+        if (first < point || exponent <= 1 - bias || mantissa) {
+            long bit = first < point && d[first];
+            if (bit) d[first] = 0;
+            if (!remaining) {
+                while (first < end && !d[first]) first = first + 1;
+                if (bit && ((mantissa & 1) || first < end)) mantissa = mantissa + 1;
+                break;
+            }
+            mantissa = mantissa * 2 + bit;
+            remaining = remaining - 1;
+        } else exponent = exponent - 1;
+        long carry = 0;
+        long i = end;
+        while (i > first) {
+            i = i - 1;
+            long v = d[i] * 2 + carry;
+            carry = v >= base;
+            d[i] = v - carry * base;
+        }
+        if (carry) {
+            first = first - 1;
+            d[first] = carry;
+        }
+    }
+    if (exponent == bias && mantissa == (2L << bits)) fail("floating constant out of range");
+    number = ((exponent + bias - 1) << bits) + mantissa;
+    return NUM;
+}
+
 long scan(void) {
     space();
     token_line = scan_line;
@@ -483,7 +603,8 @@ long scan(void) {
                (source[cursor] >= '0' && source[cursor] <= '9')) cursor = cursor + 1;
         return ID;
     }
-    if (c >= '0' && c <= '9') {
+    if ((c >= '0' && c <= '9') || (c == '.' && digit(source[cursor]) < 10)) {
+        if (real_token()) return NUM;
         long base = 10;
         unsigned long value = c - '0';
         if (c == '0') {

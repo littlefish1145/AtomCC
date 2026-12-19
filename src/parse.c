@@ -156,10 +156,11 @@ long function_type(long type) {
 
 /* Bit-precise types encode their precision and a low unsigned bit. */
 long bitint(long t) {
-    return t >= TY_BIT && t < TY_ENUM;
+    return t >= TY_BIT && t < TY_FLOAT;
 }
 
 long width(long type) {
+    if (floating(type)) return type == TY_FLOAT ? 4 : 8;
     if (type == TY_VA) return 24;
     if (bitint(type)) {
         long n = (type - TY_BIT) >> 1;
@@ -276,7 +277,7 @@ long alias_type(void) {
 }
 
 long typename(void) {
-    return integer_specifier() || word("void") ||
+    return integer_specifier() || word("float") || word("double") || word("void") ||
            word("bool") || word("_Bool") || word("typeof") || word("typeof_unqual") ||
            word("enum") || word("struct") || word("union") || alias_type();
 }
@@ -321,6 +322,8 @@ long type(void);
 long type_specifier(void) {
     long t;
     if (integer_specifier()) t = integer_specifiers();
+    else if (keyword("float")) t = TY_FLOAT;
+    else if (keyword("double")) t = TY_DOUBLE;
     else if (keyword("void")) t = TY_VOID;
     else if (keyword("enum")) t = enum_specifier();
     else if (keyword("struct")) t = aggregate_specifier(0);
@@ -546,6 +549,7 @@ long narrow_bits(long t, long value) {
 }
 
 void normalize_type(long t) {
+    if (floating(t)) return;
     if (bitint(t) && precision(t) != width(t) * 8) {
         long shift = 64 - precision(t);
         bytes(0xe0c148, 3);
@@ -556,7 +560,7 @@ void normalize_type(long t) {
 }
 
 void load_type(long t) {
-    load(width(t), unsigned_type(t));
+    load(width(t), unsigned_type(t) || t == TY_FLOAT);
     if (bitint(t)) normalize_type(t);
 }
 
@@ -582,9 +586,153 @@ void assignable(long to, long from) {
         fail("invalid scalar conversion");
 }
 
+/* Values travel through the expression stack as raw IEEE bits. */
+long fp_prefix(long t) {
+    return t == TY_FLOAT ? 0xf3 : 0xf2;
+}
+
+void fp_bits(long t, long out, long modrm) {
+    byte(0x66);
+    if (t == TY_DOUBLE) byte(0x48);
+    byte(15);
+    byte(out ? 0x7e : 0x6e);
+    byte(modrm);
+}
+
+void fp_input(long from, long to, long reg, long src) {
+    if (from >= TY_POINTER || from == TY_NULL || aggregate(from)) fail("invalid floating operand");
+    if (floating(from)) {
+        fp_bits(from, 0, 0xc0 + reg * 8 + src);
+        if (from != to) {
+            byte(fp_prefix(from));
+            bytes(0x5a0f, 2);
+            byte(0xc0 + reg * 9);
+        }
+    } else {
+        long finish = 0;
+        if (unsigned_type(from) && precision(from) == 64) {
+            /* For the high half, halve with a sticky low bit before rounding. */
+            bytes(0xc08548 + src * 0x90000, 3);
+            long small = jump(0x890f);
+            bytes(0xc28948 + src * 0x80000, 3);
+            bytes(0xead148, 3);
+            bytes(0xc0920f41, 4);
+            bytes(0xc20844, 3);
+            byte(fp_prefix(to));
+            bytes(0x2a0f48, 3);
+            byte(0xc2 + reg * 8);
+            byte(fp_prefix(to));
+            bytes(0x580f, 2);
+            byte(0xc0 + reg * 9);
+            finish = jump(0xe9);
+            patch(small, pc);
+        }
+        byte(fp_prefix(to));
+        bytes(0x2a0f48, 3);
+        byte(0xc0 + reg * 8 + src);
+        if (finish) patch(finish, pc);
+    }
+}
+
+void fp_truth(long t) {
+    /* Shift out the sign so both zeros are false, including -0. */
+    if (t == TY_DOUBLE) byte(0x48);
+    bytes(0xe0d1, 2);
+}
+
+union RealBits { long bits; double d; float f; };
+
+double fp_value(long type, long bits) {
+    union RealBits u;
+    u.bits = bits;
+    if (type == TY_FLOAT) return u.f;
+    if (type == TY_DOUBLE) return u.d;
+    if (unsigned_type(type)) return (unsigned long)bits;
+    return bits;
+}
+
+long fp_pack(long type, double value) {
+    union RealBits u;
+    u.bits = 0;
+    if (type == TY_FLOAT) u.f = value;
+    else u.d = value;
+    return u.bits;
+}
+
+void fp_convert(long from, long to) {
+    if (from == to) return;
+    if (from >= TY_POINTER || to >= TY_POINTER || from == TY_NULL || to == TY_NULL)
+        fail("invalid floating conversion");
+    if (constant_context && constant_end == pc && floating(to)) {
+        long value = fp_pack(to, fp_value(from, constant_value));
+        erase_code(constant_start);
+        immediate(value);
+    } else if (floating(to)) {
+        fp_input(from, to, 0, 0);
+        fp_bits(to, 1, 0xc0);
+    } else if (to == TY_BOOL) {
+        fp_truth(from);
+        boolean_value();
+    } else {
+        fp_bits(from, 0, 0xc0);
+        byte(fp_prefix(from));
+        bytes(0xc02c0f48, 4);
+        if (unsigned_type(to) && precision(to) == 64) {
+            bytes(0xc08548, 3);
+            long small = jump(0x890f);
+            immediate(from == TY_FLOAT ? 0x5f000000 : 0x43e0000000000000);
+            fp_bits(from, 0, 0xc8);
+            byte(fp_prefix(from));
+            bytes(0xc15c0f, 3);
+            byte(fp_prefix(from));
+            bytes(0xc02c0f48, 4);
+            bytes(0xf8ba0f48, 4);
+            byte(63);
+            patch(small, pc);
+        }
+        normalize_type(to);
+    }
+}
+
+void fp_binary(long op, long lhs, long rhs) {
+    long t = lhs == TY_DOUBLE || rhs == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+    fp_input(lhs, t, 0, 1);
+    fp_input(rhs, t, 1, 0);
+    if (op == '+' || op == '-' || op == '*' || op == '/') {
+        byte(fp_prefix(t));
+        byte(15);
+        if (op == '+') byte(0x58);
+        if (op == '-') byte(0x5c);
+        if (op == '*') byte(0x59);
+        if (op == '/') byte(0x5e);
+        byte(0xc1);
+        fp_bits(t, 1, 0xc0);
+        result = t;
+        return;
+    }
+    if (t == TY_DOUBLE) byte(0x66);
+    bytes(0x2e0f, 2);
+    byte(op == '<' || op == LE ? 0xc8 : 0xc1);
+    if (op == EQ || op == NE) {
+        /* Unordered compares set both ZF and PF. */
+        bytes(op == EQ ? 0xc0940f : 0xc0950f, 3);
+        bytes(op == EQ ? 0xc19b0f : 0xc19a0f, 3);
+        bytes(op == EQ ? 0xc820 : 0xc808, 2);
+        bytes(0xc0b60f, 3);
+    } else if (op == '<' || op == '>') condition(0x97);
+    else if (op == LE || op == GE) condition(0x93);
+    else fail("invalid floating operator");
+    result = TY_INT;
+}
+
 void convert_value(long to, long explicit_cast) {
     rvalue();
     assignable(to, result);
+    if (floating(to) || floating(result)) {
+        fp_convert(result, to);
+        result = to;
+        return;
+    }
     if (!explicit_cast && (function_type(to - TY_POINTER) ||
                           function_type(result - TY_POINTER))) {
         long null_pointer = result == TY_NULL ||
@@ -904,6 +1052,22 @@ void primary(void) {
 void increment(long op, long post) {
     if (lvalue != 1 || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
+    if (floating(result)) {
+        long t = result;
+        bytes(0xc18948, 3);
+        load_type(t);
+        if (post) bytes(0xc28948, 3);
+        fp_bits(t, 0, 0xc0);
+        immediate(1);
+        fp_input(TY_INT, t, 1, 0);
+        byte(fp_prefix(t));
+        bytes(op == INC ? 0xc1580f : 0xc15c0f, 3);
+        fp_bits(t, 1, 0xc0);
+        store(width(t));
+        if (post) bytes(0xd08948, 3);
+        lvalue = 0;
+        return;
+    }
     long amount = 1;
     if (result >= TY_POINTER) amount = width(result - TY_POINTER);
     if (!amount) fail("arithmetic on void pointer");
@@ -1054,7 +1218,7 @@ void postfix(void) {
         push();
         expression_list();
         rvalue();
-        if (!width(result) || result >= TY_POINTER || aggregate(result) || result == TY_NULL)
+        if (!width(result) || floating(result) || result >= TY_POINTER || aggregate(result) || result == TY_NULL)
             fail("subscript requires integer index");
         expect(']');
         pop(0x59);
@@ -1169,6 +1333,25 @@ void unary_inner(void) {
         rvalue();
         if (!width(result) || aggregate(result) || ((result >= TY_POINTER || result == TY_NULL) && op != '!'))
             fail("invalid unary operand");
+        if (floating(result)) {
+            if (op == '~') fail("invalid floating operator");
+            if (op == '-' && constant_end == pc) {
+                long negated = constant_value ^ (1ul << (precision(result)-1));
+                erase_code(constant_start);
+                immediate(negated);
+            } else if (op == '-') {
+                if (result == TY_DOUBLE) byte(0x48);
+                bytes(0xf8ba0f, 3);
+                byte(result == TY_DOUBLE ? 63 : 31);
+            }
+            if (op == '!') {
+                fp_truth(result);
+                bytes(0xc08548, 3);
+                condition(0x94);
+                result = TY_INT;
+            }
+            return;
+        }
         if ((optimize || constant_context) && constant_end == pc && result < TY_POINTER &&
             (op == '!' || op == '~' || op == '+' || constant_value > -2147483648)) {
             long value = constant_value;
@@ -1288,6 +1471,7 @@ void expression_inner(long min) {
             rvalue();
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
+            if (floating(lhs)) fp_truth(lhs);
             long otherwise = branch(0);
             expression_list();
             rvalue();
@@ -1305,7 +1489,17 @@ void expression_inner(long min) {
                 result = on_true;
             } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
                        result != TY_NULL && width(on_true) && width(result)) {
-                result = integer_type(on_true, result);
+                if (floating(on_true) || floating(result)) {
+                    long common = on_true == TY_DOUBLE || result == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
+                    fp_convert(result, common);
+                    if (on_true != common) {
+                        long skip = jump(0xe9);
+                        patch(end, pc);
+                        fp_convert(on_true, common);
+                        end = skip;
+                    }
+                    result = common;
+                } else result = integer_type(on_true, result);
             }
             else if (on_true != result)
                 fail("incompatible conditional operands");
@@ -1316,6 +1510,7 @@ void expression_inner(long min) {
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
             if (op == AND || op == OR) {
+                if (floating(lhs)) fp_truth(lhs);
                 long known = (constant_context || optimize) && constant_end == pc && lhs < TY_POINTER;
                 long begin = constant_start;
                 long skip = (constant_value != 0) == (op == OR);
@@ -1328,6 +1523,7 @@ void expression_inner(long min) {
                 expression(p + 1);
                 rvalue();
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
+                if (floating(result)) fp_truth(result);
                 if (known && (skip || (constant_end == pc && constant_start == begin && result < TY_POINTER))) {
                     long truth = skip ? op == OR : constant_value != 0;
                     discard_output(mark);
@@ -1395,20 +1591,25 @@ void expression_list(void) {
     constant_end = 0;
 }
 
-long integer_constant(void) {
+long scalar_constant(long target) {
     long mark[7];
     mark_output(mark);
     long saved = constant_context;
     constant_context = 1;
     expression(1);
-    rvalue();
+    if (floating(target)) convert(target);
+    else rvalue();
     constant_context = saved;
     if (!width(result) || result >= TY_POINTER || aggregate(result) ||
-        result == TY_NULL || constant_end != pc ||
+        result == TY_NULL || (!target && floating(result)) || constant_end != pc ||
         constant_start != mark[0]) fail("expected a supported integer constant expression");
     long value = constant_value;
     discard_output(mark);
     return value;
+}
+
+long integer_constant(void) {
+    return scalar_constant(0);
 }
 
 long empty_initializer(void) {
@@ -1434,6 +1635,7 @@ long constexpr_value(long t) {
     if (t == TY_VA || t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
         fail("constexpr requires a supported integer type");
     if (empty_initializer()) return 0;
+    if (floating(t)) return scalar_constant(t);
     long value = integer_constant();
     if (!integer_fits(value, result, t)) fail("constexpr initializer is out of range");
     return value;
@@ -1890,7 +2092,7 @@ void initializer(long t, long count, long at) {
         long value = 0;
         if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
             if (t == TY_NULL) fail("expected nullptr_t value");
-            value = integer_constant();
+            value = scalar_constant(floating(t) ? t : 0);
         }
         if (callback && value) fail("expected a function address or null pointer");
         if (scalar_base(t) == TY_BOOL) value = value != 0;
@@ -2100,6 +2302,7 @@ void test(void) {
     expression_list();
     rvalue();
     if (!width(result) || aggregate(result)) fail("invalid condition");
+    if (floating(result)) fp_truth(result);
 }
 
 void loop_body(long target) {
@@ -2120,7 +2323,7 @@ void patch_breaks(long base) {
 void switch_statement(void) {
     expect('(');
     test();
-    if (result >= TY_POINTER || result == TY_NULL) fail("switch requires an integer");
+    if (floating(result) || result >= TY_POINTER || result == TY_NULL) fail("switch requires an integer");
     long t = promote(result);
     expect(')');
     long dispatch = jump(0xe9);
@@ -2182,7 +2385,10 @@ void statement_inner(void) {
             expression_list();
             if (return_type == TY_VOID) fail("void function returns a value");
             else if (aggregate(return_type)) finish_return();
-            else convert(return_type);
+            else {
+                convert(return_type);
+                if (floating(return_type)) fp_bits(return_type, 0, 0xc0);
+            }
         } else if (return_type != TY_VOID) {
             fail("missing return value");
         }
@@ -2454,7 +2660,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
                 if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
                 else {
                     if (t == TY_NULL) fail("expected nullptr_t value");
-                    init = integer_constant();
+                    init = scalar_constant(floating(t) ? t : 0);
                 }
                 if (scalar_base(t) == TY_BOOL) init = init != 0;
             }
