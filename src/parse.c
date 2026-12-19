@@ -36,6 +36,8 @@ long g_size[4096];
 long g_const[4096];
 long g_value[4096];
 char g_static[4096];
+int g_unit[4096];
+long input_unit;
 char g_allocated[4096];
 char g_initialized[4096];
 char g_tentative[4096];
@@ -157,17 +159,22 @@ long same(long p, long len, long q, long n) {
 }
 
 long global(long p, long n) {
-    long i = 1;
-    while (i <= globals) {
-        if (same(p, n, g_name[i], g_len[i])) return i;
-        i = i + 1;
+    long fallback = 0;
+    long i = globals;
+    while (i) {
+        if (same(p, n, g_name[i], g_len[i])) {
+            if (g_unit[i] == input_unit) return i;
+            if (!g_static[i]) fallback = i;
+        }
+        i = i - 1;
     }
-    return 0;
+    return fallback;
 }
 
 long new_global(long p, long n, long type) {
     if (globals >= 4095) fail("global symbol capacity exceeded");
     globals = globals + 1;
+    g_unit[globals] = input_unit;
     g_name[globals] = p;
     g_len[globals] = n;
     g_type[globals] = type;
@@ -6315,6 +6322,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         t = signature_result[signature];
     }
     long g = global(pos, len);
+    if (g && (storage & ST_STATIC) && g_unit[g] != input_unit) g = 0;
     long previous = g != 0;
     if (!g) {
         g = new_global(pos, len, t);
@@ -6499,6 +6507,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
 }
 
 void translation_unit(void) {
+    input_unit = input_unit + 1;
     while (token) {
         long flags = attributes(0);
         if (!static_assertion()) declaration(flags);

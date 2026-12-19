@@ -37,7 +37,7 @@ void write_elf(char *path) {
         if (!tls_aligned) tls_aligned = 1;
     }
     long m = 1;
-    while (m <= globals && !named(g_name[m], g_len[m], "main")) m = m + 1;
+    while (m <= globals && (g_static[m] || !named(g_name[m], g_len[m], "main"))) m = m + 1;
     if (m > globals || g_kind[m] != GLOBAL_FUNCTION || !g_defined[m]) fail("missing main definition");
     long signature = g_signature[m] - TY_FUNCTION;
     long arity = signature_arity[signature];

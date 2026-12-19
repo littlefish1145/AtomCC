@@ -24,6 +24,38 @@ reject() {
     test ! -e "$work/rejected"
 }
 
+# Same internal names may have different types in separate inputs.
+cat >"$work/unit-left.c" <<'SRC'
+static int value = 20;
+static int same(void) { static int calls; return value + calls++; }
+static thread_local int tls = 1;
+int left(void) { return same() + tls; }
+SRC
+cat >"$work/unit-right.c" <<'SRC'
+static long value = 20;
+static int same(void) { static int calls; return value + calls++; }
+static thread_local long tls = 1;
+int left(void);
+int main(void) { return left() + same() + tls; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/unit-left.c" "$work/unit-right.c" -o "$work/units"
+    status_is 42 "$work/units"
+    "$compiler" "$mode" "$work/unit-right.c" "$work/unit-left.c" -o "$work/units"
+    status_is 42 "$work/units"
+done
+cat >"$work/unit-private.c" <<'SRC'
+static int hidden = 42;
+static int private_call(void) { return hidden; }
+int other(void) { return private_call(); }
+SRC
+echo 'int main(void) { return hidden; }' >"$work/unit-use.c"
+reject 'undeclared object' "$work/unit-private.c" "$work/unit-use.c"
+echo 'int value = 3; int other(void) { return value; }' >"$work/unit-public.c"
+echo 'static long value = 42; int main(void) { return value; }' >"$work/unit-local.c"
+"$compiler" "$work/unit-public.c" "$work/unit-local.c" -o "$work/units"
+status_is 42 "$work/units"
+
 printf 'int main(void) { return 42; }\n' >"$work/answer.c"
 "$compiler" "$work/answer.c" -o "$work/answer"
 status_is 42 "$work/answer"
