@@ -244,10 +244,13 @@ void write_object(char *path) {
     i = 0;
     while (i < data_fix_count) {
         if (object_extra_fix_tls[i] >= 0) {
+            long g = data_fix_symbol[i];
+            long index = g > 0 ? object_index[g] : 1;
+            long addend = data_fix_addend[i];
             char record[24];
             put(record, 0, object_extra_fix_tls[i], 8);
-            put(record, 8, (object_index[data_fix_symbol[i]] << 32) + 1, 8);
-            put(record, 16, 0, 8);
+            put(record, 8, (index << 32) + 1, 8);
+            put(record, 16, addend, 8);
             write_all(fd, record, 24);
         }
         i = i + 1;
@@ -255,10 +258,13 @@ void write_object(char *path) {
     i = 0;
     while (i < data_fix_count) {
         if (object_extra_fix_tls[i] < 0) {
+            long g = data_fix_symbol[i];
+            long index = g > 0 ? object_index[g] : 1;
+            long addend = data_fix_addend[i];
             char record[24];
             put(record, 0, data_fix_site[i], 8);
-            put(record, 8, (object_index[data_fix_symbol[i]] << 32) + 1, 8);
-            put(record, 16, 0, 8);
+            put(record, 8, (index << 32) + 1, 8);
+            put(record, 16, addend, 8);
             write_all(fd, record, 24);
         }
         i = i + 1;

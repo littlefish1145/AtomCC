@@ -3053,4 +3053,101 @@ int main(void) { return sizeof(u"a" U"b"); }
 SRC
 reject 'incompatible string literal prefixes' "$work/broken.c"
 
+cat > "$work/boundary.c" <<'SRC'
+int arr[4] = {10, 20, 30, 40};
+int x = 5;
+int bss_obj;
+int *p0 = &x;
+int *p1 = &arr[2];
+int *p2 = arr + 1;
+int *p3 = 2 + arr;
+int *p4 = &arr[2] - 1;
+char *s = "hello";
+char *s2 = "hello" + 2;
+int f(void) { return 7; }
+int (*fp)(void) = f;
+int (*fp2)(void) = &f;
+void *np = 0;
+void *np2 = nullptr;
+int *castp = (int *)1234;
+struct S { int a; int b; };
+struct S st = {1, 2};
+int *sp = &st.b;
+int *cp = &((struct S){3, 4}).b;
+int *cl = &(int[]){5, 6, 7}[2];
+int (*pa)[4] = &arr;
+int *pb = &bss_obj;
+struct P { int *p; char *s; int a[3]; };
+struct P *gp = &(struct P){&x, "hi", {1, 2, 3}};
+char *names[] = {"zero", "one" + 1, "two"};
+int *ptrs[] = {&x, 0, &arr[1]};
+int pv = (int)sizeof((int[]){1, 2, 3});
+int sv = sizeof((int[]){1, 2, 3});
+int fc = (int)3.9;
+int nb = (unsigned char)300;
+_Static_assert((int)3.9 == 3, "float cast");
+_Static_assert((unsigned char)300 == 44, "narrow cast");
+_Static_assert(sizeof((int[]){1, 2, 3}) == 12, "compound sizeof");
+int main(void) {
+    if (*p0 != 5 || *p1 != 30 || *p2 != 20 || *p3 != 30 || *p4 != 20) return 1;
+    if (s[0] != 'h' || s2[0] != 'l' || s2[1] != 'l' || s2[2] != 'o' || s2[3] != 0) return 2;
+    if (fp() != 7 || fp2() != 7) return 3;
+    if (np != 0 || np2 != 0 || castp != (int *)1234) return 4;
+    if (*sp != 2 || *cp != 4 || *cl != 7) return 5;
+    if ((*pa)[3] != 40 || pv != 12 || sv != 12) return 6;
+    if (*pb != 0) return 7;
+    *pb = 9;
+    if (bss_obj != 9) return 8;
+    if (*gp->p != 5 || gp->s[0] != 'h' || gp->s[1] != 'i' || gp->a[2] != 3) return 9;
+    if (names[0][1] != 'e' || names[1][0] != 'n' || names[1][1] != 'e' || names[2][2] != 'o') return 10;
+    if (*ptrs[0] != 5 || ptrs[1] != 0 || *ptrs[2] != 20) return 11;
+    if (fc != 3 || nb != 44) return 12;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/boundary.c" -o "$work/boundary"
+    status_is 42 "$work/boundary"
+done
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    "$compiler" -lc "$work/boundary.c" -o "$work/boundary-lc"
+    status_is 42 "$work/boundary-lc"
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    cat > "$work/boundary-lib.c" <<'SRC'
+int barr[4] = {10, 20, 30, 40};
+int bx = 5;
+int *bp0 = &bx;
+int *bp1 = &barr[2];
+char *bs = "hello" + 2;
+struct BS { int a; int b; };
+int *bcp = &((struct BS){3, 4}).b;
+int *bcl = &(int[]){5, 6, 7}[2];
+int bvals(void) {
+    return *bp0 + *bp1 + bs[0] + *bcp + *bcl;
+}
+SRC
+    cat > "$work/boundary-main.c" <<'SRC'
+int bvals(void);
+int main(void) {
+    return bvals() == 5 + 30 + 'l' + 4 + 7 ? 42 : 1;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/boundary-lib.c" -o "$work/boundary-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/boundary-main.c" "$work/boundary-lib.o" -o "$work/boundary-linked"
+        status_is 42 "$work/boundary-linked"
+    done
+fi
+echo 'int *badp = 5; int main(void){return 0;}' > "$work/broken.c"
+reject 'invalid implicit pointer conversion' "$work/broken.c"
+echo 'const int cx = 1; int *badp = &cx; int main(void){return 0;}' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo 'long lx = 1; int *badp = &lx; int main(void){return 0;}' > "$work/broken.c"
+reject 'incompatible object pointer conversion' "$work/broken.c"
+echo '_Thread_local int tv = 1; int *badp = &tv; int main(void){return 0;}' > "$work/broken.c"
+reject 'address of thread-local object is not a static constant' "$work/broken.c"
+echo 'int f(void); int x = f(); int main(void){return 0;}' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

@@ -32,6 +32,11 @@ long g_size[4096];
 long g_const[4096];
 long g_value[4096];
 
+long global_value_defined(long g) {
+    if (g_kind[g] == GLOBAL_FUNCTION) return g_defined[g];
+    return g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY;
+}
+
 long local_count;
 long l_name[4096];
 long l_len[4096];
@@ -89,6 +94,13 @@ long fix_site[16384];
 long data_fix_count;
 int data_fix_site[4096];
 int data_fix_symbol[4096];
+long data_fix_addend[4096];
+long infer_no_equals;
+long sa_symbol;
+long sa_addend;
+long sa_type;
+long sa_lvalue;
+long sa_bitfield;
 long result;
 /* 0: value, 1: object, 2: constexpr, m + 2: bit-field in member m. */
 long lvalue;
@@ -1606,6 +1618,12 @@ void fp_convert(long from, long to) {
     if (from == to) return;
     if (from >= TY_POINTER || to >= TY_POINTER || from == TY_NULL || to == TY_NULL)
         fail("invalid floating conversion");
+    if (constant_context && constant_end == pc && !floating(to)) {
+        long value = ext_cast(from, to, constant_value);
+        erase_code(constant_start);
+        immediate(value);
+        return;
+    }
     if (to == TY_EXT || from == TY_EXT) {
         if (constant_context && constant_end == pc) {
             long value = ext_cast(from, to, constant_value);
@@ -2334,6 +2352,18 @@ void convert_value(long to, long explicit_cast) {
     if (!explicit_cast && to >= TY_POINTER && result >= TY_POINTER &&
         (qualifiers(element_type(result - TY_POINTER)) & ~qualifiers(element_type(to - TY_POINTER))))
         fail("pointer conversion discards qualifiers");
+    if (constant_context && constant_end == pc && to < TY_POINTER && result < TY_POINTER &&
+        to != TY_NULL && result != TY_NULL && to != TY_VA && result != TY_VA &&
+        width(to) && width(result) && !floating(to) && !floating(result) &&
+        !complex_type(to) && !complex_type(result) && !decimal_type(to) && !decimal_type(result)) {
+        long value;
+        if (scalar_base(to) == TY_BOOL) value = constant_value != 0;
+        else value = narrow_bits(to, constant_value);
+        erase_code(constant_start);
+        immediate(value);
+        result = to;
+        return;
+    }
     if (floating(to) || floating(result)) {
         fp_convert(result, to);
         result = to;
@@ -3447,7 +3477,35 @@ long infer_array(long t, long align, long l, long g);
 
 void compound_literal(long t, long count) {
     if (count < -1) fail("variable length compound literal");
-    if (!active_function) fail("file-scope compound literals are not supported");
+    if (!active_function) {
+        long at;
+        if (count == -1) {
+            infer_no_equals = 1;
+            count = infer_array(t, alignment(t), 0, 0);
+            infer_no_equals = 0;
+            at = g_address[0];
+            g_kind[0] = 0;
+            g_address[0] = 0;
+            g_size[0] = 0;
+        } else {
+            long bytes = width(t);
+            if (count) bytes = bytes * count;
+            if (!bytes) fail("compound literal requires a complete type");
+            at = allocate(bytes, alignment(t), 1);
+            initializer(t, count, at);
+        }
+        object_address(data_base - at - 1, at);
+        result = t;
+        lvalue = 1;
+        array_size = 0;
+        if (count) {
+            array_size = count * width(t);
+            result = result + TY_POINTER;
+            lvalue = 0;
+        }
+        postfix();
+        return;
+    }
     long at;
     if (count == -1) {
         count = infer_array(t, alignment(t), -1, 0);
@@ -4055,6 +4113,483 @@ long integer_constant(void) {
     return scalar_constant(0);
 }
 
+/* Static address constants for file-scope pointer initializers and file-scope
+ * compound literals. Symbols are > 0 for globals, -1 for a .data offset, and
+ * 0 for an absolute null/integer value. */
+void initializer(long t, long count, long at);
+
+void sa_decay(void) {
+    if (array_type(sa_type)) {
+        long el = element[sa_type - TY_ARRAY];
+        sa_type = el + TY_POINTER;
+        sa_lvalue = 0;
+        sa_bitfield = 0;
+    } else if (function_type(sa_type)) {
+        sa_type = sa_type + TY_POINTER;
+        sa_lvalue = 0;
+        sa_bitfield = 0;
+    } else if (sa_lvalue) {
+        fail("initializer element is not constant");
+    }
+}
+
+long sa_int_binary(long op, long a, long b, long ta, long tb, long *out_type) {
+    long common = integer_type(ta, tb);
+    if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE ||
+        op == AND || op == OR) {
+        *out_type = TY_INT;
+        if (op == AND) return a && b;
+        if (op == OR) return a || b;
+        if (unsigned_type(common)) {
+            unsigned long ua = (unsigned long)a;
+            unsigned long ub = (unsigned long)b;
+            if (op == EQ) return ua == ub;
+            if (op == NE) return ua != ub;
+            if (op == '<') return ua < ub;
+            if (op == '>') return ua > ub;
+            if (op == LE) return ua <= ub;
+            return ua >= ub;
+        }
+        if (op == EQ) return a == b;
+        if (op == NE) return a != b;
+        if (op == '<') return a < b;
+        if (op == '>') return a > b;
+        if (op == LE) return a <= b;
+        return a >= b;
+    }
+    if (op == SHL || op == SHR) {
+        long st = promote(ta);
+        long shift = b & 63;
+        unsigned long uv = (unsigned long)a;
+        long res;
+        if (op == SHL) res = (long)(unsigned_type(st) ? (uv << shift) : (unsigned long)((long)a << shift));
+        else res = unsigned_type(st) ? (long)(uv >> shift) : (a >> shift);
+        *out_type = st;
+        return narrow_bits(st, res);
+    }
+    unsigned long ua = (unsigned long)a;
+    unsigned long ub = (unsigned long)b;
+    long res = 0;
+    if (op == '+') res = (long)(ua + ub);
+    else if (op == '-') res = (long)(ua - ub);
+    else if (op == '*') res = (long)(ua * ub);
+    else if (op == '/') {
+        if (!b) fail("division by zero in constant expression");
+        if (unsigned_type(common)) res = (long)(ua / ub);
+        else res = (long)(a / b);
+    } else if (op == '%') {
+        if (!b) fail("division by zero in constant expression");
+        if (unsigned_type(common)) res = (long)(ua % ub);
+        else res = (long)(a % b);
+    } else if (op == '&') res = (long)(ua & ub);
+    else if (op == '|') res = (long)(ua | ub);
+    else if (op == '^') res = (long)(ua ^ ub);
+    else fail("initializer element is not constant");
+    *out_type = common;
+    return narrow_bits(common, res);
+}
+
+void sa_primary(void) {
+    sa_bitfield = 0;
+    if (token == STR) {
+        long offset = string_data();
+        long st = string_type;
+        long elem = string_elem_bytes;
+        long count = (dc - offset) / elem;
+        long merged = merge_literal(offset);
+        sa_symbol = -1;
+        sa_addend = merged;
+        sa_type = array_of(st, count);
+        sa_lvalue = 1;
+        return;
+    }
+    if (token == NUM) {
+        long t = literal_type;
+        long v = number;
+        next();
+        if (floating(t) || complex_type(t) || decimal_type(t) || t == TY_EXT)
+            fail("initializer element is not constant");
+        sa_symbol = 0;
+        sa_addend = v;
+        sa_type = t;
+        sa_lvalue = 0;
+        return;
+    }
+    if (token == ID) {
+        long p = start;
+        long n = length;
+        if (word("nullptr")) {
+            next();
+            sa_symbol = 0;
+            sa_addend = 0;
+            sa_type = TY_NULL;
+            sa_lvalue = 0;
+            return;
+        }
+        if (word("true") || word("false")) {
+            long v = word("true");
+            next();
+            sa_symbol = 0;
+            sa_addend = v;
+            sa_type = TY_BOOL;
+            sa_lvalue = 0;
+            return;
+        }
+        if (word("sizeof") || word("alignof") || word("_Alignof") ||
+            word("__builtin_offsetof") || word("_Generic")) {
+            long v = integer_constant();
+            long t = result;
+            if (!width(t) || t >= TY_POINTER || aggregate(t)) t = TY_LONG;
+            sa_symbol = 0;
+            sa_addend = v;
+            sa_type = t;
+            sa_lvalue = 0;
+            return;
+        }
+        long l = local(p, n);
+        long g = global(p, n);
+        if (l) fail("initializer element is not constant");
+        if (!g) fail("undeclared object or unsupported function value");
+        next();
+        if (g_kind[g] == GLOBAL_FUNCTION) {
+            sa_symbol = g;
+            sa_addend = 0;
+            sa_type = g_signature[g];
+            sa_lvalue = 0;
+            return;
+        }
+        if (g_kind[g] == GLOBAL_ENUMERATOR) {
+            sa_symbol = 0;
+            sa_addend = g_value[g];
+            sa_type = g_type[g];
+            sa_lvalue = 0;
+            return;
+        }
+        if (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY) {
+            if (g_tls[g]) fail("address of thread-local object is not a static constant");
+            if (!g_address[g]) fail("initializer element is not constant");
+            sa_symbol = g;
+            sa_addend = 0;
+            sa_lvalue = 1;
+            if (g_kind[g] == GLOBAL_ARRAY) {
+                long el = g_type[g];
+                long es = width(el);
+                if (!es) fail("incomplete array element");
+                sa_type = array_of(el, g_size[g] / es);
+            } else sa_type = g_type[g];
+            return;
+        }
+        fail("initializer element is not constant");
+    }
+    long v = integer_constant();
+    long t = result;
+    if (!width(t) || t >= TY_POINTER || aggregate(t)) t = TY_LONG;
+    sa_symbol = 0;
+    sa_addend = v;
+    sa_type = t;
+    sa_lvalue = 0;
+}
+
+void sa_postfix_tail(void) {
+    for (;;) {
+        if (token == '[') {
+            next();
+            long index = integer_constant();
+            expect(']');
+            sa_decay();
+            long pt = plain(sa_type);
+            if (pt < TY_POINTER) fail("subscript requires a pointer");
+            long el = pt - TY_POINTER;
+            long st = stride(el);
+            if (st <= 0) fail("subscript requires a complete object type");
+            sa_addend = sa_addend + index * st;
+            sa_type = el;
+            sa_lvalue = 1;
+            sa_bitfield = 0;
+        } else if (token == '.' || token == ARROW) {
+            long arrow = token == ARROW;
+            next();
+            if (token != ID) fail("expected a member name");
+            long mp = start;
+            long ml = length;
+            next();
+            long base = sa_type;
+            if (arrow) {
+                sa_decay();
+                long pt = plain(sa_type);
+                if (pt < TY_POINTER) fail("member access requires a pointer");
+                base = pt - TY_POINTER;
+            } else if (!sa_lvalue) {
+                fail("member access requires an aggregate lvalue");
+            }
+            base = plain(base);
+            if (!aggregate(base)) fail("member access requires a complete struct or union");
+            long m = lookup_member(base, mp, ml);
+            if (!m) fail("unknown member");
+            sa_addend = sa_addend + field_offset(base, m);
+            sa_type = member_type[m];
+            if (member_array[m] > 0)
+                sa_type = array_of(plain(member_type[m]), member_array[m]);
+            sa_lvalue = 1;
+            sa_bitfield = member_bits[m] ? m : 0;
+        } else break;
+    }
+}
+
+void sa_postfix(void) {
+    sa_primary();
+    sa_postfix_tail();
+}
+
+void sa_expr(long min);
+
+void sa_cast(void) {
+    if (token == '&') {
+        next();
+        sa_cast();
+        if (sa_bitfield) fail("cannot take address of bit-field");
+        if (!sa_lvalue && !array_type(sa_type) && !function_type(sa_type))
+            fail("address requires an lvalue");
+        sa_type = sa_type + TY_POINTER;
+        sa_lvalue = 0;
+        return;
+    }
+    if (token == '*') {
+        next();
+        sa_cast();
+        sa_decay();
+        long pt = plain(sa_type);
+        if (pt < TY_POINTER) fail("invalid pointer dereference");
+        long pointed = pt - TY_POINTER;
+        sa_type = pointed;
+        sa_lvalue = function_type(pointed) ? 0 : 1;
+        sa_bitfield = 0;
+        return;
+    }
+    if (token == '+' || token == '-' || token == '!' || token == '~') {
+        long op = token;
+        next();
+        sa_cast();
+        if (sa_lvalue || sa_symbol != 0 || plain(sa_type) >= TY_POINTER)
+            fail("initializer element is not constant");
+        long v = sa_addend;
+        if (op == '!') {
+            v = !v;
+            sa_type = TY_INT;
+        } else if (op == '~') v = ~v;
+        else if (op == '-') v = (long)(0ul - (unsigned long)v);
+        sa_symbol = 0;
+        sa_addend = v;
+        sa_lvalue = 0;
+        return;
+    }
+    if (token == '(') {
+        next();
+        if (typename()) {
+            long t = type();
+            t = split_array(t);
+            long count = declarator_count;
+            expect(')');
+            if (token == '{') {
+                if (count < -1) fail("variable length compound literal");
+                long at;
+                if (count == -1) {
+                    infer_no_equals = 1;
+                    count = infer_array(t, alignment(t), 0, 0);
+                    infer_no_equals = 0;
+                    at = g_address[0];
+                    g_kind[0] = 0;
+                    g_address[0] = 0;
+                    g_size[0] = 0;
+                } else {
+                    long bytes = width(t);
+                    if (count) bytes = bytes * count;
+                    if (!bytes) fail("compound literal requires a complete type");
+                    at = allocate(bytes, alignment(t), 1);
+                    initializer(t, count, at);
+                }
+                sa_symbol = -1;
+                sa_addend = at - data_base;
+                sa_type = count ? array_of(t, count) : t;
+                sa_lvalue = 1;
+                sa_bitfield = 0;
+                sa_postfix_tail();
+                return;
+            }
+            if (count) fail("cast to array type");
+            long ct = plain(t);
+            sa_cast();
+            if (ct == TY_VOID) fail("initializer element is not constant");
+            if (ct >= TY_POINTER) {
+                sa_decay();
+                sa_type = ct;
+                sa_lvalue = 0;
+                sa_bitfield = 0;
+                return;
+            }
+            if (sa_lvalue || sa_symbol != 0) fail("initializer element is not constant");
+            if (floating(ct) || complex_type(ct) || decimal_type(ct) || ct == TY_EXT || ct == TY_VA)
+                fail("initializer element is not constant");
+            if (scalar_base(ct) == TY_BOOL) sa_addend = sa_addend != 0;
+            else sa_addend = narrow_bits(ct, sa_addend);
+            sa_type = ct;
+            sa_lvalue = 0;
+            return;
+        }
+        sa_expr(1);
+        expect(')');
+        sa_postfix_tail();
+        return;
+    }
+    sa_postfix();
+}
+
+void sa_expr(long min) {
+    sa_cast();
+    for (;;) {
+        long op = token;
+        long p = precedence(op);
+        if (!p || p < min) break;
+        if (op == '=' || op >= COMPOUND) fail("initializer element is not constant");
+        next();
+        if (op == '?') {
+            sa_decay();
+            if (sa_symbol != 0 || sa_lvalue) fail("initializer element is not constant");
+            long cond = sa_addend != 0;
+            sa_expr(1);
+            long tsym = sa_symbol;
+            long tadd = sa_addend;
+            long ttype = sa_type;
+            long tlv = sa_lvalue;
+            long tfield = sa_bitfield;
+            if (token != ':') fail("expected ':' in constant expression");
+            next();
+            sa_expr(2);
+            if (cond) {
+                sa_symbol = tsym;
+                sa_addend = tadd;
+                sa_type = ttype;
+                sa_lvalue = tlv;
+                sa_bitfield = tfield;
+            }
+            if (array_type(sa_type) || function_type(sa_type)) sa_decay();
+            else if (sa_lvalue) fail("initializer element is not constant");
+            continue;
+        }
+        sa_decay();
+        long lsym = sa_symbol;
+        long ladd = sa_addend;
+        long ltype = sa_type;
+        long lfield = sa_bitfield;
+        sa_expr(p + 1);
+        sa_decay();
+        long rsym = sa_symbol;
+        long radd = sa_addend;
+        long rtype = sa_type;
+        long rfield = sa_bitfield;
+        long lptr = plain(ltype) >= TY_POINTER;
+        long rptr = plain(rtype) >= TY_POINTER;
+        if ((op == '+' || op == '-') && lptr && !rptr) {
+            if (rsym != 0) fail("initializer element is not constant");
+            long el = plain(ltype) - TY_POINTER;
+            long st = stride(el);
+            if (st <= 0) fail("pointer arithmetic requires a complete object type");
+            sa_symbol = lsym;
+            sa_addend = op == '+' ? ladd + radd * st : ladd - radd * st;
+            sa_type = ltype;
+            sa_lvalue = 0;
+            sa_bitfield = 0;
+        } else if (op == '+' && !lptr && rptr) {
+            if (lsym != 0) fail("initializer element is not constant");
+            long el = plain(rtype) - TY_POINTER;
+            long st = stride(el);
+            if (st <= 0) fail("pointer arithmetic requires a complete object type");
+            sa_symbol = rsym;
+            sa_addend = radd + ladd * st;
+            sa_type = rtype;
+            sa_lvalue = 0;
+            sa_bitfield = 0;
+        } else if (op == '-' && lptr && rptr) {
+            if (lsym != rsym) fail("invalid pointer difference in constant expression");
+            long el = plain(ltype) - TY_POINTER;
+            long st = stride(el);
+            if (st <= 0) fail("pointer arithmetic requires a complete object type");
+            sa_symbol = 0;
+            sa_addend = (ladd - radd) / st;
+            sa_type = TY_LONG;
+            sa_lvalue = 0;
+            sa_bitfield = 0;
+        } else if (!lptr && !rptr) {
+            if (lsym != 0 || rsym != 0) fail("initializer element is not constant");
+            long rt = 0;
+            long v = sa_int_binary(op, ladd, radd, ltype, rtype, &rt);
+            sa_symbol = 0;
+            sa_addend = v;
+            sa_type = rt;
+            sa_lvalue = 0;
+            sa_bitfield = 0;
+        } else fail("initializer element is not constant");
+        (void)lfield;
+        (void)rfield;
+    }
+}
+
+void static_pointer_initializer(long t, long at) {
+    sa_expr(1);
+    long sym = sa_symbol;
+    long add = sa_addend;
+    long src = sa_type;
+    if (array_type(src)) {
+        long el = element[src - TY_ARRAY];
+        src = el + TY_POINTER;
+        sa_lvalue = 0;
+    } else if (function_type(src)) {
+        src = src + TY_POINTER;
+        sa_lvalue = 0;
+    } else if (sa_lvalue) fail("initializer element is not constant");
+    long dst = plain(t);
+    if (dst == TY_NULL) {
+        if (sym != 0 || add != 0 || plain(src) != TY_NULL)
+            fail("expected nullptr_t value");
+        long n = width(dst);
+        long i = 0;
+        while (i < n) {
+            data[at - data_base + i] = 0;
+            i = i + 1;
+        }
+        return;
+    }
+    if (dst >= TY_POINTER) {
+        long psrc = plain(src);
+        long nullpk = sym == 0 && add == 0 &&
+            (psrc == TY_NULL ||
+             (psrc < TY_POINTER && width(psrc) && !aggregate(psrc)));
+        if (!nullpk) {
+            if (psrc < TY_POINTER) {
+                if (function_type(dst - TY_POINTER))
+                    fail("expected a function address or null pointer");
+                fail("invalid implicit pointer conversion");
+            }
+            if ((qualifiers(element_type(psrc - TY_POINTER)) &
+                 ~qualifiers(element_type(dst - TY_POINTER))))
+                fail("pointer conversion discards qualifiers");
+            if (!pointer_common(dst, psrc)) fail("invalid implicit pointer conversion");
+        }
+        if (sym == 0) {
+            put(data, at - data_base, add, 8);
+        } else {
+            if (data_fix_count >= 4096) fail("data relocation capacity exceeded");
+            data_fix_site[data_fix_count] = at - data_base;
+            data_fix_symbol[data_fix_count] = (int)sym;
+            data_fix_addend[data_fix_count] = add;
+            data_fix_count = data_fix_count + 1;
+            put(data, at - data_base, 0, 8);
+        }
+        return;
+    }
+    fail("invalid static scalar initializer");
+}
+
 long empty_initializer(void) {
     if (!accept('{')) return 0;
     expect('}');
@@ -4400,6 +4935,7 @@ void clear_data_fixes(long at, long size) {
             data_fix_count = data_fix_count - 1;
             data_fix_site[i] = data_fix_site[data_fix_count];
             data_fix_symbol[i] = data_fix_symbol[data_fix_count];
+            data_fix_addend[i] = data_fix_addend[data_fix_count];
         } else {
             i = i + 1;
         }
@@ -4513,6 +5049,47 @@ void initialize_field(long m, long at, long ready) {
 
 long char_array(long t);
 
+/* Grow a global inferred array while relocating data allocated by nested
+ * initializers (for example string literals) past the new array end. */
+void grow_global_array(long at, long old_size, long new_size) {
+    if (new_size <= old_size) return;
+    long base = at - data_base;
+    long old_end = base + old_size;
+    long new_end = base + new_size;
+    long growth = new_end - old_end;
+    long cur = dc;
+    if (cur < old_end) cur = old_end;
+    long len = cur - old_end;
+    if (new_end + len > 1048576) fail("global storage capacity exceeded");
+    long i = len;
+    while (i > 0) {
+        i = i - 1;
+        data[new_end + i] = data[old_end + i];
+    }
+    i = old_end;
+    while (i < new_end) {
+        data[i] = 0;
+        i = i + 1;
+    }
+    dc = new_end + len;
+    long d = 0;
+    while (d < data_fix_count) {
+        if (data_fix_site[d] >= old_end && data_fix_site[d] < cur)
+            data_fix_site[d] = (int)(data_fix_site[d] + growth);
+        if (data_fix_symbol[d] < 0) {
+            long off = data_fix_addend[d];
+            if (off >= old_end && off < cur) data_fix_addend[d] = off + growth;
+        }
+        d = d + 1;
+    }
+    long l = 0;
+    while (l < literal_count) {
+        long off = literal_offsets[l];
+        if (off >= old_end && off < cur) literal_offsets[l] = (int)(off + growth);
+        l = l + 1;
+    }
+}
+
 /* An elided list leaves its final comma for the enclosing list. A fresh
  * designator belongs to the nearest explicit brace. A designator chain,
  * however, resumes at the next sibling of the deepest selected object. */
@@ -4540,10 +5117,8 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
             place = at + index * width(t);
             index = index + 1;
             if (index > high) {
-                if (count < 0 && at >= data_base) {
-                    long growth = (index - high) * width(t);
-                    zero_object(allocate(growth, 1, 1), growth);
-                }
+                if (count < 0 && at >= data_base)
+                    grow_global_array(at, high * width(t), index * width(t));
                 high = index;
             }
             more = index < count;
@@ -4666,6 +5241,11 @@ void initializer(long t, long count, long at) {
     if (count) fail("array initializer requires braces");
     if (at >= data_base) {
         if (aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
+        if (t >= TY_POINTER || t == TY_NULL) {
+            clear_data_fixes(at, 8);
+            static_pointer_initializer(t, at);
+            return;
+        }
         long callback = function_type(t - TY_POINTER);
         if (callback) {
             clear_data_fixes(at, 8);
@@ -4674,6 +5254,7 @@ void initializer(long t, long count, long at) {
                 if (data_fix_count >= 4096) fail("data relocation capacity exceeded");
                 data_fix_site[data_fix_count] = at - data_base;
                 data_fix_symbol[data_fix_count] = g;
+                data_fix_addend[data_fix_count] = 0;
                 data_fix_count = data_fix_count + 1;
                 put(data, at - data_base, 0, 8);
                 return;
@@ -4714,7 +5295,7 @@ void initializer(long t, long count, long at) {
  * Global storage grows monotonically. For locals patch the base address
  * and zero-fill length after the largest initialized index is known. */
 long infer_array(long t, long align, long l, long g) {
-    if (l != -1) expect('=');
+    if (l != -1 && !infer_no_equals) expect('=');
     if (!width(t)) fail("incomplete array element");
     long at = 0;
     if (!l) {
@@ -5492,7 +6073,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             g_value[g] = init;
         } else if (accept('=')) {
             if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
-                (token == '{' && peek_token() != '}') || function_type(t - TY_POINTER)) {
+                (token == '{' && peek_token() != '}') || t >= TY_POINTER || t == TY_NULL) {
                 g_address[g] = allocate(bytes_count, align, 1);
                 initializer(t, n, g_address[g]);
                 if (tls) register_tls(g, bytes_count, align);

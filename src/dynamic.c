@@ -56,7 +56,8 @@ void dynamic_metadata(void) {
     long relocations = imports;
     long d = 0;
     while (d < data_fix_count) {
-        if (!g_defined[data_fix_symbol[d]]) relocations = relocations + 1;
+        if (data_fix_symbol[d] > 0 && !global_value_defined(data_fix_symbol[d]))
+            relocations = relocations + 1;
         d = d + 1;
     }
     long rela = dyn_alloc(relocations * 24, 8);
@@ -95,9 +96,10 @@ void dynamic_metadata(void) {
     d = 0;
     while (d < data_fix_count) {
         long g = data_fix_symbol[d];
-        if (!g_defined[g]) {
+        if (g > 0 && !global_value_defined(g)) {
             put(data, rela + (i - 1) * 24, data_base + data_fix_site[d], 8);
             put(data, rela + (i - 1) * 24 + 8, ((long)g_import[g] << 32) + 1, 8);
+            put(data, rela + (i - 1) * 24 + 16, data_fix_addend[d], 8);
             i = i + 1;
         }
         d = d + 1;

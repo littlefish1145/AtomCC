@@ -78,14 +78,15 @@ void write_elf(char *path) {
     }
     i = 0;
     while (i < data_fix_count) {
-        long g = data_fix_symbol[i];
-        if (g_defined[g]) put(data, data_fix_site[i], text_base + g_address[g], 8);
-        else if (libc_mode) import_stub(g);
-        else {
-            say(2, "undefined function: ");
-            write_all(2, source + g_name[g], g_len[g]);
-            say(2, "\n");
-            fail("unresolved function address in initializer");
+        long dg = data_fix_symbol[i];
+        if (dg > 0 && !global_value_defined(dg)) {
+            if (libc_mode) import_stub(dg);
+            else {
+                say(2, "undefined function: ");
+                write_all(2, source + g_name[dg], g_len[dg]);
+                say(2, "\n");
+                fail("unresolved function address in initializer");
+            }
         }
         i = i + 1;
     }
@@ -157,6 +158,42 @@ void write_elf(char *path) {
         if (optimize && !libc_mode && dc && dc + ((pc + 15) & 4080) <= bss_base - data_base) {
             end = (pc + 15) & -16;
             data_bias = end & 4095;
+        }
+    }
+    i = 0;
+    while (i < data_fix_count) {
+        long dg = data_fix_symbol[i];
+        long add = data_fix_addend[i];
+        if (dg > 0 && global_value_defined(dg)) {
+            long value;
+            if (g_kind[dg] == GLOBAL_FUNCTION) value = text_base + g_address[dg] + add;
+            else if (g_address[dg] >= bss_base) value = g_address[dg] + add;
+            else value = g_address[dg] + data_bias + add;
+            put(data, data_fix_site[i], value, 8);
+        } else if (dg < 0) {
+            put(data, data_fix_site[i], data_base + data_bias + add, 8);
+        } else if (dg == 0) {
+            put(data, data_fix_site[i], add, 8);
+        }
+        i = i + 1;
+    }
+    if (tls_size) {
+        long gi = 1;
+        while (gi <= globals) {
+            if (g_tls[gi]) {
+                long sz = g_size[gi];
+                long off = g_tls_off[gi];
+                long addr = g_address[gi];
+                long j = 0;
+                while (j < sz) {
+                    char val;
+                    if (addr >= bss_base) val = 0;
+                    else val = data[addr - data_base + j];
+                    data[tls_file_at + off + j] = val;
+                    j = j + 1;
+                }
+            }
+            gi = gi + 1;
         }
     }
     i = 0;
