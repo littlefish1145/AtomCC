@@ -2850,4 +2850,207 @@ reject 'invalid thread_local declaration' "$work/broken.c"
 echo '_Thread_local _Thread_local int x = 1;' > "$work/broken.c"
 reject 'duplicate thread_local' "$work/broken.c"
 
+cat > "$work/unicode.c" <<'SRC'
+#include <stddef.h>
+#include <stdint.h>
+#include <uchar.h>
+#include <wchar.h>
+#include <wctype.h>
+#include <iso646.h>
+_Static_assert(sizeof(char8_t) == 1 && sizeof(char16_t) == 2 && sizeof(char32_t) == 4, "types");
+_Static_assert(sizeof(u8"a") == 2 && sizeof(u"a") == 4 && sizeof(U"a") == 8 && sizeof(L"a") == 8, "sizes");
+_Static_assert(_Generic(u8"a", unsigned char *: 1, default: 0) == 1, "u8type");
+_Static_assert(_Generic(u"a", unsigned short *: 1, default: 0) == 1, "u16type");
+_Static_assert(_Generic(U"a", unsigned int *: 1, default: 0) == 1, "u32type");
+_Static_assert(_Generic(L"a", int *: 1, default: 0) == 1, "wtype");
+_Static_assert(_Generic(u8'a', char8_t: 1, default: 0) == 1, "c8");
+_Static_assert(_Generic(u'a', char16_t: 1, default: 0) == 1, "c16");
+_Static_assert(_Generic(U'a', char32_t: 1, default: 0) == 1, "c32");
+_Static_assert(_Generic(L'a', wchar_t: 1, default: 0) == 1, "cw");
+_Static_assert(sizeof(u8'a') == 1 && sizeof(u'a') == 2 && sizeof(U'a') == 4 && sizeof(L'a') == 4, "csizes");
+_Static_assert(u8'a' == 97 && u'\u00e9' == 233 && U'\U0001F600' == 0x1F600, "cvals");
+_Static_assert(L'\u00e9' == 233 && L'\U0001F600' == 0x1F600 && u8'\xff' == 255, "wvals");
+_Static_assert('ab' == 0x6162 && '\u00e9' == 50089, "multichar");
+#ifndef __STDC_UTF_8__
+#error missing UTF-8 macro
+#endif
+#ifndef __STDC_UTF_16__
+#error missing UTF-16 macro
+#endif
+#ifndef __STDC_UTF_32__
+#error missing UTF-32 macro
+#endif
+#if __STDC_ISO_10646__ < 200112L
+#error missing ISO 10646 macro
+#endif
+_Static_assert(WCHAR_MIN == (-2147483647-1) && WCHAR_MAX == 2147483647, "wchar limits");
+_Static_assert(WEOF == 0xffffffffu && WINT_MIN == 0 && WINT_MAX == 0xffffffffu, "wint limits");
+_Static_assert(sizeof(wint_t) == 4 && sizeof(wctype_t) == 8 && sizeof(wctrans_t) == 8, "wctypes");
+_Static_assert(sizeof(mbstate_t) == 8, "mbstate");
+int café = 7;
+int \u03b4 = 8;
+#define 名字 5
+#define TWICE(x) ((x) + (x))
+struct Pair { int \u00e9; int π; };
+char16_t gu16[] = u"é!";
+char32_t gu32[] = U"😀";
+wchar_t gw[] = L"é😀";
+unsigned char gu8[] = u8"é";
+char gplain[] = "é";
+const unsigned char gos[] = "é\u00e9";
+char16_t gcat[] = "a" u"b";
+int main(void) {
+    int \u00e9 = 3;
+    int π = 4;
+    if (café + δ + \u00e9 + π != 22) return 1;
+    if (\u540d\u5b57 != 5) return 2;
+    int 数 = 4;
+    if (TWICE(数) != 8) return 3;
+    struct Pair p;
+    p.\u00e9 = 11;
+    p.π = 12;
+    if (p.é + p.\u03c0 != 23) return 4;
+    int label = 0;
+    goto \u03c0;
+π:
+    label = 1;
+    if (!label) return 5;
+    if (sizeof(gu16) != 6 || gu16[0] != 0xe9 || gu16[1] != '!' || gu16[2] != 0) return 6;
+    if (sizeof(gu32) != 8 || gu32[0] != 0x1f600 || gu32[1] != 0) return 7;
+    if (sizeof(gw) != 12 || gw[0] != 0xe9 || gw[1] != 0x1f600 || gw[2] != 0) return 8;
+    if (sizeof(gu8) != 3 || gu8[0] != 0xc3 || gu8[1] != 0xa9 || gu8[2] != 0) return 9;
+    if (sizeof(gplain) != 3 || gplain[0] != (char)0xc3 || gplain[1] != (char)0xa9) return 10;
+    if (sizeof(gos) != 5 || gos[0] != 0xc3 || gos[1] != 0xa9 || gos[2] != 0xc3 || gos[3] != 0xa9) return 11;
+    if (sizeof(gcat) != 6 || gcat[0] != 'a' || gcat[1] != 'b' || gcat[2] != 0) return 12;
+    char16_t l16[4] = u"é";
+    if (sizeof(l16) != 8 || l16[0] != 0xe9 || l16[1] != 0 || l16[2] != 0) return 13;
+    unsigned char l8[] = u8"\x7f\u00e9";
+    if (sizeof(l8) != 4 || l8[0] != 0x7f || l8[1] != 0xc3 || l8[2] != 0xa9) return 14;
+    const unsigned char esc[] = "\u{00e9}\x{7f}\o{101}";
+    if (sizeof(esc) != 5 || esc[0] != 0xc3 || esc[1] != 0xa9 || esc[2] != 0x7f || esc[3] != 'A') return 15;
+    if ((int)u8'a' != 97 || (int)u'é' != 233 || (int)U'😀' != 0x1f600 || (int)L'é' != 233) return 16;
+    if ((int)'é' != 50089 || (int)'ab' != 0x6162) return 17;
+    int z = 5;
+    z and_eq 3;
+    if (z != 1) return 18;
+    z or_eq 6;
+    if (z != 7) return 19;
+    z xor_eq 2;
+    if (z != 5) return 20;
+    if ((true and true) != 1 || (false or true) != 1 || (not false) != 1) return 21;
+    if ((6 bitand 3) != 2 || (6 bitor 3) != 7 || (5 xor 3) != 6 || (compl 0) != -1) return 22;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/unicode.c" -o "$work/unicode"
+    status_is 42 "$work/unicode"
+done
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    cat > "$work/wide-libc.c" <<'SRC'
+#include <wchar.h>
+#include <wctype.h>
+#include <uchar.h>
+int printf(const char *, ...);
+int main(void) {
+    wchar_t buffer[8];
+    if (wcslen(L"é!") != 2) return 1;
+    wcscpy(buffer, L"abc");
+    if (wcscmp(buffer, L"abc") != 0) return 2;
+    if (towupper(L'a') != L'A') return 3;
+    if (!iswalpha(L'a') || iswdigit(L'a')) return 4;
+    if (btowc('a') != 'a' || wctob(L'a') != 'a') return 5;
+    printf("wide ok\n");
+    return 42;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -lc "$work/wide-libc.c" -o "$work/wide-libc"
+        status_is 42 "$work/wide-libc" >"$work/wide-out"
+        grep -Fx 'wide ok' "$work/wide-out" >/dev/null
+    done
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    cat > "$work/u-lib.c" <<'SRC'
+int caf\u00e9 = 7;
+int \u03b1\u03b2(void) { return 35; }
+int uget(void) { return café + \u03b1\u03b2(); }
+SRC
+    cat > "$work/u-main-gcc.c" <<'SRC'
+extern int café;
+int αβ(void);
+int uget(void);
+int main(void) {
+    return café + αβ() + uget() == 84 ? 42 : 1;
+}
+SRC
+    cat > "$work/u-main-atom.c" <<'SRC'
+int αβ(void);
+int uget(void);
+int main(void) {
+    return αβ() == 35 && uget() == 42 ? 42 : 1;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/u-lib.c" -o "$work/u-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/u-main-gcc.c" "$work/u-lib.o" -o "$work/u-linked"
+        status_is 42 "$work/u-linked"
+        "$compiler" "$mode" -c "$work/u-main-atom.c" -o "$work/u-main.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/u-lib.c" "$work/u-main.o" -o "$work/u-linked"
+        status_is 42 "$work/u-linked"
+    done
+fi
+printf 'int \377bad = 1;\n' > "$work/broken.c"
+reject 'invalid UTF-8 sequence' "$work/broken.c"
+printf 'const char *s = "\377";\n' > "$work/broken.c"
+reject 'invalid UTF-8 sequence' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int \U00110000 bad;
+SRC
+reject 'invalid universal character name' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int \uD800 bad;
+SRC
+reject 'invalid universal character name' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+const char *s = "\q";
+int main(void) { return s[0]; }
+SRC
+reject 'unsupported escape' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+const char *s = "\x";
+int main(void) { return s[0]; }
+SRC
+reject 'expected hexadecimal escape digits' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+const char *s = "\x{100}";
+int main(void) { return s[0]; }
+SRC
+reject 'escape exceeds byte range' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int main(void) { return (int)u8'é'; }
+SRC
+reject 'character not encodable in a single code unit' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int main(void) { return (int)u'\U0001F600'; }
+SRC
+reject 'character not encodable in a single code unit' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int main(void) { return (int)L'ab'; }
+SRC
+reject 'character not encodable in a single code unit' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+#include <uchar.h>
+char16_t s[] = "x";
+SRC
+reject 'incompatible string literal type' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+char s[] = L"x";
+SRC
+reject 'incompatible string literal type' "$work/broken.c"
+cat > "$work/broken.c" <<'SRC'
+int main(void) { return sizeof(u"a" U"b"); }
+SRC
+reject 'incompatible string literal prefixes' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

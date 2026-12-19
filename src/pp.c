@@ -40,13 +40,20 @@ long pp_token_end(char *buf, long p, long end) {
     long c = buf[p];
     long b = 0;
     if (p + 1 < end) b = buf[p+1];
-    if (c == 34 || c == 39) {
-        p = p + 1;
-        while (p < end && buf[p] != c && buf[p] != 10) {
+    long quote_pos = -1;
+    if (c == 'u' && b == '8' && p + 2 < end && (buf[p+2] == 34 || buf[p+2] == 39))
+        quote_pos = p + 2;
+    else if ((c == 'u' || c == 'U' || c == 'L') && (b == 34 || b == 39))
+        quote_pos = p + 1;
+    else if (c == 34 || c == 39) quote_pos = p;
+    if (quote_pos >= 0) {
+        long quote = buf[quote_pos];
+        p = quote_pos + 1;
+        while (p < end && buf[p] != quote && buf[p] != 10) {
             if (buf[p] == 92) p = p + 1;
             p = p + 1;
         }
-        if (p >= end || buf[p] != c) fail("unterminated macro literal");
+        if (p >= end || buf[p] != quote) fail("unterminated macro literal");
         return p + 1;
     }
     if (pp_digit(c) || (c == '.' && pp_digit(b))) {
@@ -54,7 +61,7 @@ long pp_token_end(char *buf, long p, long end) {
         while (p < end) {
             long d = buf[p];
             long prev = buf[p-1];
-            if (alpha(d) || pp_digit(d) || d == '.' ||
+            if (alpha(d) || pp_digit(d) || d == '.' || (unsigned char)d >= 128 ||
                 (d == 39 && p + 1 < end && (alpha(buf[p+1]) || pp_digit(buf[p+1]))) ||
                 ((d == '+' || d == '-') &&
                  (prev == 'e' || prev == 'E' || prev == 'p' || prev == 'P')))
@@ -63,9 +70,45 @@ long pp_token_end(char *buf, long p, long end) {
         }
         return p;
     }
-    if (alpha(c)) {
+    if (alpha(c) || (unsigned char)c >= 128 ||
+        (c == 92 && b == (long)'u') || (c == 92 && b == (long)'U')) {
         p = p + 1;
-        while (p < end && (alpha(buf[p]) || pp_digit(buf[p]))) p = p + 1;
+        while (p < end) {
+            unsigned long d = (unsigned char)buf[p];
+            if (alpha((long)d) || pp_digit((long)d) || d >= 128) {
+                p = p + 1;
+                continue;
+            }
+            if (d == 92 && p + 1 < end && (buf[p+1] == 'u' || buf[p+1] == 'U')) {
+                long q = p + 2;
+                if (q < end && buf[q] == '{') {
+                    q = q + 1;
+                    while (q < end && buf[q] != '}') q = q + 1;
+                    if (q < end && q > p + 3) {
+                        p = q + 1;
+                        continue;
+                    }
+                } else {
+                    long n = buf[p+1] == 'u' ? 4 : 8;
+                    if (q + n <= end) {
+                        long ok = 1;
+                        long i = 0;
+                        while (i < n) {
+                            if (digit(buf[q + i]) >= 16) {
+                                ok = 0;
+                                break;
+                            }
+                            i = i + 1;
+                        }
+                        if (ok) {
+                            p = q + n;
+                            continue;
+                        }
+                    }
+                }
+            }
+            break;
+        }
         return p;
     }
     if (p + 2 < end) {
@@ -89,8 +132,8 @@ long identical_macro(long a, long b) {
     while (i < macro_arity[a] - 1) {
         long x = parameter_base[a] + i;
         long y = parameter_base[b] + i;
-        long len = macro_parameter_len[x];
-        if (len != macro_parameter_len[y] || !same_token(macro_parameter[x], macro_parameter[y], len))
+        if (!identifier_equal(macro_parameter[x], macro_parameter_len[x],
+                              macro_parameter[y], macro_parameter_len[y]))
             return 0;
         i = i + 1;
     }
@@ -99,7 +142,7 @@ long identical_macro(long a, long b) {
     while (p < macro_end[a] && q < macro_end[b]) {
         long r = pp_token_end(source, p, macro_end[a]);
         long s = pp_token_end(source, q, macro_end[b]);
-        if (r - p != s - q || !same_token(p, q, r - p)) return 0;
+        if (!same_token_range(p, r - p, q, s - q)) return 0;
         p = pp_skip(r, macro_end[a]);
         q = pp_skip(s, macro_end[b]);
         if (p < macro_end[a] && q < macro_end[b] && (p == r) != (q == s)) return 0;
@@ -229,6 +272,12 @@ void stringify(struct MacroArg *arg) {
     while (p < arg->end) {
         long end = pp_token_end(source, p, arg->end);
         long literal = source[p] == 34 || source[p] == 39;
+        if (source[p] == 'u' && p + 1 < end && source[p + 1] == '8' &&
+            p + 2 < end && (source[p + 2] == 34 || source[p + 2] == 39))
+            literal = 1;
+        else if ((source[p] == 'u' || source[p] == 'U' || source[p] == 'L') &&
+                 p + 1 < end && (source[p + 1] == 34 || source[p + 1] == 39))
+            literal = 1;
         while (p < end) {
             long c = source[p];
             if (literal && (c == 34 || c == 92)) pp_char(92);
@@ -278,7 +327,7 @@ void validate_replacement(long id) {
             if (!optional && paste) fail("misplaced macro token paste");
         }
         if (source[p] == '#' && macro_arity[id]) {
-            if (after == end || !alpha(source[after])) fail("expected macro parameter after #");
+            if (after == end || !identifier_start_at(after)) fail("expected macro parameter after #");
             long len = pp_token_end(source, after, end) - after;
             if (parameter_index(id, after, len) < 0 && !named(after, len, "__VA_OPT__"))
                 fail("expected macro parameter after #");
@@ -335,7 +384,8 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
         long from = p;
         long to = next;
         long param = -1;
-        if (alpha(source[p])) param = parameter_index(id, p, next - p);
+        if (identifier_start_at(p) && identifier_scan(p, next) == next)
+            param = parameter_index(id, p, next - p);
         if (param >= 0) {
             if (quote || paste || paste_marker(pp_skip(next, end), end)) {
                 from = args[param].begin;
@@ -483,11 +533,13 @@ void expand_location(void) {
     long saved = pp_size;
     if (word("__LINE__")) {
         token = NUM;
+        literal_encoding = 0;
         number = token_line;
         literal_type = TY_INT;
         byte_digits(number);
     } else {
         token = STR;
+        literal_encoding = 0;
         pp_char(34);
         char *p = input_name;
         while (*p) {
@@ -865,6 +917,8 @@ long predefined_text(void) {
         "#define __DEC128_EPSILON__ 1E-33DL\n"
         "#define __DEC128_SUBNORMAL_MIN__ 0.000000000000000000000000000000001E-6143DL\n"
         "#define __STDC_NO_THREADS__ 1\n"
+        "#define __STDC_UTF_8__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
+        "#define __STDC_ISO_10646__ 201706L\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     long now = syscall(201, 0, 0, 0);
@@ -914,9 +968,17 @@ long predefined_text(void) {
 
 long expand_header(char *text) {
     long saved = pp_size;
+    long line_start = 1;
     while (*text) {
-        if (*text == '@') header_text("#define ");
-        else if (*text == '~') {
+        if (*text == 10) {
+            pp_char(*text);
+            text = text + 1;
+            line_start = 1;
+        } else if (*text == '@' && line_start) {
+            header_text("#define ");
+            line_start = 0;
+            text = text + 1;
+        } else if (*text == '~' && line_start) {
             char *name = text + 1;
             while (*text != ' ') text = text + 1;
             char *bits = text + 1;
@@ -934,8 +996,12 @@ long expand_header(char *text) {
                 } else pp_char(*fmt);
                 fmt = fmt + 1;
             }
-        } else pp_char(*text);
-        text = text + 1;
+            line_start = 0;
+        } else {
+            pp_char(*text);
+            line_start = 0;
+            text = text + 1;
+        }
     }
     long pos = pp_source(pp_buffer, saved, pp_size);
     pp_size = saved;

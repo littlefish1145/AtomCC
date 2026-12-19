@@ -128,10 +128,7 @@ long nesting;
 long breaks[8192];
 
 long same(long p, long len, long q, long n) {
-    if (len != n) return 0;
-    long i = 0;
-    while (i < n && source[p+i] == source[q+i]) i = i + 1;
-    return i == n;
+    return identifier_equal(p, len, q, n);
 }
 
 long global(long p, long n) {
@@ -693,7 +690,7 @@ long array_bound(long dynamic);
 /* In a parameter, (name) groups a declarator but (type) starts a prototype. */
 long grouped_name(void) {
     if (peek_token() != ID) return 0;
-    long saved[9];
+    long saved[10];
     token_fields(saved, 0);
     token_fields(lookahead_fields, 1);
     long group = !typename();
@@ -2582,20 +2579,122 @@ void generic_selection(void) {
     if (!matched && !fallback) fail("no matching generic type");
 }
 
+long string_encoding;
+long string_elem_bytes;
+long string_type;
+
+void string_append_byte(long v) {
+    long at = allocate(1, 1, 1);
+    data[at - data_base] = (char)(v & 255);
+}
+
 long string_data(void) {
     if (token != STR) fail("expected a string literal");
-    long offset = dc;
+    long token_start[256];
+    long token_length[256];
+    long token_encoding[256];
+    long count = 0;
     while (token == STR) {
-        long p = start + 1;
-        while (p < start + length - 1) {
-            long at = allocate(1, 1, 1);
-            data[at - data_base] = escape(&p);
-        }
+        if (count >= 256) fail("too many adjacent string literals");
+        token_start[count] = start;
+        token_length[count] = length;
+        token_encoding[count] = literal_encoding;
+        count = count + 1;
         next();
     }
-    long terminator = allocate(1, 1, 1);
-    data[terminator - data_base] = 0;
+    long target = 0;
+    long k = 0;
+    while (k < count) {
+        long enc = token_encoding[k];
+        if (enc) {
+            if (!target) target = enc;
+            else if (target != enc) fail("incompatible string literal prefixes");
+        }
+        k = k + 1;
+    }
+    string_encoding = target;
+    if (target == 0 || target == 1) {
+        string_type = target == 0 ? TY_CHAR : TY_UCHAR;
+        string_elem_bytes = 1;
+    } else if (target == 2) {
+        string_type = TY_USHORT;
+        string_elem_bytes = 2;
+    } else if (target == 3) {
+        string_type = TY_UINT;
+        string_elem_bytes = 4;
+    } else {
+        string_type = TY_INT;
+        string_elem_bytes = 4;
+    }
+    allocate(0, string_elem_bytes, 1);
+    long offset = dc;
+    k = 0;
+    while (k < count) {
+        long enc = token_encoding[k];
+        long prefix = enc == 0 ? 0 : enc == 1 ? 2 : 1;
+        long p = token_start[k] + prefix + 1;
+        long pe = token_start[k] + token_length[k] - 1;
+        while (p < pe) {
+            long cpflag = 0;
+            long v = literal_element(&p, pe, &cpflag);
+            if (target == 0 || target == 1) {
+                if (cpflag) {
+                    unsigned char buf[4];
+                    long n = encode_utf8(v, buf);
+                    long i = 0;
+                    while (i < n) {
+                        string_append_byte(buf[i]);
+                        i = i + 1;
+                    }
+                } else {
+                    if (v > 255) fail("escape exceeds byte range");
+                    string_append_byte(v);
+                }
+            } else if (target == 2) {
+                if (cpflag && v > 0xFFFF) {
+                    unsigned long u = (unsigned long)v - 0x10000;
+                    long w = 0xD800 + (long)(u >> 10);
+                    string_append_byte(w & 255);
+                    string_append_byte((w >> 8) & 255);
+                    w = 0xDC00 + (long)(u & 0x3FF);
+                    string_append_byte(w & 255);
+                    string_append_byte((w >> 8) & 255);
+                } else if (!cpflag && v > 0xFFFF) {
+                    fail("escape exceeds character range");
+                } else {
+                    string_append_byte(v & 255);
+                    string_append_byte((v >> 8) & 255);
+                }
+            } else {
+                if (!cpflag && (unsigned long)v > 0xFFFFFFFFul)
+                    fail("escape exceeds character range");
+                unsigned long u = (unsigned long)v;
+                string_append_byte((long)(u & 255));
+                string_append_byte((long)((u >> 8) & 255));
+                string_append_byte((long)((u >> 16) & 255));
+                string_append_byte((long)((u >> 24) & 255));
+            }
+        }
+        k = k + 1;
+    }
+    long z = 0;
+    while (z < string_elem_bytes) {
+        string_append_byte(0);
+        z = z + 1;
+    }
     return offset;
+}
+
+long string_array_possible(long t) {
+    t = plain(t);
+    return t == TY_CHAR || t == TY_UCHAR || t == TY_USHORT || t == TY_UINT || t == TY_INT;
+}
+
+long string_array_compatible(long t) {
+    t = plain(t);
+    if (string_type == TY_CHAR || string_type == TY_UCHAR)
+        return t == TY_CHAR || t == TY_UCHAR;
+    return t == string_type;
 }
 
 void offset_expression(void);
@@ -2995,7 +3094,7 @@ void primary(void) {
         array_size = dc - offset;
         long address = data_base + merge_literal(offset);
         object_address(data_base - address - 1, address);
-        result = TY_CHAR + TY_POINTER;
+        result = string_type + TY_POINTER;
     } else if (token == ID) {
         long p = start;
         long n = length;
@@ -4475,7 +4574,8 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
         if (chain && !n && !aggregate(item)) fail("invalid nested designator");
         if (field) initialize_field(field, place, ready);
         else if (chain) initializer_list(item, n, place, 1, 0);
-        else if (!ready && (token == '{' || (n && char_array(item) && token == STR))) {
+        else if (!ready && (token == '{' ||
+                 (n && string_array_possible(item) && token == STR))) {
             initializer(item, n, place);
         } else if (n) initializer_list(item, n, place, 1, ready);
         else if (aggregate(item)) {
@@ -4511,23 +4611,26 @@ long char_array(long t) {
 }
 
 void initialize_string(long at, long count, long offset) {
+    long elem = string_elem_bytes;
+    long total = count * elem;
     long size = dc - offset;
-    if (size > count + 1) fail("string too long for character array");
+    if (size > total + elem) fail("string too long for character array");
     if (at >= data_base) {
         dc = offset;
-        clear_data_fixes(at, count);
+        clear_data_fixes(at, total);
         long i = 0;
-        while (i < count) {
-            data[at - data_base + i] = i < size ? data[offset+i] : 0;
+        while (i < total) {
+            data[at - data_base + i] = i < size ? data[offset + i] : 0;
             i = i + 1;
         }
     } else {
-        if (count > size) zero_object(at + size, count - size);
+        long copy = total < size ? total : size;
+        if (total > copy) zero_object(at + copy, total - copy);
         init_address(at);
         bytes(0xc18948, 3);
         long address = data_base + merge_literal(offset);
         object_address(data_base - address - 1, address);
-        copy_object(count < size ? count : size);
+        copy_object(copy);
     }
 }
 
@@ -4538,9 +4641,12 @@ void initializer(long t, long count, long at) {
     }
     t = plain(t);
     if (count < 0) fail("cannot initialize flexible array");
-    if (count && char_array(t) && (token == STR || (token == '{' && peek_token() == STR))) {
+    if (count && string_array_possible(t) &&
+        (token == STR || (token == '{' && peek_token() == STR))) {
         long braces = accept('{');
-        initialize_string(at, count, string_data());
+        long literal = string_data();
+        if (!string_array_compatible(t)) fail("incompatible string literal type");
+        initialize_string(at, count, literal);
         if (braces) {
             accept(',');
             expect('}');
@@ -4621,10 +4727,11 @@ long infer_array(long t, long align, long l, long g) {
     long saved = init_slot;
     long base_site = 0;
     long size_site = 0;
-    if (char_array(t) && (token == STR || (token == '{' && peek_token() == STR))) {
+    if (string_array_possible(t) && (token == STR || (token == '{' && peek_token() == STR))) {
         long braces = accept('{');
         literal = string_data();
-        count = dc - literal;
+        if (!string_array_compatible(t)) fail("incompatible string literal type");
+        count = (dc - literal) / string_elem_bytes;
         if (braces) {
             accept(',');
             expect('}');

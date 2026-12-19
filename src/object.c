@@ -11,15 +11,25 @@ long object_extra_fix_tls[4096];
 
 long symbol_name(long g) {
     long at = object_string_size;
-    long n = g_len[g];
-    if (n >= 1048576 - at) fail("ELF string table capacity exceeded");
-    long i = 0;
-    while (i < n) {
-        object_strings[at+i] = source[g_name[g]+i];
-        i = i + 1;
+    long begin = at;
+    long p = g_name[g];
+    long end = p + g_len[g];
+    while (p < end) {
+        unsigned long cp = 0;
+        identifier_next(&p, end, &cp);
+        unsigned char utf[4];
+        long n = encode_utf8((long)cp, utf);
+        if (n >= 1048576 - at) fail("ELF string table capacity exceeded");
+        long i = 0;
+        while (i < n) {
+            object_strings[at + i] = (char)utf[i];
+            i = i + 1;
+        }
+        at = at + n;
     }
-    object_string_size = at + n + 1;
-    return at;
+    object_strings[at] = 0;
+    object_string_size = at + 1;
+    return begin;
 }
 
 void elf_symbol(long i, long name, long info, long section_index, long value, long size) {

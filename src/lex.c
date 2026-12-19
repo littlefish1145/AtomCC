@@ -17,6 +17,8 @@ long scan_line;
 long in_line_directive;
 long dump_tokens;
 
+long literal_encoding;
+
 long alpha(long c) {
     return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
@@ -54,6 +56,265 @@ long escape(long *pos) {
         return value;
     }
     if (c == 92 || c == 34 || c == 39 || c == '?') return c;
+    fail("unsupported escape");
+    return 0;
+}
+
+/* UTF-8 decoding and Unicode identifier/literal helpers. */
+long utf8_decode(long *pos) {
+    long p = *pos;
+    unsigned long c = (unsigned char)source[p];
+    if (c < 0x80) {
+        *pos = p + 1;
+        return (long)c;
+    }
+    long extra = 0;
+    unsigned long cp = 0;
+    if ((c & 0xE0) == 0xC0) {
+        extra = 1;
+        cp = c & 0x1F;
+    } else if ((c & 0xF0) == 0xE0) {
+        extra = 2;
+        cp = c & 0x0F;
+    } else if ((c & 0xF8) == 0xF0) {
+        extra = 3;
+        cp = c & 0x07;
+    } else fail("invalid UTF-8 sequence");
+    long i = 0;
+    while (i < extra) {
+        unsigned long d = (unsigned char)source[p + 1 + i];
+        if ((d & 0xC0) != 0x80) fail("invalid UTF-8 sequence");
+        cp = (cp << 6) | (d & 0x3F);
+        i = i + 1;
+    }
+    if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
+        (extra == 3 && cp < 0x10000) || cp > 0x10FFFF ||
+        (cp >= 0xD800 && cp <= 0xDFFF))
+        fail("invalid UTF-8 sequence");
+    *pos = p + 1 + extra;
+    return (long)cp;
+}
+
+long encode_utf8(long cp, unsigned char *out) {
+    if (cp < 0) fail("invalid character encoding");
+    if (cp < 0x80) {
+        out[0] = (unsigned char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (unsigned char)(0xC0 | (cp >> 6));
+        out[1] = (unsigned char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) fail("invalid character encoding");
+        out[0] = (unsigned char)(0xE0 | (cp >> 12));
+        out[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (unsigned char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    if (cp > 0x10FFFF) fail("invalid character encoding");
+    out[0] = (unsigned char)(0xF0 | (cp >> 18));
+    out[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (unsigned char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+long parse_ucn(long *pos) {
+    long p = *pos;
+    if (source[p] != 92 || (source[p + 1] != 'u' && source[p + 1] != 'U'))
+        fail("invalid universal character name");
+    long kind = source[p + 1];
+    p = p + 2;
+    unsigned long v = 0;
+    if (source[p] == '{') {
+        p = p + 1;
+        long digits = 0;
+        while (source[p] && source[p] != '}') {
+            long d = digit(source[p]);
+            if (d >= 16) fail("invalid universal character name");
+            v = v * 16 + (unsigned long)d;
+            if (v > 0x10FFFF) fail("universal character name out of range");
+            p = p + 1;
+            digits = digits + 1;
+        }
+        if (!digits || source[p] != '}') fail("invalid universal character name");
+        p = p + 1;
+    } else {
+        long n = kind == 'u' ? 4 : 8;
+        long i = 0;
+        while (i < n) {
+            long d = digit(source[p]);
+            if (d >= 16) fail("invalid universal character name");
+            v = v * 16 + (unsigned long)d;
+            p = p + 1;
+            i = i + 1;
+        }
+    }
+    if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+        fail("invalid universal character name");
+    *pos = p;
+    return (long)v;
+}
+
+long identifier_scan(long p, long end) {
+    while (p < end) {
+        unsigned long c = (unsigned char)source[p];
+        if (alpha((long)c) || (c >= '0' && c <= '9')) {
+            p = p + 1;
+        } else if (c >= 128) {
+            long q = p;
+            utf8_decode(&q);
+            if (q > end) fail("invalid UTF-8 sequence");
+            p = q;
+        } else if (c == 92 && p + 1 < end &&
+                   (source[p + 1] == 'u' || source[p + 1] == 'U')) {
+            long q = p;
+            parse_ucn(&q);
+            if (q > end) fail("invalid universal character name");
+            p = q;
+        } else break;
+    }
+    return p;
+}
+
+long identifier_start_at(long p) {
+    unsigned long c = (unsigned char)source[p];
+    if (alpha((long)c)) return 1;
+    if (c >= 128) return 1;
+    return c == 92 && (source[p + 1] == 'u' || source[p + 1] == 'U');
+}
+
+long identifier_next(long *pos, long end, unsigned long *cp) {
+    long p = *pos;
+    if (p >= end) return 0;
+    unsigned long c = (unsigned char)source[p];
+    if (c == 92 && p + 1 < end && (source[p + 1] == 'u' || source[p + 1] == 'U')) {
+        *cp = (unsigned long)parse_ucn(&p);
+    } else if (c >= 128) {
+        long q = p;
+        *cp = (unsigned long)utf8_decode(&q);
+        if (q > end) fail("invalid UTF-8 sequence");
+        p = q;
+    } else {
+        *cp = c;
+        p = p + 1;
+    }
+    *pos = p;
+    return 1;
+}
+
+long identifier_equal(long p, long plen, long q, long qlen) {
+    if (plen == qlen) {
+        long i = 0;
+        while (i < plen && source[p + i] == source[q + i]) i = i + 1;
+        if (i == plen) return 1;
+    }
+    long pe = p + plen;
+    long qe = q + qlen;
+    while (p < pe && q < qe) {
+        unsigned long a = 0;
+        unsigned long b = 0;
+        identifier_next(&p, pe, &a);
+        identifier_next(&q, qe, &b);
+        if (a != b) return 0;
+    }
+    return p == pe && q == qe;
+}
+
+/* Decode one character/string literal item. codepoint distinguishes raw
+ * UTF-8 and universal names from byte-oriented numeric escapes. */
+long literal_element(long *pos, long end, long *codepoint) {
+    long p = *pos;
+    if (p >= end) fail("expected a character");
+    unsigned long raw = (unsigned char)source[p];
+    if (raw != 92) {
+        if (raw < 128) {
+            *pos = p + 1;
+            *codepoint = 1;
+            return (long)raw;
+        }
+        long q = p;
+        long cp = utf8_decode(&q);
+        if (q > end) fail("invalid UTF-8 sequence");
+        *pos = q;
+        *codepoint = 1;
+        return cp;
+    }
+    p = p + 1;
+    if (p >= end) fail("unterminated escape");
+    long c = source[p];
+    p = p + 1;
+    char *escapes = "abtnvfr";
+    long i = 0;
+    while (i < 7) {
+        if (c == escapes[i]) {
+            *pos = p;
+            *codepoint = 0;
+            return i + 7;
+        }
+        i = i + 1;
+    }
+    if (c == 'u' || c == 'U') {
+        long q = p - 2;
+        long v = parse_ucn(&q);
+        *pos = q;
+        *codepoint = 1;
+        return v;
+    }
+    if (c == 'N') {
+        if (p < end && source[p] == '{')
+            fail("named universal character escapes are not supported");
+        fail("unsupported escape");
+    }
+    if (c == 'x' || c == 'o') {
+        long base = c == 'x' ? 16 : 8;
+        unsigned long v = 0;
+        if (p < end && source[p] == '{') {
+            p = p + 1;
+            long digits = 0;
+            while (p < end && source[p] != '}') {
+                long d = digit(source[p]);
+                if (d >= base) fail("invalid escape digit");
+                if (v > 0xFFFFFFFFul / (unsigned long)base) fail("escape exceeds character range");
+                v = v * (unsigned long)base + (unsigned long)d;
+                p = p + 1;
+                digits = digits + 1;
+            }
+            if (!digits || p >= end || source[p] != '}') fail("invalid delimited escape");
+            p = p + 1;
+        } else if (c == 'x') {
+            long begin = p;
+            while (p < end && digit(source[p]) < 16) {
+                long d = digit(source[p]);
+                if (v > 0xFFFFFFFFul / 16) fail("escape exceeds character range");
+                v = v * 16 + (unsigned long)d;
+                p = p + 1;
+            }
+            if (p == begin) fail("expected hexadecimal escape digits");
+        } else fail("expected '{' after \\o");
+        *pos = p;
+        *codepoint = 0;
+        return (long)v;
+    }
+    if (c >= '0' && c <= '7') {
+        unsigned long v = (unsigned long)(c - '0');
+        long digits = 1;
+        while (digits < 3 && p < end && source[p] >= '0' && source[p] <= '7') {
+            v = v * 8 + (unsigned long)(source[p] - '0');
+            p = p + 1;
+            digits = digits + 1;
+        }
+        *pos = p;
+        *codepoint = 0;
+        return (long)v;
+    }
+    if (c == 92 || c == 34 || c == 39 || c == '?') {
+        *pos = p;
+        *codepoint = 0;
+        return c;
+    }
     fail("unsupported escape");
     return 0;
 }
@@ -110,19 +371,15 @@ long current_line(void) {
 }
 
 long identifier_end(long pos) {
-    while (alpha(source[pos]) || (source[pos] >= '0' && source[pos] <= '9'))
-        pos = pos + 1;
-    return pos;
+    long end = limit;
+    if (end <= pos) end = source_size;
+    return identifier_scan(pos, end);
 }
 
 long macro_lookup(long pos, long n) {
     long i = macro_count;
     while (i) {
-        if (macro_len[i] == n) {
-            long j = 0;
-            while (j < n && source[macro_name[i]+j] == source[pos+j]) j = j + 1;
-            if (j == n) return i;
-        }
+        if (macro_len[i] && identifier_equal(macro_name[i], macro_len[i], pos, n)) return i;
         i = i - 1;
     }
     return 0;
@@ -139,7 +396,7 @@ long location_macro(long p, long n) {
 long macro_operand(void) {
     horizontal_space();
     long pos = cursor;
-    if (!alpha(source[pos])) fail("expected a macro identifier");
+    if (!identifier_start_at(pos)) fail("expected a macro identifier");
     cursor = identifier_end(pos);
     if (probe_name(pos, cursor - pos) || location_macro(pos, cursor - pos)) return -1;
     return macro_lookup(pos, cursor - pos);
@@ -341,6 +598,102 @@ char *builtin_header(char *name) {
         "@atomic_flag_clear_explicit(p,o) ((void)__atom_atomic_store((p),0))\n"
         "@kill_dependency(y) (y)\n"
         "#endif\n";
+    if (equal(name, "iso646.h")) return
+        "#ifndef __ATOM_ISO646\n@__ATOM_ISO646\n"
+        "@and &&\n@and_eq &=\n@bitand &\n@bitor |\n@compl ~\n@not !\n"
+        "@not_eq !=\n@or ||\n@or_eq |=\n@xor ^\n@xor_eq ^=\n#endif\n";
+    if (equal(name, "uchar.h")) return
+        "#ifndef __ATOM_UCHAR\n@__ATOM_UCHAR\n@__STDC_VERSION_UCHAR_H__ 202311L\n"
+        "typedef unsigned char char8_t;typedef unsigned short char16_t;"
+        "typedef unsigned int char32_t;typedef unsigned long size_t;\n"
+        "#ifndef __ATOM_MBSTATE_DEFINED\n@__ATOM_MBSTATE_DEFINED\n"
+        "typedef struct __atom_mbstate { int __count; union { unsigned int __wch; "
+        "char __wchb[4]; } __value; } mbstate_t;\n#endif\n"
+        "#ifndef __STDC_UTF_8__\n@__STDC_UTF_8__ 1\n#endif\n"
+        "#ifndef __STDC_UTF_16__\n@__STDC_UTF_16__ 1\n#endif\n"
+        "#ifndef __STDC_UTF_32__\n@__STDC_UTF_32__ 1\n#endif\n"
+        "size_t mbrtoc8(char8_t *,const char *,size_t,mbstate_t *);"
+        "size_t c8rtomb(char *,char8_t,mbstate_t *);\n"
+        "size_t mbrtoc16(char16_t *,const char *,size_t,mbstate_t *);"
+        "size_t c16rtomb(char *,char16_t,mbstate_t *);\n"
+        "size_t mbrtoc32(char32_t *,const char *,size_t,mbstate_t *);"
+        "size_t c32rtomb(char *,char32_t,mbstate_t *);\n#endif\n";
+    if (equal(name, "wchar.h")) return
+        "#ifndef __ATOM_WCHAR\n@__ATOM_WCHAR\n@__STDC_VERSION_WCHAR_H__ 202311L\n"
+        "typedef int wchar_t;typedef unsigned int wint_t;typedef unsigned long size_t;\n"
+        "#ifndef __ATOM_MBSTATE_DEFINED\n@__ATOM_MBSTATE_DEFINED\n"
+        "typedef struct __atom_mbstate { int __count; union { unsigned int __wch; "
+        "char __wchb[4]; } __value; } mbstate_t;\n#endif\n"
+        "#ifndef __ATOM_FILE_DEFINED\n@__ATOM_FILE_DEFINED\n"
+        "typedef struct __atom_FILE FILE;\n#endif\n"
+        "typedef __builtin_va_list va_list;\nstruct tm;\n"
+        "#ifndef WCHAR_MIN\n@WCHAR_MIN (-2147483647-1)\n#endif\n"
+        "#ifndef WCHAR_MAX\n@WCHAR_MAX 2147483647\n#endif\n"
+        "#ifndef WEOF\n@WEOF 0xffffffffu\n#endif\n"
+        "#ifndef WINT_MIN\n@WINT_MIN 0u\n#endif\n"
+        "#ifndef WINT_MAX\n@WINT_MAX 0xffffffffu\n#endif\n"
+        "size_t wcslen(const wchar_t *);"
+        "wchar_t *wcscpy(wchar_t *,const wchar_t *);"
+        "wchar_t *wcsncpy(wchar_t *,const wchar_t *,size_t);"
+        "wchar_t *wcscat(wchar_t *,const wchar_t *);"
+        "wchar_t *wcsncat(wchar_t *,const wchar_t *,size_t);\n"
+        "int wcscmp(const wchar_t *,const wchar_t *);"
+        "int wcsncmp(const wchar_t *,const wchar_t *,size_t);"
+        "int wcscoll(const wchar_t *,const wchar_t *);"
+        "size_t wcsxfrm(wchar_t *,const wchar_t *,size_t);\n"
+        "wchar_t *wcschr(const wchar_t *,wchar_t);"
+        "wchar_t *wcsrchr(const wchar_t *,wchar_t);"
+        "wchar_t *wcsstr(const wchar_t *,const wchar_t *);"
+        "wchar_t *wcspbrk(const wchar_t *,const wchar_t *);"
+        "size_t wcsspn(const wchar_t *,const wchar_t *);"
+        "size_t wcscspn(const wchar_t *,const wchar_t *);"
+        "wchar_t *wcstok(wchar_t *,const wchar_t *,wchar_t **);\n"
+        "wchar_t *wmemchr(const wchar_t *,wchar_t,size_t);"
+        "int wmemcmp(const wchar_t *,const wchar_t *,size_t);"
+        "wchar_t *wmemcpy(wchar_t *,const wchar_t *,size_t);"
+        "wchar_t *wmemmove(wchar_t *,const wchar_t *,size_t);"
+        "wchar_t *wmemset(wchar_t *,wchar_t,size_t);\n"
+        "long wcstol(const wchar_t *,wchar_t **,int);"
+        "unsigned long wcstoul(const wchar_t *,wchar_t **,int);"
+        "long long wcstoll(const wchar_t *,wchar_t **,int);"
+        "unsigned long long wcstoull(const wchar_t *,wchar_t **,int);\n"
+        "float wcstof(const wchar_t *,wchar_t **);"
+        "double wcstod(const wchar_t *,wchar_t **);"
+        "long double wcstold(const wchar_t *,wchar_t **);\n"
+        "wint_t btowc(int);int wctob(wint_t);"
+        "int mbsinit(const mbstate_t *);\n"
+        "size_t mbrlen(const char *,size_t,mbstate_t *);"
+        "size_t mbrtowc(wchar_t *,const char *,size_t,mbstate_t *);"
+        "size_t wcrtomb(char *,wchar_t,mbstate_t *);\n"
+        "size_t mbsrtowcs(wchar_t *,const char **,size_t,mbstate_t *);"
+        "size_t wcsrtombs(char *,const wchar_t **,size_t,mbstate_t *);\n"
+        "int fwprintf(FILE *,const wchar_t *,...);int fwscanf(FILE *,const wchar_t *,...);"
+        "int swprintf(wchar_t *,size_t,const wchar_t *,...);"
+        "int swscanf(const wchar_t *,const wchar_t *,...);\n"
+        "int vfwprintf(FILE *,const wchar_t *,va_list);"
+        "int vfwscanf(FILE *,const wchar_t *,va_list);"
+        "int vswprintf(wchar_t *,size_t,const wchar_t *,va_list);"
+        "int vswscanf(const wchar_t *,const wchar_t *,va_list);\n"
+        "int vwprintf(const wchar_t *,va_list);int vwscanf(const wchar_t *,va_list);"
+        "int wprintf(const wchar_t *,...);int wscanf(const wchar_t *,...);\n"
+        "wint_t fgetwc(FILE *);wchar_t *fgetws(wchar_t *,int,FILE *);"
+        "wint_t fputwc(wchar_t,FILE *);int fputws(const wchar_t *,FILE *);"
+        "int fwide(FILE *,int);\n"
+        "wint_t getwc(FILE *);wint_t getwchar(void);wint_t putwc(wchar_t,FILE *);"
+        "wint_t putwchar(wchar_t);wint_t ungetwc(wint_t,FILE *);\n"
+        "size_t wcsftime(wchar_t *,size_t,const wchar_t *,const struct tm *);\n#endif\n";
+    if (equal(name, "wctype.h")) return
+        "#ifndef __ATOM_WCTYPE\n@__ATOM_WCTYPE\n@__STDC_VERSION_WCTYPE_H__ 202311L\n"
+        "typedef unsigned int wint_t;typedef unsigned long wctype_t;"
+        "typedef const int *wctrans_t;\n"
+        "#ifndef WEOF\n@WEOF 0xffffffffu\n#endif\n"
+        "int iswalnum(wint_t);int iswalpha(wint_t);int iswblank(wint_t);"
+        "int iswcntrl(wint_t);int iswdigit(wint_t);int iswgraph(wint_t);\n"
+        "int iswlower(wint_t);int iswprint(wint_t);int iswpunct(wint_t);"
+        "int iswspace(wint_t);int iswupper(wint_t);int iswxdigit(wint_t);\n"
+        "wint_t towlower(wint_t);wint_t towupper(wint_t);"
+        "wctype_t wctype(const char *);int iswctype(wint_t,wctype_t);\n"
+        "wctrans_t wctrans(const char *);wint_t towctrans(wint_t,wctrans_t);\n#endif\n";
     if (equal(name, "limits.h")) return
         "#ifndef __ATOM_LIMITS\n@__ATOM_LIMITS\n@__STDC_VERSION_LIMITS_H__ 202311L\n"
         "@CHAR_BIT 8\n@MB_LEN_MAX 16\n@BITINT_MAXWIDTH __BITINT_MAXWIDTH__\n"
@@ -370,8 +723,12 @@ char *builtin_header(char *name) {
         "~_LEAST8 8\n~_LEAST16 16\n~_LEAST32 32\n~_LEAST64 64\n"
         "~_FAST8 8\n~_FAST16 64\n~_FAST32 64\n~_FAST64 64\n~PTR 64\n~MAX 64\n"
         "@SIZE_MAX UINT64_MAX\n@SIZE_WIDTH 64\n@PTRDIFF_MIN INT64_MIN\n@PTRDIFF_MAX INT64_MAX\n@PTRDIFF_WIDTH 64\n"
-        "@WCHAR_MIN INT32_MIN\n@WCHAR_MAX INT32_MAX\n@WCHAR_WIDTH 32\n"
-        "@WINT_MIN 0U\n@WINT_MAX UINT32_MAX\n@WINT_WIDTH 32\n"
+        "#ifndef WCHAR_MIN\n@WCHAR_MIN (-2147483647-1)\n#endif\n"
+        "#ifndef WCHAR_MAX\n@WCHAR_MAX 2147483647\n#endif\n"
+        "@WCHAR_WIDTH 32\n"
+        "#ifndef WINT_MIN\n@WINT_MIN 0u\n#endif\n"
+        "#ifndef WINT_MAX\n@WINT_MAX 0xffffffffu\n#endif\n"
+        "@WINT_WIDTH 32\n"
         "@SIG_ATOMIC_MIN INT32_MIN\n@SIG_ATOMIC_MAX INT32_MAX\n@SIG_ATOMIC_WIDTH 32\n#endif\n";
     return 0;
 }
@@ -438,17 +795,29 @@ void include_file(char *path) {
     limit = source_size - 1;
 }
 
+long same_token_range(long a, long alen, long b, long blen) {
+    if (alen == blen) {
+        long i = 0;
+        while (i < alen && source[a+i] == source[b+i]) i = i + 1;
+        if (i == alen) return 1;
+    }
+    if (alen && blen && identifier_start_at(a) && identifier_start_at(b)) {
+        if (identifier_scan(a, a + alen) == a + alen &&
+            identifier_scan(b, b + blen) == b + blen)
+            return identifier_equal(a, alen, b, blen);
+    }
+    return 0;
+}
+
 long same_token(long a, long b, long len) {
-    long i = 0;
-    while (i < len && source[a+i] == source[b+i]) i = i + 1;
-    return i == len;
+    return same_token_range(a, len, b, len);
 }
 
 long parameter_index(long id, long name, long len) {
     long i = 0;
     while (i < macro_arity[id] - 1) {
         long at = parameter_base[id] + i;
-        if (len == macro_parameter_len[at] && same_token(name, macro_parameter[at], len))
+        if (identifier_equal(name, len, macro_parameter[at], macro_parameter_len[at]))
             return i;
         i = i + 1;
     }
@@ -473,7 +842,7 @@ void macro_parameters(long id) {
             break;
         }
         long name = cursor;
-        if (!alpha(source[name])) fail("expected macro parameter name");
+        if (!identifier_start_at(name)) fail("expected macro parameter name");
         cursor = identifier_end(name);
         long len = cursor - name;
         if (macro_arity[id] > 127 || parameter_used == 16384)
@@ -562,7 +931,7 @@ void directive(void) {
     } else if (named(p, n, "define")) {
         horizontal_space();
         long name = cursor;
-        if (!alpha(source[name])) fail("expected a macro identifier");
+        if (!identifier_start_at(name)) fail("expected a macro identifier");
         cursor = identifier_end(name);
         long len = cursor - name;
         if (location_macro(name, len)) fail("cannot redefine predefined macro");
@@ -921,19 +1290,191 @@ long real_token(void) {
     return NUM;
 }
 
+void skip_literal_escape(void) {
+    cursor = cursor + 1;
+    if (cursor >= limit) fail("unterminated escape");
+    long c = source[cursor];
+    cursor = cursor + 1;
+    if (c == 92 || c == 34 || c == 39 || c == '?') return;
+    char *escapes = "abtnvfr";
+    long i = 0;
+    while (i < 7) {
+        if (c == escapes[i]) return;
+        i = i + 1;
+    }
+    if (c >= '0' && c <= '7') {
+        long digits = 1;
+        while (digits < 3 && cursor < limit && source[cursor] >= '0' && source[cursor] <= '7') {
+            cursor = cursor + 1;
+            digits = digits + 1;
+        }
+        return;
+    }
+    if (c == 'x' || c == 'o' || c == 'u' || c == 'U' || c == 'N') {
+        if (cursor < limit && source[cursor] == '{') {
+            cursor = cursor + 1;
+            long digits = 0;
+            while (cursor < limit && source[cursor] != '}') {
+                if (source[cursor] == 10) fail("unterminated escape");
+                cursor = cursor + 1;
+                digits = digits + 1;
+            }
+            if (cursor >= limit || !digits) fail("invalid delimited escape");
+            cursor = cursor + 1;
+            return;
+        }
+        if (c == 'x') {
+            long begin = cursor;
+            while (cursor < limit && digit(source[cursor]) < 16) cursor = cursor + 1;
+            if (cursor == begin) fail("expected hexadecimal escape digits");
+            return;
+        }
+        if (c == 'o') fail("expected '{' after \\o");
+        if (c == 'N') fail("unsupported escape");
+        long n = c == 'u' ? 4 : 8;
+        long k = 0;
+        while (k < n) {
+            if (cursor >= limit || digit(source[cursor]) >= 16)
+                fail("expected hexadecimal escape digits");
+            cursor = cursor + 1;
+            k = k + 1;
+        }
+        return;
+    }
+    fail("unsupported escape");
+}
+
+long scan_string_constant(long enc, long quote) {
+    literal_encoding = enc;
+    while (cursor < limit && source[cursor] != quote && source[cursor] != 10) {
+        if (source[cursor] == 92) skip_literal_escape();
+        else cursor = cursor + 1;
+    }
+    if (cursor >= limit || source[cursor] != quote) fail("unterminated string literal");
+    cursor = cursor + 1;
+    return STR;
+}
+
+long scan_char_constant(long enc, long quote) {
+    long p = cursor;
+    if (p >= limit || source[p] == quote || source[p] == 10) fail("expected a character");
+    long count = 0;
+    long nb = 0;
+    unsigned long packed = 0;
+    long value = 0;
+    while (p < limit && source[p] != quote) {
+        if (source[p] == 10) fail("unterminated character literal");
+        long cpflag = 0;
+        long v = literal_element(&p, limit, &cpflag);
+        if (enc == 0) {
+            unsigned char buf[4];
+            long cb = 0;
+            if (cpflag) cb = encode_utf8(v, buf);
+            else {
+                if (v > 255) fail("escape exceeds byte range");
+                buf[0] = (unsigned char)v;
+                cb = 1;
+            }
+            long k = 0;
+            while (k < cb) {
+                if (nb >= 4) fail("character constant too long");
+                packed = (packed << 8) | (unsigned long)buf[k];
+                nb = nb + 1;
+                k = k + 1;
+            }
+        } else {
+            if (count) fail("character not encodable in a single code unit");
+            if (enc == 1) {
+                if (cpflag) {
+                    unsigned char buf[4];
+                    long cb = encode_utf8(v, buf);
+                    if (cb != 1) fail("character not encodable in a single code unit");
+                    value = buf[0];
+                } else {
+                    if (v > 255) fail("escape exceeds character range");
+                    value = v;
+                }
+            } else if (enc == 2) {
+                if (cpflag) {
+                    if (v > 0xFFFF) fail("character not encodable in a single code unit");
+                    value = v;
+                } else {
+                    if (v > 0xFFFF) fail("escape exceeds character range");
+                    value = v;
+                }
+            } else {
+                if (cpflag) {
+                    if (v > 0x10FFFF) fail("character not encodable in a single code unit");
+                    value = v;
+                } else {
+                    if ((unsigned long)v > 0xFFFFFFFFul) fail("escape exceeds character range");
+                    value = v & 0xFFFFFFFFul;
+                }
+            }
+            count = count + 1;
+        }
+    }
+    if (p >= limit || source[p] != quote) fail("unterminated character literal");
+    if (enc == 0) {
+        if (!nb) fail("expected a character");
+        if (nb == 1) {
+            long b = (long)(packed & 255);
+            value = b > 127 ? b - 256 : b;
+        } else value = (long)(int)(unsigned int)packed;
+        literal_type = TY_INT;
+    } else if (enc == 1) literal_type = TY_UCHAR;
+    else if (enc == 2) literal_type = TY_USHORT;
+    else if (enc == 3) literal_type = TY_UINT;
+    else {
+        literal_type = TY_INT;
+        value = (long)(int)(unsigned int)value;
+    }
+    number = value;
+    cursor = p + 1;
+    literal_encoding = enc;
+    return NUM;
+}
+
 long scan(void) {
     space();
     token_line = current_line();
     input_line = token_line;
     start = cursor;
+    literal_encoding = 0;
     if (cursor >= limit) return 0;
-    long c = source[cursor];
-    cursor = cursor + 1;
-    if (alpha(c)) {
-        while (alpha(source[cursor]) ||
-               (source[cursor] >= '0' && source[cursor] <= '9')) cursor = cursor + 1;
+    unsigned long c0 = (unsigned char)source[cursor];
+    long enc = 0;
+    long plen = 0;
+    if (c0 == 'u' && source[cursor + 1] == '8' &&
+        (source[cursor + 2] == 34 || source[cursor + 2] == 39)) {
+        enc = 1;
+        plen = 2;
+    } else if ((c0 == 'u' || c0 == 'U' || c0 == 'L') &&
+               (source[cursor + 1] == 34 || source[cursor + 1] == 39)) {
+        enc = c0 == 'u' ? 2 : c0 == 'U' ? 3 : 4;
+        plen = 1;
+    }
+    if (enc) {
+        cursor = cursor + plen;
+        long quote = source[cursor];
+        cursor = cursor + 1;
+        if (quote == 39) return scan_char_constant(enc, quote);
+        return scan_string_constant(enc, quote);
+    }
+    if (c0 == 39) {
+        cursor = cursor + 1;
+        return scan_char_constant(0, 39);
+    }
+    if (c0 == 34) {
+        cursor = cursor + 1;
+        return scan_string_constant(0, 34);
+    }
+    if (identifier_start_at(cursor)) {
+        cursor = identifier_scan(cursor, limit);
         return ID;
     }
+    long c = (long)c0;
+    cursor = cursor + 1;
     if ((c >= '0' && c <= '9') || (c == '.' && digit(source[cursor]) < 10)) {
         if (real_token()) return NUM;
         long base = 10;
@@ -983,7 +1524,7 @@ long scan(void) {
             uns = 1;
             cursor = cursor + 1;
         }
-        if (alpha(source[cursor]) || (source[cursor] >= '0' && source[cursor] <= '9'))
+        if (identifier_start_at(cursor) || (source[cursor] >= '0' && source[cursor] <= '9'))
             fail("unsupported integer literal");
         if (!uns && base == 10 && value > 9223372036854775807ul)
             fail("decimal literal too large for a signed integer");
@@ -1006,23 +1547,6 @@ long scan(void) {
         else literal_type = TY_LONG;
         number = (long)value;
         return NUM;
-    }
-    if (c == 39) {
-        literal_type = TY_INT;
-        if (cursor >= limit || source[cursor] == 39 || source[cursor] == 10)
-            fail("expected a character");
-        number = (char)escape(&cursor);
-        if (cursor >= limit || source[cursor] != 39) fail("unterminated character literal");
-        cursor = cursor + 1;
-        return NUM;
-    }
-    if (c == 34) {
-        while (cursor < limit && source[cursor] != 34 && source[cursor] != 10) {
-            escape(&cursor);
-        }
-        if (cursor >= limit || source[cursor] != 34) fail("unterminated string literal");
-        cursor = cursor + 1;
-        return STR;
     }
     long b = source[cursor];
     if (c == '.' && b == '.' && source[cursor+1] == '.') {
@@ -1059,7 +1583,7 @@ long scan(void) {
 void scan_expanded(void);
 
 long have_lookahead;
-long lookahead_fields[9];
+long lookahead_fields[10];
 
 void token_fields(long *fields, long restore) {
     if (restore) {
@@ -1072,6 +1596,7 @@ void token_fields(long *fields, long restore) {
         ext_sign_exp = fields[6];
         decimal_hi = fields[7];
         decimal_lo = fields[8];
+        literal_encoding = fields[9];
     } else {
         fields[0] = token;
         fields[1] = start;
@@ -1082,6 +1607,7 @@ void token_fields(long *fields, long restore) {
         fields[6] = ext_sign_exp;
         fields[7] = decimal_hi;
         fields[8] = decimal_lo;
+        fields[9] = literal_encoding;
     }
 }
 
@@ -1105,7 +1631,7 @@ void next(void) {
 
 long peek_token(void) {
     if (!have_lookahead) {
-        long saved[9];
+        long saved[10];
         token_fields(saved, 0);
         next();
         token_fields(lookahead_fields, 0);
