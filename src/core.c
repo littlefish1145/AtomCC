@@ -281,3 +281,11 @@ void unpack_text(char *out, const unsigned char *text, long size) {
         }
     }
 }
+
+#include "frontend_diagnostics.h"
+
+void fail_frontend(long offset) {
+    char text[FRONTEND_DIAGNOSTICS_SIZE];
+    unpack_text(text, frontend_diagnostics_packed, sizeof(text));
+    fail(text + offset);
+}

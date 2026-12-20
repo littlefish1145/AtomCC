@@ -25,7 +25,7 @@ long pp_skip(long p, long end) {
         } else if (p + 1 < end && source[p] == '/' && source[p+1] == '*') {
             p = p + 2;
             while (p + 1 < end && (source[p] != '*' || source[p+1] != '/')) p = p + 1;
-            if (p + 1 >= end) fail("unterminated comment in macro");
+            if (p + 1 >= end) fail_frontend(DIAG_UNTERMINATED_COMMENT_IN_MACRO);
             p = p + 2;
         } else break;
     }
@@ -53,7 +53,7 @@ long pp_token_end(char *buf, long p, long end) {
             if (buf[p] == 92) p = p + 1;
             p = p + 1;
         }
-        if (p >= end || buf[p] != quote) fail("unterminated macro literal");
+        if (p >= end || buf[p] != quote) fail_frontend(DIAG_UNTERMINATED_MACRO_LITERAL);
         return p + 1;
     }
     if (pp_digit(c) || (c == '.' && pp_digit(b))) {
@@ -151,7 +151,7 @@ long identical_macro(long a, long b) {
 }
 
 void pp_char(long c) {
-    if (pp_size >= 1048576) fail("macro expansion buffer exhausted");
+    if (pp_size >= 1048576) fail_frontend(DIAG_MACRO_EXPANSION_BUFFER_EXHAUSTED);
     pp_buffer[pp_size] = c;
     set_pp_flags(buffer_flags, pp_size, 0);
     pp_size = pp_size + 1;
@@ -171,7 +171,7 @@ void pp_copy(long begin, long end) {
 }
 
 long pp_source(char *buffer, long begin, long end) {
-    if (end - begin >= SOURCE_CAPACITY - source_size) fail("macro expansion capacity exceeded");
+    if (end - begin >= SOURCE_CAPACITY - source_size) fail_frontend(DIAG_MACRO_EXPANSION_CAPACITY_EXCEEDED);
     long at = source_size;
     while (begin < end) {
         if (buffer == pp_buffer) set_pp_flags(source_flags, source_size, pp_flags(buffer_flags, begin));
@@ -198,7 +198,7 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
 
     long done = 0;
     while (!done) {
-        if (count >= fixed + variadic) fail("wrong number of macro arguments");
+        if (count >= fixed + variadic) fail_frontend(DIAG_WRONG_NUMBER_OF_MACRO_ARGUMENTS);
         while (previous < p) {
             if (source[previous] == 10) line = line + 1;
             previous = previous + 1;
@@ -223,7 +223,7 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
         done = source[p] == ')';
         p = p + 1;
     }
-    if (count < fixed) fail("wrong number of macro arguments");
+    if (count < fixed) fail_frontend(DIAG_WRONG_NUMBER_OF_MACRO_ARGUMENTS);
     if (variadic && count == fixed) {
         args[count].line = line;
         args[count].begin = p - 1;
@@ -235,7 +235,7 @@ long read_macro_arguments(long id, long opening, struct MacroArg *args) {
 
 void expand_argument(struct MacroArg *arg) {
     if (arg->expanded_begin >= 0) return;
-    if (prescan_depth >= 128) fail("macro argument expansion depth exceeded");
+    if (prescan_depth >= 128) fail_frontend(DIAG_MACRO_ARGUMENT_EXPANSION_DEPTH_EXCEEDED);
     long save_cursor = cursor;
     long save_limit = limit;
     long save_floor = macro_floor;
@@ -306,37 +306,37 @@ void validate_replacement(long id) {
         long next = pp_token_end(source, p, end);
         long after = pp_skip(next, end);
         if (paste_marker(p, end)) {
-            if (!operand || paste || after == end) fail("misplaced macro token paste");
+            if (!operand || paste || after == end) fail_frontend(DIAG_MISPLACED_MACRO_TOKEN_PASTE);
             paste = 1;
             p = after;
             continue;
         }
         if (named(p, next - p, "__VA_OPT__")) {
-            if (!macro_variadic[id] || optional) fail("invalid __VA_OPT__");
-            if (after == end || source[after] != '(') fail("expected '(' after __VA_OPT__");
+            if (!macro_variadic[id] || optional) fail_frontend(DIAG_INVALID_VA_OPT);
+            if (after == end || source[after] != '(') fail_frontend(DIAG_EXPECTED_OPEN_PAREN_AFTER_VA_OPT);
             optional = 1;
             operand = paste = 0;
             p = pp_skip(after + 1, end);
             continue;
         }
         if (named(p, next - p, "__VA_ARGS__") && !macro_variadic[id])
-            fail("__VA_ARGS__ requires a variadic macro");
+            fail_frontend(DIAG_VA_ARGS_REQUIRES_A_VARIADIC_MACRO);
         if (optional && source[p] == '(') optional = optional + 1;
         if (optional && source[p] == ')') {
             optional = optional - 1;
-            if (!optional && paste) fail("misplaced macro token paste");
+            if (!optional && paste) fail_frontend(DIAG_MISPLACED_MACRO_TOKEN_PASTE);
         }
         if (source[p] == '#' && macro_arity[id]) {
-            if (after == end || !identifier_start_at(after)) fail("expected macro parameter after #");
+            if (after == end || !identifier_start_at(after)) fail_frontend(DIAG_EXPECTED_MACRO_PARAMETER_AFTER_HASH);
             long len = pp_token_end(source, after, end) - after;
             if (parameter_index(id, after, len) < 0 && !named(after, len, "__VA_OPT__"))
-                fail("expected macro parameter after #");
+                fail_frontend(DIAG_EXPECTED_MACRO_PARAMETER_AFTER_HASH);
         }
         operand = 1;
         paste = 0;
         p = after;
     }
-    if (optional) fail("unterminated __VA_OPT__");
+    if (optional) fail_frontend(DIAG_UNTERMINATED_VA_OPT);
 }
 
 long emit_operand(long from, long end, long output, long paste, long prior, long gap) {
@@ -347,7 +347,7 @@ long emit_operand(long from, long end, long output, long paste, long prior, long
         if (paste && prior >= 0) {
             pp_copy(p, next);
             if (pp_token_end(pp_buffer, prior, pp_size) != pp_size)
-                fail("token paste does not form one preprocessing token");
+                fail_frontend(DIAG_TOKEN_PASTE_DOES_NOT_FORM_ONE_PREPROCESSING_TOKEN);
             set_pp_flags(buffer_flags, prior, 0);
             last = prior;
         } else {
@@ -370,7 +370,7 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
     p = pp_skip(p, end);
     while (p < end) {
         if (paste_marker(p, end)) {
-            if (!have_operand || paste) fail("misplaced macro token paste");
+            if (!have_operand || paste) fail_frontend(DIAG_MISPLACED_MACRO_TOKEN_PASTE);
             paste = 1;
             p = pp_skip(p + 2, end);
             continue;
@@ -436,7 +436,7 @@ long render_macro(long id, struct MacroArg *args, long p, long end, long output)
         p = pp_skip(next, end);
         gap = p > next && !(pp_flags(source_flags, next) & 1);
     }
-    if (paste) fail("misplaced macro token paste");
+    if (paste) fail_frontend(DIAG_MISPLACED_MACRO_TOKEN_PASTE);
     return prior;
 }
 
@@ -478,7 +478,7 @@ void spanning_arguments(long id, long opening, struct MacroArg *args) {
             cursor = cursor + 1;
         }
         if (!depth) break;
-        if (macro_depth == macro_floor) fail("unterminated macro argument list");
+        if (macro_depth == macro_floor) fail_frontend(DIAG_UNTERMINATED_MACRO_ARGUMENT_LIST);
         pop_macro();
         pp_separator(0);
         p = cursor;
@@ -492,7 +492,7 @@ void spanning_arguments(long id, long opening, struct MacroArg *args) {
     scan_line = invocation;
     if (macro_depth == macro_floor) scan_line = scan_line - splices_before(joined);
     limit = source_size - 1;
-    if (read_macro_arguments(id, joined, args) < 0) fail("unterminated macro argument list");
+    if (read_macro_arguments(id, joined, args) < 0) fail_frontend(DIAG_UNTERMINATED_MACRO_ARGUMENT_LIST);
     cursor = resume;
     scan_line = line;
     limit = outer;
@@ -516,7 +516,7 @@ long substitute(long id, long opening) {
 }
 
 void push_macro(long id, long begin, long end) {
-    if (macro_depth >= 128) fail("macro expansion depth exceeded");
+    if (macro_depth >= 128) fail_frontend(DIAG_MACRO_EXPANSION_DEPTH_EXCEEDED);
     macro_active[id] = 1;
     macro_stack[macro_depth] = id;
     macro_line[macro_depth] = scan_line;
@@ -574,17 +574,17 @@ void scan_expanded(void) {
         length = cursor - start;
         if (token != ID) return;
         if (word("_Pragma")) {
-            if (pragma_depth == 128) fail("excessive _Pragma nesting");
+            if (pragma_depth == 128) fail_frontend(DIAG_EXCESSIVE_PRAGMA_NESTING);
             pragma_depth = pragma_depth + 1;
             scan_expanded();
-            if (token != '(') fail("expected '(' after _Pragma");
+            if (token != '(') fail_frontend(DIAG_EXPECTED_OPEN_PAREN_AFTER_PRAGMA);
             scan_expanded();
-            if (token != STR) fail("expected a string literal in _Pragma");
+            if (token != STR) fail_frontend(DIAG_EXPECTED_A_STRING_LITERAL_IN_PRAGMA);
             long body = start;
             while (body < start + length && source[body] != '"') body = body + 1;
             check_pragma(body + 1, start + length - 1);
             scan_expanded();
-            if (token != ')') fail("expected ')' after _Pragma");
+            if (token != ')') fail_frontend(DIAG_EXPECTED_CLOSE_PAREN_AFTER_PRAGMA);
             pragma_depth = pragma_depth - 1;
             continue;
         }
@@ -630,7 +630,7 @@ long pp_expr(long min, long evaluate);
 long pp_sequence(long evaluate) {
     long value = pp_expr(2, evaluate);
     while (token == ',') {
-        if (evaluate) fail("evaluated comma operator in #if");
+        if (evaluate) fail_frontend(DIAG_EVALUATED_COMMA_OPERATOR_IN_HASH_IF);
         scan_expanded();
         value = pp_expr(2, 0);
     }
@@ -670,14 +670,14 @@ long pp_expr(long min, long evaluate) {
         long feature = word("__has_feature") || word("__has_extension");
         long identifier = word("__is_identifier");
         scan_expanded();
-        if (token != '(') fail("expected '(' in feature probe");
+        if (token != '(') fail_frontend(DIAG_EXPECTED_OPEN_PAREN_IN_FEATURE_PROBE);
         scan_expanded();
         if (attribute) {
             if (attribute_kind()) a = 202311;
             scan_expanded();
             if (token == ':') {
                 scan_expanded();
-                if (token != ':') fail("expected attribute namespace separator");
+                if (token != ':') fail_frontend(DIAG_EXPECTED_ATTRIBUTE_NAMESPACE_SEPARATOR);
                 scan_expanded();
                 attribute_kind();
                 scan_expanded();
@@ -699,16 +699,16 @@ long pp_expr(long min, long evaluate) {
             scan_expanded();
         }
         pp_unsigned = 0;
-        if (token != ')') fail("expected ')' in feature probe");
+        if (token != ')') fail_frontend(DIAG_EXPECTED_CLOSE_PAREN_IN_FEATURE_PROBE);
         scan_expanded();
     } else if (word("defined")) {
         long t = scan();
         long parens = t == '(';
         if (parens) t = scan();
-        if (t != ID) fail("expected a macro identifier");
+        if (t != ID) fail_frontend(DIAG_EXPECTED_A_MACRO_IDENTIFIER);
         a = macro_lookup(start, cursor - start) || probe_name(start, cursor - start) ||
             location_macro(start, cursor - start);
-        if (parens && scan() != ')') fail("expected ')' after defined");
+        if (parens && scan() != ')') fail_frontend(DIAG_EXPECTED_CLOSE_PAREN_AFTER_DEFINED);
         scan_expanded();
     } else if (op == NUM || op == ID) {
         if (op == NUM) {
@@ -720,13 +720,13 @@ long pp_expr(long min, long evaluate) {
         scan_expanded();
         if (op == '(') {
             a = pp_sequence(evaluate);
-            if (token != ')') fail("expected ')' in #if");
+            if (token != ')') fail_frontend(DIAG_EXPECTED_CLOSE_PAREN_IN_HASH_IF);
             scan_expanded();
         } else if (op == '+' || op == '-' || op == '!' || op == '~') {
             a = pp_expr(13, evaluate);
             if (op == '-') {
                 if (evaluate && !pp_unsigned && (unsigned long)a == (1ul << 63))
-                    fail("invalid arithmetic in #if");
+                    fail_frontend(DIAG_INVALID_ARITHMETIC_IN_HASH_IF);
                 a = 0ul - a;
             }
             if (op == '~') a = ~a;
@@ -734,7 +734,7 @@ long pp_expr(long min, long evaluate) {
                 a = !a;
                 pp_unsigned = 0;
             }
-        } else fail("expected expression in #if");
+        } else fail_frontend(DIAG_EXPECTED_EXPRESSION_IN_HASH_IF);
     }
     while (precedence(token) >= min) {
         op = token;
@@ -744,7 +744,7 @@ long pp_expr(long min, long evaluate) {
         if (op == '?') {
             long yes = pp_sequence(evaluate && a);
             uns = pp_unsigned;
-            if (token != ':') fail("expected ':' in #if");
+            if (token != ':') fail_frontend(DIAG_EXPECTED_COLON_IN_HASH_IF);
             scan_expanded();
             long no = pp_expr(2, evaluate && !a);
             a = a ? yes : no;
@@ -757,7 +757,7 @@ long pp_expr(long min, long evaluate) {
             if (op == AND) a = a && b;
             else if (op == OR) a = a || b;
             else if (run && !fold_binary(op, a, b, uns ? TY_ULONG : TY_LONG, &a))
-                fail("invalid arithmetic in #if");
+                fail_frontend(DIAG_INVALID_ARITHMETIC_IN_HASH_IF);
         }
     }
     ascend();
@@ -779,10 +779,10 @@ void line_directive(void) {
     in_line_directive = 1;
     long end = directive_begin();
     in_line_directive = 0;
-    if (token != NUM || number < 1 || number > 2147483647) fail("invalid #line number");
+    if (token != NUM || number < 1 || number > 2147483647) fail_frontend(DIAG_INVALID_HASH_LINE_NUMBER);
     long i = 0;
     while (i < length) {
-        if (!pp_digit(source[start + i])) fail("invalid #line number");
+        if (!pp_digit(source[start + i])) fail_frontend(DIAG_INVALID_HASH_LINE_NUMBER);
         i = i + 1;
     }
     long line = number;
@@ -793,14 +793,14 @@ void line_directive(void) {
         long saved = pp_size;
         while (p < start + length - 1) {
             long c = escape(&p);
-            if (!c) fail("null character in #line filename");
+            if (!c) fail_frontend(DIAG_NULL_CHARACTER_IN_HASH_LINE_FILENAME);
             pp_char(c);
         }
         name = source + pp_source(pp_buffer, saved, pp_size);
         pp_size = saved;
         scan_expanded();
     }
-    if (token) fail("unexpected text after #line");
+    if (token) fail_frontend(DIAG_UNEXPECTED_TEXT_AFTER_HASH_LINE);
     prescan_depth = 0;
     limit = end;
     input_name = name;
@@ -811,7 +811,7 @@ long condition_value(void) {
     in_condition = 1;
     long end = directive_begin();
     long selected = pp_expr(2, 1);
-    if (token) fail("unexpected token in #if");
+    if (token) fail_frontend(DIAG_UNEXPECTED_TOKEN_IN_HASH_IF);
     prescan_depth = 0;
     in_condition = 0;
     limit = end;
@@ -832,10 +832,10 @@ long resource(char *path, long kind, long probe, long run) {
     if (angle) {
         name = cursor;
         while (cursor < limit && source[cursor] != '>') cursor = cursor + 1;
-        if (cursor == limit) fail("unterminated header name");
+        if (cursor == limit) fail_frontend(DIAG_UNTERMINATED_HEADER_NAME);
         len = cursor - name;
         cursor = cursor + 1;
-    } else if (token != STR) fail("expected a header name");
+    } else if (token != STR) fail_frontend(DIAG_EXPECTED_A_HEADER_NAME);
     long part[4] = {0};
     long size[4];
     long cap = 9223372036854775807;
@@ -845,15 +845,15 @@ long resource(char *path, long kind, long probe, long run) {
         if (word("prefix") || word("__prefix__")) k = 1;
         else if (word("suffix") || word("__suffix__")) k = 2;
         else if (word("if_empty") || word("__if_empty__")) k = 3;
-        else if (!word("limit") && !word("__limit__")) fail("unknown embed parameter");
-        if (part[k]) fail("duplicate embed parameter");
+        else if (!word("limit") && !word("__limit__")) fail_frontend(DIAG_UNKNOWN_EMBED_PARAMETER);
+        if (part[k]) fail_frontend(DIAG_DUPLICATE_EMBED_PARAMETER);
         scan_expanded();
-        if (token != '(') fail("expected '(' in embed parameter");
+        if (token != '(') fail_frontend(DIAG_EXPECTED_OPEN_PAREN_IN_EMBED_PARAMETER);
         scan_expanded();
         if (!k) {
             part[0] = 1;
             cap = pp_expr(2, run);
-            if (cap < 0 || token != ')') fail("invalid embed limit");
+            if (cap < 0 || token != ')') fail_frontend(DIAG_INVALID_EMBED_LIMIT);
         } else {
             long depth = 1;
             while (token) {
@@ -864,7 +864,7 @@ long resource(char *path, long kind, long probe, long run) {
                 pp_char(' ');
                 scan_expanded();
             }
-            if (!token) fail("unterminated embed parameter");
+            if (!token) fail_frontend(DIAG_UNTERMINATED_EMBED_PARAMETER);
             part[k] = pp_source(pp_buffer, 0, pp_size);
             size[k] = pp_size;
             pp_size = 0;
@@ -880,7 +880,7 @@ long resource(char *path, long kind, long probe, long run) {
     long fd = syscall(2, path, 2048, 0);
     if (fd < 0) {
         if (probe) return 0;
-        fail("cannot open embed input");
+        fail_frontend(DIAG_CANNOT_OPEN_EMBED_INPUT);
     }
     if (!probe) track_input(fd);
     char buf[4096];
@@ -888,7 +888,7 @@ long resource(char *path, long kind, long probe, long run) {
     if (probe && cap) cap = 1;
     while (cap) {
         long n = syscall(0, fd, buf, cap < 4096 ? cap : 4096);
-        if (n < 0 && !probe) fail("cannot read embed input");
+        if (n < 0 && !probe) fail_frontend(DIAG_CANNOT_READ_EMBED_INPUT);
         if (n <= 0) {
             if (n < 0) found = -1;
             break;
@@ -918,11 +918,11 @@ long resource(char *path, long kind, long probe, long run) {
 }
 
 void file_directive(long kind) {
-    if (include_depth >= 32) fail("include nesting exceeds 32 files");
+    if (include_depth >= 32) fail_frontend(DIAG_INCLUDE_NESTING_EXCEEDS_32_FILES);
     char *path = include_paths + include_depth * 4096;
     long end = directive_begin();
     resource(path, kind, 0, 1);
-    if (token) fail("unexpected text after include path");
+    if (token) fail_frontend(DIAG_UNEXPECTED_TEXT_AFTER_INCLUDE_PATH);
     prescan_depth = 0;
     limit = end;
     if (kind == 1) {

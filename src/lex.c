@@ -51,14 +51,14 @@ long escape(long *pos) {
         long value = 0;
         while (digit(source[*pos]) < base && (base == 16 || *pos < begin + 3)) {
             value = value * base + digit(source[*pos]);
-            if (value > 255) fail("escape exceeds byte range");
+            if (value > 255) fail_frontend(DIAG_ESCAPE_EXCEEDS_BYTE_RANGE);
             *pos = *pos + 1;
         }
-        if (*pos == begin) fail("expected hexadecimal escape digits");
+        if (*pos == begin) fail_frontend(DIAG_EXPECTED_HEXADECIMAL_ESCAPE_DIGITS);
         return value;
     }
     if (c == 92 || c == 34 || c == 39 || c == '?') return c;
-    fail("unsupported escape");
+    fail_frontend(DIAG_UNSUPPORTED_ESCAPE);
     return 0;
 }
 
@@ -81,24 +81,24 @@ long utf8_decode(long *pos) {
     } else if ((c & 0xF8) == 0xF0) {
         extra = 3;
         cp = c & 0x07;
-    } else fail("invalid UTF-8 sequence");
+    } else fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
     long i = 0;
     while (i < extra) {
         unsigned long d = (unsigned char)source[p + 1 + i];
-        if ((d & 0xC0) != 0x80) fail("invalid UTF-8 sequence");
+        if ((d & 0xC0) != 0x80) fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
         cp = (cp << 6) | (d & 0x3F);
         i = i + 1;
     }
     if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
         (extra == 3 && cp < 0x10000) || cp > 0x10FFFF ||
         (cp >= 0xD800 && cp <= 0xDFFF))
-        fail("invalid UTF-8 sequence");
+        fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
     *pos = p + 1 + extra;
     return (long)cp;
 }
 
 long encode_utf8(long cp, unsigned char *out) {
-    if (cp < 0) fail("invalid character encoding");
+    if (cp < 0) fail_frontend(DIAG_INVALID_CHARACTER_ENCODING);
     if (cp < 0x80) {
         out[0] = (unsigned char)cp;
         return 1;
@@ -109,13 +109,13 @@ long encode_utf8(long cp, unsigned char *out) {
         return 2;
     }
     if (cp < 0x10000) {
-        if (cp >= 0xD800 && cp <= 0xDFFF) fail("invalid character encoding");
+        if (cp >= 0xD800 && cp <= 0xDFFF) fail_frontend(DIAG_INVALID_CHARACTER_ENCODING);
         out[0] = (unsigned char)(0xE0 | (cp >> 12));
         out[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
         out[2] = (unsigned char)(0x80 | (cp & 0x3F));
         return 3;
     }
-    if (cp > 0x10FFFF) fail("invalid character encoding");
+    if (cp > 0x10FFFF) fail_frontend(DIAG_INVALID_CHARACTER_ENCODING);
     out[0] = (unsigned char)(0xF0 | (cp >> 18));
     out[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
     out[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
@@ -126,7 +126,7 @@ long encode_utf8(long cp, unsigned char *out) {
 long parse_ucn(long *pos) {
     long p = *pos;
     if (source[p] != 92 || (source[p + 1] != 'u' && source[p + 1] != 'U'))
-        fail("invalid universal character name");
+        fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
     long kind = source[p + 1];
     p = p + 2;
     unsigned long v = 0;
@@ -135,27 +135,27 @@ long parse_ucn(long *pos) {
         long digits = 0;
         while (source[p] && source[p] != '}') {
             long d = digit(source[p]);
-            if (d >= 16) fail("invalid universal character name");
+            if (d >= 16) fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
             v = v * 16 + (unsigned long)d;
-            if (v > 0x10FFFF) fail("universal character name out of range");
+            if (v > 0x10FFFF) fail_frontend(DIAG_UNIVERSAL_CHARACTER_NAME_OUT_OF_RANGE);
             p = p + 1;
             digits = digits + 1;
         }
-        if (!digits || source[p] != '}') fail("invalid universal character name");
+        if (!digits || source[p] != '}') fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
         p = p + 1;
     } else {
         long n = kind == 'u' ? 4 : 8;
         long i = 0;
         while (i < n) {
             long d = digit(source[p]);
-            if (d >= 16) fail("invalid universal character name");
+            if (d >= 16) fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
             v = v * 16 + (unsigned long)d;
             p = p + 1;
             i = i + 1;
         }
     }
     if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
-        fail("invalid universal character name");
+        fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
     *pos = p;
     return (long)v;
 }
@@ -247,18 +247,18 @@ long identifier_scan(long p, long end) {
         } else if (cp >= 128) {
             q = p;
             cp = utf8_decode(&q);
-            if (q > end) fail("invalid UTF-8 sequence");
+            if (q > end) fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
         } else if (cp == 92 && q < end && (source[q] == 'u' || source[q] == 'U')) {
             q = p;
             cp = parse_ucn(&q);
-            if (q > end) fail("invalid universal character name");
+            if (q > end) fail_frontend(DIAG_INVALID_UNIVERSAL_CHARACTER_NAME);
         } else break;
         long flags = unicode_flags(cp);
-        if (!(flags & (first ? 1 : 2))) fail("invalid Unicode identifier character");
+        if (!(flags & (first ? 1 : 2))) fail_frontend(DIAG_INVALID_UNICODE_IDENTIFIER_CHARACTER);
         long ccc = flags >> 3;
         if ((flags & 4) || (ccc && last_ccc > ccc) ||
             (starter >= 0 && (!last_ccc || last_ccc < ccc) && unicode_composes(starter, cp)))
-            fail("identifier is not in Unicode NFC");
+            fail_frontend(DIAG_IDENTIFIER_IS_NOT_IN_UNICODE_NFC);
         if (!ccc) starter = cp;
         last_ccc = ccc;
         first = 0;
@@ -283,7 +283,7 @@ long identifier_next(long *pos, long end, unsigned long *cp) {
     } else if (c >= 128) {
         long q = p;
         *cp = (unsigned long)utf8_decode(&q);
-        if (q > end) fail("invalid UTF-8 sequence");
+        if (q > end) fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
         p = q;
     } else {
         *cp = c;
@@ -315,7 +315,7 @@ long identifier_equal(long p, long plen, long q, long qlen) {
  * UTF-8 and universal names from byte-oriented numeric escapes. */
 long literal_element(long *pos, long end, long *codepoint) {
     long p = *pos;
-    if (p >= end) fail("expected a character");
+    if (p >= end) fail_frontend(DIAG_EXPECTED_A_CHARACTER);
     unsigned long raw = (unsigned char)source[p];
     if (raw != 92) {
         if (raw < 128) {
@@ -325,13 +325,13 @@ long literal_element(long *pos, long end, long *codepoint) {
         }
         long q = p;
         long cp = utf8_decode(&q);
-        if (q > end) fail("invalid UTF-8 sequence");
+        if (q > end) fail_frontend(DIAG_INVALID_UTF_8_SEQUENCE);
         *pos = q;
         *codepoint = 1;
         return cp;
     }
     p = p + 1;
-    if (p >= end) fail("unterminated escape");
+    if (p >= end) fail_frontend(DIAG_UNTERMINATED_ESCAPE);
     long c = source[p];
     p = p + 1;
     char *escapes = "abtnvfr";
@@ -353,8 +353,8 @@ long literal_element(long *pos, long end, long *codepoint) {
     }
     if (c == 'N') {
         if (p < end && source[p] == '{')
-            fail("named universal character escapes are not supported");
-        fail("unsupported escape");
+            fail_frontend(DIAG_NAMED_UNIVERSAL_CHARACTER_ESCAPES_ARE_NOT_SUPPORTED);
+        fail_frontend(DIAG_UNSUPPORTED_ESCAPE);
     }
     if (c == 'x' || c == 'o') {
         long base = c == 'x' ? 16 : 8;
@@ -364,23 +364,23 @@ long literal_element(long *pos, long end, long *codepoint) {
             long digits = 0;
             while (p < end && source[p] != '}') {
                 long d = digit(source[p]);
-                if (d >= base) fail("invalid escape digit");
-                if (v > 0xFFFFFFFFul / (unsigned long)base) fail("escape exceeds character range");
+                if (d >= base) fail_frontend(DIAG_INVALID_ESCAPE_DIGIT);
+                if (v > 0xFFFFFFFFul / (unsigned long)base) fail_frontend(DIAG_ESCAPE_EXCEEDS_CHARACTER_RANGE);
                 v = v * (unsigned long)base + (unsigned long)d;
                 p = p + 1;
                 digits = digits + 1;
             }
-            if (!digits || p >= end || source[p] != '}') fail("invalid delimited escape");
+            if (!digits || p >= end || source[p] != '}') fail_frontend(DIAG_INVALID_DELIMITED_ESCAPE);
             p = p + 1;
         } else if (c == 'x') {
             long begin = p;
             while (p < end && digit(source[p]) < 16) {
                 long d = digit(source[p]);
-                if (v > 0xFFFFFFFFul / 16) fail("escape exceeds character range");
+                if (v > 0xFFFFFFFFul / 16) fail_frontend(DIAG_ESCAPE_EXCEEDS_CHARACTER_RANGE);
                 v = v * 16 + (unsigned long)d;
                 p = p + 1;
             }
-            if (p == begin) fail("expected hexadecimal escape digits");
+            if (p == begin) fail_frontend(DIAG_EXPECTED_HEXADECIMAL_ESCAPE_DIGITS);
         } else fail("expected '{' after \\o");
         *pos = p;
         *codepoint = 0;
@@ -403,7 +403,7 @@ long literal_element(long *pos, long end, long *codepoint) {
         *codepoint = 0;
         return c;
     }
-    fail("unsupported escape");
+    fail_frontend(DIAG_UNSUPPORTED_ESCAPE);
     return 0;
 }
 
@@ -494,7 +494,7 @@ long location_macro(long p, long n) {
 long macro_operand(void) {
     horizontal_space();
     long pos = cursor;
-    if (!identifier_start_at(pos)) fail("expected a macro identifier");
+    if (!identifier_start_at(pos)) fail_frontend(DIAG_EXPECTED_A_MACRO_IDENTIFIER);
     cursor = identifier_end(pos);
     if (probe_name(pos, cursor - pos) || location_macro(pos, cursor - pos)) return -1;
     return macro_lookup(pos, cursor - pos);
@@ -506,7 +506,7 @@ void directive_end(void) {
     if (source[cursor] == '/' && source[cursor+1] == '/') {
         while (cursor < limit && source[cursor] != 10) cursor = cursor + 1;
     }
-    if (cursor < limit && source[cursor] != 10) fail("unexpected text after directive");
+    if (cursor < limit && source[cursor] != 10) fail_frontend(DIAG_UNEXPECTED_TEXT_AFTER_DIRECTIVE);
 }
 
 void directive_skip(void) {
@@ -540,7 +540,7 @@ char system_paths[4][4096];
 
 long append_path(char *out, long n, char *part) {
     while (*part) {
-        if (n == 4095) fail("include path is too long");
+        if (n == 4095) fail_frontend(DIAG_INCLUDE_PATH_IS_TOO_LONG);
         out[n++] = *part++;
     }
     out[n] = 0;
@@ -548,7 +548,7 @@ long append_path(char *out, long n, char *part) {
 }
 
 void add_include_dir(char *path) {
-    if (dir_count == 128) fail("too many include directories");
+    if (dir_count == 128) fail_frontend(DIAG_TOO_MANY_INCLUDE_DIRECTORIES);
     include_dirs[dir_count++] = path;
 }
 
@@ -599,7 +599,7 @@ void configure_headers(void) {
         long r = append_path(system_paths[0], 0, resource_dir);
         append_path(system_paths[0], r, "/include");
         if (syscall(21, system_paths[0], 4, 0))
-            fail("-resource-dir must contain a readable include directory");
+            fail_frontend(DIAG_RESOURCE_DIR_MUST_CONTAIN_A_READABLE_INCLUDE_DIRECTORY);
         resource_slot = dir_count;
         add_include_dir(system_paths[0]);
     } else if (hosted) {
@@ -627,7 +627,7 @@ void configure_headers(void) {
 
 /* Quoted includes try the containing directory before user search paths. */
 long resolve_path(char *path, long name, long len, long angle, long embed, long next_header) {
-    if (!len) fail("invalid include path");
+    if (!len) fail_frontend(DIAG_INVALID_INCLUDE_PATH);
     builtin_text = 0;
     long absolute = source[name] == '/';
     long i = angle ? 0 : -1;
@@ -646,7 +646,7 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
             dir = include_dirs[i];
             n = slen(dir);
         }
-        if (n + len + 1 >= 4096) fail("include path is too long");
+        if (n + len + 1 >= 4096) fail_frontend(DIAG_INCLUDE_PATH_IS_TOO_LONG);
         long j = 0;
         while (j < n) {
             path[j] = dir[j];
@@ -770,18 +770,18 @@ void macro_parameters(long id) {
             macro_variadic[id] = 1;
             cursor = cursor + 3;
             horizontal_space();
-            if (source[cursor] != ')') fail("ellipsis must end a macro parameter list");
+            if (source[cursor] != ')') fail_frontend(DIAG_ELLIPSIS_MUST_END_A_MACRO_PARAMETER_LIST);
             break;
         }
         long name = cursor;
-        if (!identifier_start_at(name)) fail("expected macro parameter name");
+        if (!identifier_start_at(name)) fail_frontend(DIAG_EXPECTED_MACRO_PARAMETER_NAME);
         cursor = identifier_end(name);
         long len = cursor - name;
         if (macro_arity[id] > 127 || parameter_used >= 131072)
-            fail("macro parameter capacity exceeded");
+            fail_frontend(DIAG_MACRO_PARAMETER_CAPACITY_EXCEEDED);
         if (named(name, len, "__VA_OPT__") || named(name, len, "__VA_ARGS__"))
-            fail("reserved variadic macro parameter");
-        if (parameter_index(id, name, len) >= 0) fail("duplicate macro parameter");
+            fail_frontend(DIAG_RESERVED_VARIADIC_MACRO_PARAMETER);
+        if (parameter_index(id, name, len) >= 0) fail_frontend(DIAG_DUPLICATE_MACRO_PARAMETER);
         long at = parameter_used;
         parameter_used = parameter_used + 1;
         macro_parameter[at] = name;
@@ -789,10 +789,10 @@ void macro_parameters(long id) {
         macro_arity[id] = macro_arity[id] + 1;
         horizontal_space();
         if (source[cursor] == ')') break;
-        if (source[cursor] != ',') fail("expected ',' in macro parameter list");
+        if (source[cursor] != ',') fail_frontend(DIAG_EXPECTED_COMMA_IN_MACRO_PARAMETER_LIST);
         cursor = cursor + 1;
         horizontal_space();
-        if (source[cursor] == ')') fail("expected macro parameter after ','");
+        if (source[cursor] == ')') fail_frontend(DIAG_EXPECTED_MACRO_PARAMETER_AFTER_COMMA);
     }
     cursor = cursor + 1;
 }
@@ -827,7 +827,7 @@ void check_pragma(long p, long end) {
                 if (info[0] == once_device[i] && info[1] == once_inode[i]) return;
                 i++;
             }
-            if (once_count == 4096) fail("too many pragma once files");
+            if (once_count == 4096) fail_frontend(DIAG_TOO_MANY_PRAGMA_ONCE_FILES);
             once_device[once_count] = info[0];
             once_inode[once_count++] = info[1];
         }
@@ -845,7 +845,7 @@ void check_pragma(long p, long end) {
         if ((named(p,n,"ON") || named(p,n,"OFF") || named(p,n,"DEFAULT")) &&
             pragma_space(next_word, end) == end) return;
     }
-    fail("expected ON, OFF or DEFAULT in STDC floating pragma");
+    fail_frontend(DIAG_EXPECTED_ON_COMMA_OFF_OR_DEFAULT_IN_STDC_FLOATING_PRAGMA);
 }
 
 void directive(void) {
@@ -854,7 +854,7 @@ void directive(void) {
     while (left > 0 && (source[left-1] == ' ' || source[left-1] == 9 ||
           source[left-1] == 11 || source[left-1] == 12)) left = left - 1;
     if (left > 0 && source[left-1] && source[left-1] != 10)
-        fail("preprocessing directive must start the line");
+        fail_frontend(DIAG_PREPROCESSING_DIRECTIVE_MUST_START_THE_LINE);
     cursor = cursor + 1;
     horizontal_space();
     long p = cursor;
@@ -864,7 +864,7 @@ void directive(void) {
     long negative = named(p, n, "ifndef") || named(p, n, "elifndef");
     long plain = named(p, n, "if") || named(p, n, "elif");
     if (named(p, n, "ifdef") || named(p, n, "ifndef") || named(p, n, "if")) {
-        if (cond_depth >= 128) fail("conditional nesting capacity exceeded");
+        if (cond_depth >= 128) fail_frontend(DIAG_CONDITIONAL_NESTING_CAPACITY_EXCEEDED);
         long selected = 0;
         if (active) {
             if (plain) selected = condition_value();
@@ -877,9 +877,9 @@ void directive(void) {
         cond_depth = cond_depth + 1;
     } else if (named(p, n, "else") || named(p, n, "elif") ||
                named(p, n, "elifdef") || named(p, n, "elifndef")) {
-        if (cond_depth <= cond_floor) fail("unmatched conditional branch");
+        if (cond_depth <= cond_floor) fail_frontend(DIAG_UNMATCHED_CONDITIONAL_BRANCH);
         long i = cond_depth - 1;
-        if (cond_else[i]) fail("conditional branch follows #else");
+        if (cond_else[i]) fail_frontend(DIAG_CONDITIONAL_BRANCH_FOLLOWS_HASH_ELSE);
         long otherwise = named(p, n, "else");
         long parent = !i || cond_active[i-1];
         long selected = 0;
@@ -895,7 +895,7 @@ void directive(void) {
         cond_active[i] = parent && !cond_taken[i] && selected;
         if (selected) cond_taken[i] = 1;
     } else if (named(p, n, "endif")) {
-        if (cond_depth <= cond_floor) fail("unmatched #endif");
+        if (cond_depth <= cond_floor) fail_frontend(DIAG_UNMATCHED_HASH_ENDIF);
         directive_end();
         cond_depth = cond_depth - 1;
     } else if (!active) {
@@ -913,17 +913,17 @@ void directive(void) {
     } else if (named(p, n, "define")) {
         horizontal_space();
         long name = cursor;
-        if (!identifier_start_at(name)) fail("expected a macro identifier");
+        if (!identifier_start_at(name)) fail_frontend(DIAG_EXPECTED_A_MACRO_IDENTIFIER);
         cursor = identifier_end(name);
         long len = cursor - name;
-        if (location_macro(name, len)) fail("cannot redefine predefined macro");
+        if (location_macro(name, len)) fail_frontend(DIAG_CANNOT_REDEFINE_PREDEFINED_MACRO);
         long previous = macro_lookup(name, len);
         long predefined = previous && previous <= predefined_count;
         /* glibc repeats these definitions verbatim in stdc-predef.h. */
         if (predefined && (!hosted || search_slot < system_dir_start ||
             search_slot >= dir_count || (!named(name, len, "__STDC_IEC_60559_COMPLEX__") &&
-            !named(name, len, "__STDC_ISO_10646__")))) fail("cannot redefine predefined macro");
-        if (macro_count >= 8191) fail("macro capacity exceeded");
+            !named(name, len, "__STDC_ISO_10646__")))) fail_frontend(DIAG_CANNOT_REDEFINE_PREDEFINED_MACRO);
+        if (macro_count >= 8191) fail_frontend(DIAG_MACRO_CAPACITY_EXCEEDED);
         macro_count = macro_count + 1;
         long id = macro_count;
         macro_name[id] = name;
@@ -940,15 +940,15 @@ void directive(void) {
         validate_replacement(id);
         if (previous) {
             if (!identical_macro(previous, id)) {
-                if (previous <= predefined_count) fail("cannot redefine predefined macro");
-                fail("incompatible macro redefinition");
+                if (previous <= predefined_count) fail_frontend(DIAG_CANNOT_REDEFINE_PREDEFINED_MACRO);
+                fail_frontend(DIAG_INCOMPATIBLE_MACRO_REDEFINITION);
             }
             parameter_used = parameter_base[id];
             macro_count = macro_count - 1;
         }
     } else if (named(p, n, "undef")) {
         long id = macro_operand();
-        if (id && id <= predefined_count) fail("cannot undefine predefined macro");
+        if (id && id <= predefined_count) fail_frontend(DIAG_CANNOT_UNDEFINE_PREDEFINED_MACRO);
         if (id > 0) macro_len[id] = 0;
         directive_end();
     } else if (named(p, n, "warning")) {
@@ -960,11 +960,11 @@ void directive(void) {
         write_all(2, source + begin, cursor - begin);
         say(2, "\n");
     } else if (named(p, n, "error")) {
-        fail("active #error directive");
+        fail_frontend(DIAG_ACTIVE_HASH_ERROR_DIRECTIVE);
     } else if (!n) {
         directive_end();
     } else {
-        fail("unsupported preprocessing directive");
+        fail_frontend(DIAG_UNSUPPORTED_PREPROCESSING_DIRECTIVE);
     }
 }
 
@@ -1001,7 +1001,7 @@ void space(void) {
             more = 0;
         } else if (cursor >= limit && cond_depth != cond_floor) {
             input_line = current_line();
-            fail("unterminated preprocessing conditional");
+            fail_frontend(DIAG_UNTERMINATED_PREPROCESSING_CONDITIONAL);
         } else if (cursor >= limit && include_depth) {
             include_depth = include_depth - 1;
             cursor = parent_cursor[include_depth];
@@ -1032,7 +1032,7 @@ void space(void) {
                     if (source[cursor] == 10) scan_line = scan_line + 1;
                     cursor = cursor + 1;
                 }
-                if (cursor + 1 >= limit) fail("unterminated comment");
+                if (cursor + 1 >= limit) fail_frontend(DIAG_UNTERMINATED_COMMENT);
                 cursor = cursor + 2;
             } else if (!prescan_depth && !active_cond()) {
                 directive_skip();
@@ -1082,7 +1082,7 @@ long real_token(void) {
     long begin = p;
     while (digit(source[p]) < base || source[p] == 39) p = p + 1;
     if (source[p] != '.' && (source[p] | 32) != marker) return 0;
-    if (in_condition) fail("floating constant in preprocessing expression");
+    if (in_condition) fail_frontend(DIAG_FLOATING_CONSTANT_IN_PREPROCESSING_EXPRESSION);
     char d[23552];
     long first = 5200;
     long end = first;
@@ -1092,27 +1092,27 @@ long real_token(void) {
         long c = source[p];
         if (c == '.' && point < 0) point = end;
         else if (digit(c) < base) {
-            if (end >= 6224) fail("too many floating digits");
+            if (end >= 6224) fail_frontend(DIAG_TOO_MANY_FLOATING_DIGITS);
             d[end] = digit(c);
             end = end + 1;
         } else if (c != 39 || p == begin || digit(source[p-1]) >= base || digit(source[p+1]) >= base) break;
         p = p + 1;
     }
-    if (first == end) fail("missing significand");
+    if (first == end) fail_frontend(DIAG_MISSING_SIGNIFICAND);
     if (point < 0) point = end;
     long exponent = 0;
     if ((source[p] | 32) == marker) {
         p = p + 1;
         long neg = source[p] == '-';
         if (neg || source[p] == '+') p = p + 1;
-        if (digit(source[p]) >= 10) fail("missing floating exponent");
+        if (digit(source[p]) >= 10) fail_frontend(DIAG_MISSING_FLOATING_EXPONENT);
         while (digit(source[p]) < 10) {
             if (exponent < 10000) exponent = exponent * 10 + digit(source[p]);
             p = p + 1;
             if (source[p] == 39 && digit(source[p+1]) < 10) p = p + 1;
         }
         if (neg) exponent = -exponent;
-    } else if (hex) fail("hexadecimal float requires an exponent");
+    } else if (hex) fail_frontend(DIAG_HEXADECIMAL_FLOAT_REQUIRES_AN_EXPONENT);
     long single = 0;
     long extended = 0;
     long imaginary = 0;
@@ -1121,38 +1121,38 @@ long real_token(void) {
         long suffix = source[p] | 32;
         long next = source[p + 1];
         if (!hex && (source[p] == 'd' || source[p] == 'D')) {
-            if (single || extended || imaginary || decimal >= 0) fail("unsupported floating suffix");
+            if (single || extended || imaginary || decimal >= 0) fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             if (source[p] == 'd') {
                 if (next == 'f') decimal = 0;
                 else if (next == 'd') decimal = 1;
                 else if (next == 'l') decimal = 2;
-                else fail("unsupported floating suffix");
+                else fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             } else {
                 if (next == 'F') decimal = 0;
                 else if (next == 'D') decimal = 1;
                 else if (next == 'L') decimal = 2;
-                else fail("unsupported floating suffix");
+                else fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             }
             p = p + 2;
             if (alpha(source[p]) || digit(source[p]) < 10 || source[p] == 39)
-                fail("unsupported floating suffix");
+                fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             break;
         }
         if (suffix == 'f') {
-            if (single || extended) fail("unsupported floating suffix");
+            if (single || extended) fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             single = 1;
         } else if (suffix == 'l') {
-            if (single || extended) fail("unsupported floating suffix");
+            if (single || extended) fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             extended = 1;
         } else if (suffix == 'i' || suffix == 'j') {
-            if (imaginary) fail("unsupported floating suffix");
+            if (imaginary) fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
             imaginary = 1;
-        } else fail("unsupported floating suffix");
+        } else fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
         p = p + 1;
         if (source[p] == 39 || digit(source[p]) < 10)
-            fail("unsupported floating suffix");
+            fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
     }
-    if (digit(source[p]) < 10 || source[p] == 39) fail("unsupported floating suffix");
+    if (digit(source[p]) < 10 || source[p] == 39) fail_frontend(DIAG_UNSUPPORTED_FLOATING_SUFFIX);
     cursor = p;
     if (decimal >= 0) {
         long frac = end - point;
@@ -1183,7 +1183,7 @@ long real_token(void) {
                 i = i + 1;
             }
             __atom_dec_finish(decimal, &x, sticky ? 1 : 0);
-            if (x.kind == 1) fail("floating constant out of range");
+            if (x.kind == 1) fail_frontend(DIAG_FLOATING_CONSTANT_OUT_OF_RANGE);
         } else __atom_dec_finish(decimal, &x, 0);
         unsigned long hi;
         unsigned long lo;
@@ -1210,7 +1210,7 @@ long real_token(void) {
         point = point + exponent;
         exponent = 0;
         if (point - first < (extended ? -4952 : -330)) return NUM;
-        if (point - first > (extended ? 4933 : 310)) fail("floating constant out of range");
+        if (point - first > (extended ? 4933 : 310)) fail_frontend(DIAG_FLOATING_CONSTANT_OUT_OF_RANGE);
     }
     while (first + 1 < point || (first + 1 == point && d[first] > 1)) {
         long i = first;
@@ -1228,7 +1228,7 @@ long real_token(void) {
         if (!d[first]) first = first + 1;
         exponent = exponent + 1;
     }
-    if (exponent > bias && first < point) fail("floating constant out of range");
+    if (exponent > bias && first < point) fail_frontend(DIAG_FLOATING_CONSTANT_OUT_OF_RANGE);
     if (exponent < -bias - bits) return NUM;
     long remaining = bits + 1;
     if (exponent < 1 - bias) {
@@ -1268,13 +1268,13 @@ long real_token(void) {
         }
     }
     if (extended) {
-        if (exponent > bias) fail("floating constant out of range");
+        if (exponent > bias) fail_frontend(DIAG_FLOATING_CONSTANT_OUT_OF_RANGE);
         number = mantissa;
         ext_sign_exp = (mantissa >> 63) ? exponent + bias : 0;
         literal_type = imaginary ? TY_CEXT : TY_EXT;
         return NUM;
     }
-    if (exponent == bias && mantissa == (2ul << bits)) fail("floating constant out of range");
+    if (exponent == bias && mantissa == (2ul << bits)) fail_frontend(DIAG_FLOATING_CONSTANT_OUT_OF_RANGE);
     number = ((exponent + bias - 1) << bits) + mantissa;
     literal_type = imaginary ? (single ? TY_CFLOAT : TY_CDOUBLE) : (single ? TY_FLOAT : TY_DOUBLE);
     return NUM;
@@ -1282,7 +1282,7 @@ long real_token(void) {
 
 void skip_literal_escape(void) {
     cursor = cursor + 1;
-    if (cursor >= limit) fail("unterminated escape");
+    if (cursor >= limit) fail_frontend(DIAG_UNTERMINATED_ESCAPE);
     long c = source[cursor];
     cursor = cursor + 1;
     if (c == 92 || c == 34 || c == 39 || c == '?') return;
@@ -1305,33 +1305,33 @@ void skip_literal_escape(void) {
             cursor = cursor + 1;
             long digits = 0;
             while (cursor < limit && source[cursor] != '}') {
-                if (source[cursor] == 10) fail("unterminated escape");
+                if (source[cursor] == 10) fail_frontend(DIAG_UNTERMINATED_ESCAPE);
                 cursor = cursor + 1;
                 digits = digits + 1;
             }
-            if (cursor >= limit || !digits) fail("invalid delimited escape");
+            if (cursor >= limit || !digits) fail_frontend(DIAG_INVALID_DELIMITED_ESCAPE);
             cursor = cursor + 1;
             return;
         }
         if (c == 'x') {
             long begin = cursor;
             while (cursor < limit && digit(source[cursor]) < 16) cursor = cursor + 1;
-            if (cursor == begin) fail("expected hexadecimal escape digits");
+            if (cursor == begin) fail_frontend(DIAG_EXPECTED_HEXADECIMAL_ESCAPE_DIGITS);
             return;
         }
         if (c == 'o') fail("expected '{' after \\o");
-        if (c == 'N') fail("unsupported escape");
+        if (c == 'N') fail_frontend(DIAG_UNSUPPORTED_ESCAPE);
         long n = c == 'u' ? 4 : 8;
         long k = 0;
         while (k < n) {
             if (cursor >= limit || digit(source[cursor]) >= 16)
-                fail("expected hexadecimal escape digits");
+                fail_frontend(DIAG_EXPECTED_HEXADECIMAL_ESCAPE_DIGITS);
             cursor = cursor + 1;
             k = k + 1;
         }
         return;
     }
-    fail("unsupported escape");
+    fail_frontend(DIAG_UNSUPPORTED_ESCAPE);
 }
 
 long scan_string_constant(long enc, long quote) {
@@ -1340,20 +1340,20 @@ long scan_string_constant(long enc, long quote) {
         if (source[cursor] == 92) skip_literal_escape();
         else cursor = cursor + 1;
     }
-    if (cursor >= limit || source[cursor] != quote) fail("unterminated string literal");
+    if (cursor >= limit || source[cursor] != quote) fail_frontend(DIAG_UNTERMINATED_STRING_LITERAL);
     cursor = cursor + 1;
     return STR;
 }
 
 long scan_char_constant(long enc, long quote) {
     long p = cursor;
-    if (p >= limit || source[p] == quote || source[p] == 10) fail("expected a character");
+    if (p >= limit || source[p] == quote || source[p] == 10) fail_frontend(DIAG_EXPECTED_A_CHARACTER);
     long count = 0;
     long nb = 0;
     unsigned long packed = 0;
     long value = 0;
     while (p < limit && source[p] != quote) {
-        if (source[p] == 10) fail("unterminated character literal");
+        if (source[p] == 10) fail_frontend(DIAG_UNTERMINATED_CHARACTER_LITERAL);
         long cpflag = 0;
         long v = literal_element(&p, limit, &cpflag);
         if (enc == 0) {
@@ -1361,52 +1361,52 @@ long scan_char_constant(long enc, long quote) {
             long cb = 0;
             if (cpflag) cb = encode_utf8(v, buf);
             else {
-                if (v > 255) fail("escape exceeds byte range");
+                if (v > 255) fail_frontend(DIAG_ESCAPE_EXCEEDS_BYTE_RANGE);
                 buf[0] = (unsigned char)v;
                 cb = 1;
             }
             long k = 0;
             while (k < cb) {
-                if (nb >= 4) fail("character constant too long");
+                if (nb >= 4) fail_frontend(DIAG_CHARACTER_CONSTANT_TOO_LONG);
                 packed = (packed << 8) | (unsigned long)buf[k];
                 nb = nb + 1;
                 k = k + 1;
             }
         } else {
-            if (count) fail("character not encodable in a single code unit");
+            if (count) fail_frontend(DIAG_CHARACTER_NOT_ENCODABLE_IN_A_SINGLE_CODE_UNIT);
             if (enc == 1) {
                 if (cpflag) {
                     unsigned char buf[4];
                     long cb = encode_utf8(v, buf);
-                    if (cb != 1) fail("character not encodable in a single code unit");
+                    if (cb != 1) fail_frontend(DIAG_CHARACTER_NOT_ENCODABLE_IN_A_SINGLE_CODE_UNIT);
                     value = buf[0];
                 } else {
-                    if (v > 255) fail("escape exceeds character range");
+                    if (v > 255) fail_frontend(DIAG_ESCAPE_EXCEEDS_CHARACTER_RANGE);
                     value = v;
                 }
             } else if (enc == 2) {
                 if (cpflag) {
-                    if (v > 0xFFFF) fail("character not encodable in a single code unit");
+                    if (v > 0xFFFF) fail_frontend(DIAG_CHARACTER_NOT_ENCODABLE_IN_A_SINGLE_CODE_UNIT);
                     value = v;
                 } else {
-                    if (v > 0xFFFF) fail("escape exceeds character range");
+                    if (v > 0xFFFF) fail_frontend(DIAG_ESCAPE_EXCEEDS_CHARACTER_RANGE);
                     value = v;
                 }
             } else {
                 if (cpflag) {
-                    if (v > 0x10FFFF) fail("character not encodable in a single code unit");
+                    if (v > 0x10FFFF) fail_frontend(DIAG_CHARACTER_NOT_ENCODABLE_IN_A_SINGLE_CODE_UNIT);
                     value = v;
                 } else {
-                    if ((unsigned long)v > 0xFFFFFFFFul) fail("escape exceeds character range");
+                    if ((unsigned long)v > 0xFFFFFFFFul) fail_frontend(DIAG_ESCAPE_EXCEEDS_CHARACTER_RANGE);
                     value = v & 0xFFFFFFFFul;
                 }
             }
             count = count + 1;
         }
     }
-    if (p >= limit || source[p] != quote) fail("unterminated character literal");
+    if (p >= limit || source[p] != quote) fail_frontend(DIAG_UNTERMINATED_CHARACTER_LITERAL);
     if (enc == 0) {
-        if (!nb) fail("expected a character");
+        if (!nb) fail_frontend(DIAG_EXPECTED_A_CHARACTER);
         if (nb == 1) {
             long b = (long)(packed & 255);
             value = b > 127 ? b - 256 : b;
@@ -1476,16 +1476,16 @@ long scan(void) {
             if (prefix == 'b' || prefix == 'B') base = 2;
             if (base != 8) {
                 cursor = cursor + 1;
-                if (digit(source[cursor]) >= base) fail("expected a digit after base prefix");
+                if (digit(source[cursor]) >= base) fail_frontend(DIAG_EXPECTED_A_DIGIT_AFTER_BASE_PREFIX);
             }
         }
         while (digit(source[cursor]) < base || source[cursor] == 39) {
             if (source[cursor] == 39) {
                 cursor = cursor + 1;
-                if (digit(source[cursor]) >= base) fail("expected digit after separator");
+                if (digit(source[cursor]) >= base) fail_frontend(DIAG_EXPECTED_DIGIT_AFTER_SEPARATOR);
             }
             unsigned long d = digit(source[cursor]);
-            if (value > (~0ul - d) / base) fail("integer literal too large");
+            if (value > (~0ul - d) / base) fail_frontend(DIAG_INTEGER_LITERAL_TOO_LARGE);
             value = value * base + d;
             cursor = cursor + 1;
         }
@@ -1515,9 +1515,9 @@ long scan(void) {
             cursor = cursor + 1;
         }
         if (identifier_start_at(cursor) || (source[cursor] >= '0' && source[cursor] <= '9'))
-            fail("unsupported integer literal");
+            fail_frontend(DIAG_UNSUPPORTED_INTEGER_LITERAL);
         if (!uns && base == 10 && value > 9223372036854775807ul)
-            fail("decimal literal too large for a signed integer");
+            fail_frontend(DIAG_DECIMAL_LITERAL_TOO_LARGE_FOR_A_SIGNED_INTEGER);
         if (wb) {
             long bits = 2 - uns;
             unsigned long rest = value >> 1;
@@ -1525,7 +1525,7 @@ long scan(void) {
                 bits = bits + 1;
                 rest = rest >> 1;
             }
-            if (bits > 64) fail("bit-precise literal exceeds 64 bits");
+            if (bits > 64) fail_frontend(DIAG_BIT_PRECISE_LITERAL_EXCEEDS_64_BITS);
             literal_type = TY_BIT + bits * 2 + uns;
         } else if (uns || value > 9223372036854775807ul) {
             if (!longs && value <= 0xfffffffful) literal_type = TY_UINT;
@@ -1566,7 +1566,7 @@ long scan(void) {
             return c + COMPOUND;
         }
     }
-    if (!c) fail("embedded NUL in source");
+    if (!c) fail_frontend(DIAG_EMBEDDED_NUL_IN_SOURCE);
     return c;
 }
 
@@ -1633,7 +1633,7 @@ void read_token(void) {
 
 void next(void) {
     if (auto_pos < 0) {
-        if (auto_used >= AUTO_WORDS) fail("auto initializer token capacity exceeded");
+        if (auto_used >= AUTO_WORDS) fail_frontend(DIAG_AUTO_INITIALIZER_TOKEN_CAPACITY_EXCEEDED);
         token_fields(auto_tokens + auto_used, 0);
         auto_used = auto_used + 10;
     }
@@ -1675,12 +1675,12 @@ long keyword(char *s) {
 }
 
 void expect(long t) {
-    if (!accept(t)) fail("unexpected token");
+    if (!accept(t)) fail_frontend(DIAG_UNEXPECTED_TOKEN);
 }
 
 /* Keep attribute spelling and feature tests in sync. */
 long attribute_kind(void) {
-    if (token != ID) fail("expected attribute name");
+    if (token != ID) fail_frontend(DIAG_EXPECTED_ATTRIBUTE_NAME);
     long p = start;
     long n = length;
     if (n > 4 && source[p] == '_' && source[p+1] == '_' &&
