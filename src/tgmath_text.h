@@ -61,6 +61,6 @@
     "@fma(x,y,z) __ATOM_TG_REAL(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y)+__ATOM_TG_TYPE(z),fma)((x),(y),(z))\n" \
     "@remquo(x,y,p) __ATOM_TG_REAL(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y),remquo)((x),(y),(p))\n"
 
-char *tgmath_tail[] = {TGMATH_REAL_TEXT, TGMATH_C23_TEXT, "#endif\n", 0};
+
 
 #endif

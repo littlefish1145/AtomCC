@@ -1021,11 +1021,10 @@ long predefined_text(void) {
     return begin;
 }
 
-long expand_header(char *text, char **tail) {
+long expand_header(char *text) {
     long saved = pp_size;
     long line_start = 1;
-    while (*text || (tail && *tail)) {
-        if (!*text) text = *tail++;
+    while (*text) {
         if (*text == 10) {
             pp_char(*text);
             text = text + 1;

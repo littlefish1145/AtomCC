@@ -1,0 +1,485 @@
+@@ stdarg.h
+#ifdef __need___va_list
+#undef __need___va_list
+typedef __builtin_va_list __gnuc_va_list;
+#elif !defined(__ATOM_STDARG)
+@__ATOM_STDARG
+@__STDC_VERSION_STDARG_H__ 202311L
+typedef __builtin_va_list va_list;
+@va_start(ap,...) __builtin_va_start(ap)
+@va_arg __builtin_va_arg
+@va_copy __builtin_va_copy
+@va_end(ap) ((void)(ap))
+#endif
+@@ string.h
+#ifndef __ATOM_STRING
+@__ATOM_STRING
+@__STDC_VERSION_STRING_H__ 202311L
+#include <stddef.h>
+void *memcpy(void *restrict,const void *restrict,size_t);
+void *memmove(void *,const void *,size_t);
+void *memset(void *,int,size_t);
+int memcmp(const void *,const void *,size_t);
+void *memchr(const void *,int,size_t);
+@memchr(p,c,n) _Generic((1?(p):(void *)1),const void *:(const void *)(memchr)((p),(c),(n)),default:(memchr)((p),(c),(n)))
+#endif
+@@ stdlib.h
+#ifndef __ATOM_STDLIB
+@__ATOM_STDLIB
+@__STDC_VERSION_STDLIB_H__ 202311L
+#include <stddef.h>
+@EXIT_SUCCESS 0
+@EXIT_FAILURE 1
+void *malloc(size_t);void *calloc(size_t,size_t);void *realloc(void *,size_t);void free(void *);
+[[noreturn]] void abort(void);[[noreturn]] void exit(int);
+#endif
+@@ stdalign.h
+
+@@ stdnoreturn.h
+@noreturn _Noreturn
+@__noreturn_is_defined 1
+@@ stdckdint.h
+@__STDC_VERSION_STDCKDINT_H__ 202311L
+@ckd_add(r,a,b) __builtin_add_overflow((a),(b),(r))
+@ckd_sub(r,a,b) __builtin_sub_overflow((a),(b),(r))
+@ckd_mul(r,a,b) __builtin_mul_overflow((a),(b),(r))
+@@ stdbool.h
+@__bool_true_false_are_defined 1
+@@ stddef.h
+#ifndef __ATOM_STDDEF
+@__ATOM_STDDEF
+@__STDC_VERSION_STDDEF_H__ 202311L
+typedef unsigned long size_t;typedef long ptrdiff_t;typedef int wchar_t;
+typedef __atom_max_align max_align_t;typedef typeof(nullptr) nullptr_t;
+@NULL nullptr
+@offsetof(t,m) __builtin_offsetof(t,m)
+#endif
+@@ fenv.h
+#ifndef __ATOM_FENV
+@__ATOM_FENV
+@__STDC_VERSION_FENV_H__ 202311L
+@FE_TONEAREST 0
+@FE_DOWNWARD 1024
+@FE_UPWARD 2048
+@FE_TOWARDZERO 3072
+typedef struct __atom_environment { unsigned int __x87[7]; unsigned int __mxcsr; } fenv_t;
+@FE_DFL_ENV ((const fenv_t *)-1)
+int fegetround(void);int fesetround(int);
+int fegetenv(fenv_t *);int fesetenv(const fenv_t *);int feholdexcept(fenv_t *);
+@FE_INVALID 1
+@FE_DIVBYZERO 4
+@FE_OVERFLOW 8
+@FE_UNDERFLOW 16
+@FE_INEXACT 32
+@FE_ALL_EXCEPT 61
+typedef unsigned short fexcept_t;
+typedef struct __atom_mode {unsigned short __cw,__pad;unsigned int __mxcsr;} femode_t;
+@FE_DFL_MODE ((const femode_t *)-1L)
+int fegetmode(femode_t *);int fesetmode(const femode_t *);int feupdateenv(const fenv_t *);
+int fetestexcept(int);int feclearexcept(int);int feraiseexcept(int);int fesetexcept(int);
+int fegetexceptflag(fexcept_t *,int);int fesetexceptflag(const fexcept_t *,int);
+int fetestexceptflag(const fexcept_t *,int);
+@fetestexcept(p) __atom_fenv(0,p)
+@feclearexcept(p) __atom_fenv(1,p)
+@feraiseexcept(p) __atom_fenv(2,p)
+@fegetexceptflag(p,m) __atom_fenv(3,p,m)
+@fesetexceptflag(p,m) __atom_fenv(4,p,m)
+@fetestexceptflag(p,m) __atom_fenv(5,p,m)
+@fesetexcept(p) __atom_fenv(6,p)
+@fegetenv(p) __atom_fenv(7,p)
+@fesetenv(p) __atom_fenv(8,p)
+@feholdexcept(p) __atom_fenv(9,p)
+@feupdateenv(p) __atom_fenv(10,p)
+@fegetmode(p) __atom_fenv(11,p)
+@fesetmode(p) __atom_fenv(12,p)
+@fegetround() __atom_fenv(13)
+@fesetround(p) __atom_fenv(14,p)
+#endif
+@@ float.h
+#ifndef __ATOM_FLOAT
+@__ATOM_FLOAT
+@__STDC_VERSION_FLOAT_H__ 202311L
+@FLT_RADIX 2
+@FLT_ROUNDS ((45 >> (__atom_fenv(13) >> 9)) & 3)
+@FLT_EVAL_METHOD 0
+@DECIMAL_DIG 21
+@FLT_MANT_DIG 24
+@FLT_DIG 6
+@FLT_DECIMAL_DIG 9
+@FLT_MIN_EXP (-125)
+@FLT_MAX_EXP 128
+@FLT_MIN_10_EXP (-37)
+@FLT_MAX_10_EXP 38
+@FLT_HAS_SUBNORM 1
+@FLT_IS_IEC_60559 1
+@FLT_EPSILON 0x1p-23F
+@FLT_MIN 0x1p-126F
+@FLT_TRUE_MIN 0x1p-149F
+@FLT_MAX 0x1.fffffep127F
+@DBL_MANT_DIG 53
+@DBL_DIG 15
+@DBL_DECIMAL_DIG 17
+@DBL_MIN_EXP (-1021)
+@DBL_MAX_EXP 1024
+@DBL_MIN_10_EXP (-307)
+@DBL_MAX_10_EXP 308
+@DBL_HAS_SUBNORM 1
+@DBL_IS_IEC_60559 1
+@DBL_EPSILON 0x1p-52
+@DBL_MIN 0x1p-1022
+@DBL_TRUE_MIN 0x1p-1074
+@DBL_MAX 0x1.fffffffffffffp1023
+@LDBL_MANT_DIG 64
+@LDBL_DIG 18
+@LDBL_DECIMAL_DIG 21
+@LDBL_MIN_EXP (-16381)
+@LDBL_MAX_EXP 16384
+@LDBL_MIN_10_EXP (-4931)
+@LDBL_MAX_10_EXP 4932
+@LDBL_HAS_SUBNORM 1
+@LDBL_IS_IEC_60559 1
+@LDBL_EPSILON 0x1p-63L
+@LDBL_MIN 0x1p-16382L
+@LDBL_TRUE_MIN 0x1p-16445L
+@LDBL_MAX 0x1.fffffffffffffffep16383L
+@DEC32_MANT_DIG 7
+@DEC32_MIN_EXP (-94)
+@DEC32_MAX_EXP 97
+@DEC32_MIN 1E-95DF
+@DEC32_MAX 9.999999E96DF
+@DEC32_EPSILON 1E-6DF
+@DEC32_SUBNORMAL_MIN 0.000001E-95DF
+@DEC32_TRUE_MIN 0.000001E-95DF
+@DEC64_MANT_DIG 16
+@DEC64_MIN_EXP (-382)
+@DEC64_MAX_EXP 385
+@DEC64_MIN 1E-383DD
+@DEC64_MAX 9.999999999999999E384DD
+@DEC64_EPSILON 1E-15DD
+@DEC64_SUBNORMAL_MIN 0.000000000000001E-383DD
+@DEC64_TRUE_MIN 0.000000000000001E-383DD
+@DEC128_MANT_DIG 34
+@DEC128_MIN_EXP (-6142)
+@DEC128_MAX_EXP 6145
+@DEC128_MIN 1E-6143DL
+@DEC128_MAX 9.999999999999999999999999999999999E6144DL
+@DEC128_EPSILON 1E-33DL
+@DEC128_SUBNORMAL_MIN 0.000000000000000000000000000000001E-6143DL
+@DEC128_TRUE_MIN 0.000000000000000000000000000000001E-6143DL
+@DEC_EVAL_METHOD 2
+#endif
+@@ complex.h
+#ifndef __ATOM_COMPLEX
+@__ATOM_COMPLEX
+@__STDC_VERSION_COMPLEX_H__ 202311L
+@complex _Complex
+@_Complex_I (__builtin_complex(0.0f, 1.0f))
+@I _Complex_I
+@CMPLX(x,y) __builtin_complex((double)(x), (double)(y))
+@CMPLXF(x,y) __builtin_complex((float)(x), (float)(y))
+@CMPLXL(x,y) __builtin_complex((long double)(x), (long double)(y))
+double (creal)(double _Complex);float (crealf)(float _Complex);long double (creall)(long double _Complex);
+double (cimag)(double _Complex);float (cimagf)(float _Complex);long double (cimagl)(long double _Complex);
+double _Complex (conj)(double _Complex);float _Complex (conjf)(float _Complex);long double _Complex (conjl)(long double _Complex);
+@creal(z) __atom_cx_real((double _Complex)(z))
+@crealf(z) __atom_cx_real((float _Complex)(z))
+@creall(z) __atom_cx_real((long double _Complex)(z))
+@cimag(z) __atom_cx_imag((double _Complex)(z))
+@cimagf(z) __atom_cx_imag((float _Complex)(z))
+@cimagl(z) __atom_cx_imag((long double _Complex)(z))
+@conj(z) __atom_cx_conj((double _Complex)(z))
+@conjf(z) __atom_cx_conj((float _Complex)(z))
+@conjl(z) __atom_cx_conj((long double _Complex)(z))
+double cabs(double _Complex);float cabsf(float _Complex);long double cabsl(long double _Complex);
+double carg(double _Complex);float cargf(float _Complex);long double cargl(long double _Complex);
+double _Complex cproj(double _Complex);float _Complex cprojf(float _Complex);long double _Complex cprojl(long double _Complex);
+double _Complex cacos(double _Complex);float _Complex cacosf(float _Complex);long double _Complex cacosl(long double _Complex);
+double _Complex casin(double _Complex);float _Complex casinf(float _Complex);long double _Complex casinl(long double _Complex);
+double _Complex catan(double _Complex);float _Complex catanf(float _Complex);long double _Complex catanl(long double _Complex);
+double _Complex ccos(double _Complex);float _Complex ccosf(float _Complex);long double _Complex ccosl(long double _Complex);
+double _Complex csin(double _Complex);float _Complex csinf(float _Complex);long double _Complex csinl(long double _Complex);
+double _Complex ctan(double _Complex);float _Complex ctanf(float _Complex);long double _Complex ctanl(long double _Complex);
+double _Complex cacosh(double _Complex);float _Complex cacoshf(float _Complex);long double _Complex cacoshl(long double _Complex);
+double _Complex casinh(double _Complex);float _Complex casinhf(float _Complex);long double _Complex casinhl(long double _Complex);
+double _Complex catanh(double _Complex);float _Complex catanhf(float _Complex);long double _Complex catanhl(long double _Complex);
+double _Complex ccosh(double _Complex);float _Complex ccoshf(float _Complex);long double _Complex ccoshl(long double _Complex);
+double _Complex csinh(double _Complex);float _Complex csinhf(float _Complex);long double _Complex csinhl(long double _Complex);
+double _Complex ctanh(double _Complex);float _Complex ctanhf(float _Complex);long double _Complex ctanhl(long double _Complex);
+double _Complex cexp(double _Complex);float _Complex cexpf(float _Complex);long double _Complex cexpl(long double _Complex);
+double _Complex clog(double _Complex);float _Complex clogf(float _Complex);long double _Complex clogl(long double _Complex);
+double _Complex cpow(double _Complex,double _Complex);float _Complex cpowf(float _Complex,float _Complex);long double _Complex cpowl(long double _Complex,long double _Complex);
+double _Complex csqrt(double _Complex);float _Complex csqrtf(float _Complex);long double _Complex csqrtl(long double _Complex);
+#endif
+@@ stdatomic.h
+#ifndef __ATOM_STDATOMIC
+@__ATOM_STDATOMIC
+@__STDC_VERSION_STDATOMIC_H__ 202311L
+@ATOMIC_BOOL_LOCK_FREE 1
+@ATOMIC_CHAR_LOCK_FREE 1
+@ATOMIC_CHAR16_T_LOCK_FREE 1
+@ATOMIC_CHAR32_T_LOCK_FREE 1
+@ATOMIC_WCHAR_T_LOCK_FREE 1
+@ATOMIC_SHORT_LOCK_FREE 1
+@ATOMIC_INT_LOCK_FREE 1
+@ATOMIC_LONG_LOCK_FREE 1
+@ATOMIC_LLONG_LOCK_FREE 1
+@ATOMIC_POINTER_LOCK_FREE 1
+typedef enum memory_order { memory_order_relaxed, memory_order_consume, memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst } memory_order;
+typedef _Atomic _Bool atomic_bool;
+typedef _Atomic char atomic_char;typedef _Atomic signed char atomic_schar;typedef _Atomic unsigned char atomic_uchar;
+typedef _Atomic short atomic_short;typedef _Atomic unsigned short atomic_ushort;
+typedef _Atomic int atomic_int;typedef _Atomic unsigned int atomic_uint;
+typedef _Atomic long atomic_long;typedef _Atomic unsigned long atomic_ulong;
+typedef _Atomic long long atomic_llong;typedef _Atomic unsigned long long atomic_ullong;
+typedef _Atomic unsigned short atomic_char16_t;typedef _Atomic unsigned int atomic_char32_t;
+typedef _Atomic int atomic_wchar_t;typedef _Atomic unsigned char atomic_char8_t;
+typedef _Atomic long atomic_intptr_t;typedef _Atomic unsigned long atomic_uintptr_t;
+typedef _Atomic unsigned long atomic_size_t;typedef _Atomic long atomic_ptrdiff_t;
+typedef _Atomic long atomic_intmax_t;typedef _Atomic unsigned long atomic_uintmax_t;
+typedef _Atomic signed char atomic_int_least8_t;typedef _Atomic unsigned char atomic_uint_least8_t;
+typedef _Atomic short atomic_int_least16_t;typedef _Atomic unsigned short atomic_uint_least16_t;
+typedef _Atomic int atomic_int_least32_t;typedef _Atomic unsigned int atomic_uint_least32_t;
+typedef _Atomic long atomic_int_least64_t;typedef _Atomic unsigned long atomic_uint_least64_t;
+typedef _Atomic signed char atomic_int_fast8_t;typedef _Atomic unsigned char atomic_uint_fast8_t;
+typedef _Atomic long atomic_int_fast16_t;typedef _Atomic unsigned long atomic_uint_fast16_t;
+typedef _Atomic long atomic_int_fast32_t;typedef _Atomic unsigned long atomic_uint_fast32_t;
+typedef _Atomic long atomic_int_fast64_t;typedef _Atomic unsigned long atomic_uint_fast64_t;
+typedef _Atomic unsigned char atomic_flag;
+@ATOMIC_FLAG_INIT 0
+@atomic_init(p,v) (__atom_atomic_store((p),(v)))
+@atomic_is_lock_free(p) __atom_atomic_lock_free((p))
+@atomic_load(p) __atom_atomic_load((p))
+@atomic_load_explicit(p,o) __atom_atomic_load(((__atom_atomic_order_check((o),0)),(p)))
+@atomic_store(p,v) (__atom_atomic_store((p),(v)))
+@atomic_store_explicit(p,v,o) (__atom_atomic_store(((__atom_atomic_order_check((o),1)),(p)),(v)))
+@atomic_exchange(p,v) __atom_atomic_exchange((p),(v))
+@atomic_exchange_explicit(p,v,o) __atom_atomic_exchange(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_compare_exchange_strong(p,e,d) __atom_atomic_cmpxchg((p),(e),(d))
+@atomic_compare_exchange_strong_explicit(p,e,d,s,f) __atom_atomic_cmpxchg(((__atom_atomic_order_check((s),2)),(__atom_atomic_order_check((f),3)),(p)),(e),(d))
+@atomic_compare_exchange_weak(p,e,d) __atom_atomic_cmpxchg((p),(e),(d))
+@atomic_compare_exchange_weak_explicit(p,e,d,s,f) __atom_atomic_cmpxchg(((__atom_atomic_order_check((s),2)),(__atom_atomic_order_check((f),3)),(p)),(e),(d))
+@atomic_fetch_add(p,v) __atom_atomic_fetch_add((p),(v))
+@atomic_fetch_add_explicit(p,v,o) __atom_atomic_fetch_add(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_fetch_sub(p,v) __atom_atomic_fetch_sub((p),(v))
+@atomic_fetch_sub_explicit(p,v,o) __atom_atomic_fetch_sub(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_fetch_or(p,v) __atom_atomic_fetch_or((p),(v))
+@atomic_fetch_or_explicit(p,v,o) __atom_atomic_fetch_or(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_fetch_xor(p,v) __atom_atomic_fetch_xor((p),(v))
+@atomic_fetch_xor_explicit(p,v,o) __atom_atomic_fetch_xor(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_fetch_and(p,v) __atom_atomic_fetch_and((p),(v))
+@atomic_fetch_and_explicit(p,v,o) __atom_atomic_fetch_and(((__atom_atomic_order_check((o),2)),(p)),(v))
+@atomic_thread_fence(o) ((__atom_atomic_order_check((o),2)),__atom_atomic_fence())
+@atomic_signal_fence(o) ((__atom_atomic_order_check((o),2)),__atom_atomic_fence())
+@atomic_flag_test_and_set(p) (__atom_atomic_exchange((p),1) != 0)
+@atomic_flag_test_and_set_explicit(p,o) (__atom_atomic_exchange(((__atom_atomic_order_check((o),2)),(p)),1) != 0)
+@atomic_flag_clear(p) (__atom_atomic_store((p),0))
+@atomic_flag_clear_explicit(p,o) (__atom_atomic_store(((__atom_atomic_order_check((o),1)),(p)),0))
+@kill_dependency(y) (y)
+#endif
+@@ iso646.h
+#ifndef __ATOM_ISO646
+@__ATOM_ISO646
+@and &&
+@and_eq &=
+@bitand &
+@bitor |
+@compl ~
+@not !
+@not_eq !=
+@or ||
+@or_eq |=
+@xor ^
+@xor_eq ^=
+#endif
+@@ uchar.h
+#ifndef __ATOM_UCHAR
+@__ATOM_UCHAR
+@__STDC_VERSION_UCHAR_H__ 202311L
+typedef unsigned char char8_t;typedef unsigned short char16_t;typedef unsigned int char32_t;typedef unsigned long size_t;
+#ifndef __ATOM_MBSTATE_DEFINED
+@__ATOM_MBSTATE_DEFINED
+typedef struct __atom_mbstate { int __count; union { unsigned int __wch; char __wchb[4]; } __value; } mbstate_t;
+#endif
+#ifndef __STDC_UTF_8__
+@__STDC_UTF_8__ 1
+#endif
+#ifndef __STDC_UTF_16__
+@__STDC_UTF_16__ 1
+#endif
+#ifndef __STDC_UTF_32__
+@__STDC_UTF_32__ 1
+#endif
+size_t mbrtoc8(char8_t *,const char *,size_t,mbstate_t *);size_t c8rtomb(char *,char8_t,mbstate_t *);
+size_t mbrtoc16(char16_t *,const char *,size_t,mbstate_t *);size_t c16rtomb(char *,char16_t,mbstate_t *);
+size_t mbrtoc32(char32_t *,const char *,size_t,mbstate_t *);size_t c32rtomb(char *,char32_t,mbstate_t *);
+#endif
+@@ wchar.h
+#ifndef __ATOM_WCHAR
+@__ATOM_WCHAR
+@__STDC_VERSION_WCHAR_H__ 202311L
+typedef int wchar_t;typedef unsigned int wint_t;typedef unsigned long size_t;
+#ifndef __ATOM_MBSTATE_DEFINED
+@__ATOM_MBSTATE_DEFINED
+typedef struct __atom_mbstate { int __count; union { unsigned int __wch; char __wchb[4]; } __value; } mbstate_t;
+#endif
+#ifndef __ATOM_FILE_DEFINED
+@__ATOM_FILE_DEFINED
+typedef struct __atom_FILE FILE;
+#endif
+typedef __builtin_va_list va_list;
+struct tm;
+#ifndef WCHAR_MIN
+@WCHAR_MIN (-2147483647-1)
+#endif
+#ifndef WCHAR_MAX
+@WCHAR_MAX 2147483647
+#endif
+#ifndef WEOF
+@WEOF 0xffffffffu
+#endif
+#ifndef WINT_MIN
+@WINT_MIN 0u
+#endif
+#ifndef WINT_MAX
+@WINT_MAX 0xffffffffu
+#endif
+size_t wcslen(const wchar_t *);wchar_t *wcscpy(wchar_t *,const wchar_t *);wchar_t *wcsncpy(wchar_t *,const wchar_t *,size_t);wchar_t *wcscat(wchar_t *,const wchar_t *);wchar_t *wcsncat(wchar_t *,const wchar_t *,size_t);
+int wcscmp(const wchar_t *,const wchar_t *);int wcsncmp(const wchar_t *,const wchar_t *,size_t);int wcscoll(const wchar_t *,const wchar_t *);size_t wcsxfrm(wchar_t *,const wchar_t *,size_t);
+wchar_t *wcschr(const wchar_t *,wchar_t);wchar_t *wcsrchr(const wchar_t *,wchar_t);wchar_t *wcsstr(const wchar_t *,const wchar_t *);wchar_t *wcspbrk(const wchar_t *,const wchar_t *);size_t wcsspn(const wchar_t *,const wchar_t *);size_t wcscspn(const wchar_t *,const wchar_t *);wchar_t *wcstok(wchar_t *,const wchar_t *,wchar_t **);
+wchar_t *wmemchr(const wchar_t *,wchar_t,size_t);int wmemcmp(const wchar_t *,const wchar_t *,size_t);wchar_t *wmemcpy(wchar_t *,const wchar_t *,size_t);wchar_t *wmemmove(wchar_t *,const wchar_t *,size_t);wchar_t *wmemset(wchar_t *,wchar_t,size_t);
+long wcstol(const wchar_t *,wchar_t **,int);unsigned long wcstoul(const wchar_t *,wchar_t **,int);long long wcstoll(const wchar_t *,wchar_t **,int);unsigned long long wcstoull(const wchar_t *,wchar_t **,int);
+float wcstof(const wchar_t *,wchar_t **);double wcstod(const wchar_t *,wchar_t **);long double wcstold(const wchar_t *,wchar_t **);
+wint_t btowc(int);int wctob(wint_t);int mbsinit(const mbstate_t *);
+size_t mbrlen(const char *,size_t,mbstate_t *);size_t mbrtowc(wchar_t *,const char *,size_t,mbstate_t *);size_t wcrtomb(char *,wchar_t,mbstate_t *);
+size_t mbsrtowcs(wchar_t *,const char **,size_t,mbstate_t *);size_t wcsrtombs(char *,const wchar_t **,size_t,mbstate_t *);
+int fwprintf(FILE *,const wchar_t *,...);int fwscanf(FILE *,const wchar_t *,...);int swprintf(wchar_t *,size_t,const wchar_t *,...);int swscanf(const wchar_t *,const wchar_t *,...);
+int vfwprintf(FILE *,const wchar_t *,va_list);int vfwscanf(FILE *,const wchar_t *,va_list);int vswprintf(wchar_t *,size_t,const wchar_t *,va_list);int vswscanf(const wchar_t *,const wchar_t *,va_list);
+int vwprintf(const wchar_t *,va_list);int vwscanf(const wchar_t *,va_list);int wprintf(const wchar_t *,...);int wscanf(const wchar_t *,...);
+wint_t fgetwc(FILE *);wchar_t *fgetws(wchar_t *,int,FILE *);wint_t fputwc(wchar_t,FILE *);int fputws(const wchar_t *,FILE *);int fwide(FILE *,int);
+wint_t getwc(FILE *);wint_t getwchar(void);wint_t putwc(wchar_t,FILE *);wint_t putwchar(wchar_t);wint_t ungetwc(wint_t,FILE *);
+size_t wcsftime(wchar_t *,size_t,const wchar_t *,const struct tm *);
+#endif
+@@ wctype.h
+#ifndef __ATOM_WCTYPE
+@__ATOM_WCTYPE
+@__STDC_VERSION_WCTYPE_H__ 202311L
+typedef unsigned int wint_t;typedef unsigned long wctype_t;typedef const int *wctrans_t;
+#ifndef WEOF
+@WEOF 0xffffffffu
+#endif
+int iswalnum(wint_t);int iswalpha(wint_t);int iswblank(wint_t);int iswcntrl(wint_t);int iswdigit(wint_t);int iswgraph(wint_t);
+int iswlower(wint_t);int iswprint(wint_t);int iswpunct(wint_t);int iswspace(wint_t);int iswupper(wint_t);int iswxdigit(wint_t);
+wint_t towlower(wint_t);wint_t towupper(wint_t);wctype_t wctype(const char *);int iswctype(wint_t,wctype_t);
+wctrans_t wctrans(const char *);wint_t towctrans(wint_t,wctrans_t);
+#endif
+@@ limits.h
+#ifndef __ATOM_LIMITS
+@__ATOM_LIMITS
+@__STDC_VERSION_LIMITS_H__ 202311L
+@CHAR_BIT 8
+@MB_LEN_MAX 16
+@BITINT_MAXWIDTH __BITINT_MAXWIDTH__
+@BOOL_WIDTH 1
+@BOOL_MAX 1
+@CHAR_WIDTH 8
+@SCHAR_WIDTH 8
+@UCHAR_WIDTH 8
+@CHAR_MIN (-128)
+@CHAR_MAX 127
+@SCHAR_MIN (-128)
+@SCHAR_MAX 127
+@UCHAR_MAX 255
+@SHRT_WIDTH 16
+@USHRT_WIDTH 16
+@SHRT_MIN (-32768)
+@SHRT_MAX 32767
+@USHRT_MAX 65535
+@INT_WIDTH 32
+@UINT_WIDTH 32
+@INT_MIN (-2147483647-1)
+@INT_MAX 2147483647
+@UINT_MAX 4294967295U
+@LONG_WIDTH 64
+@ULONG_WIDTH 64
+@LONG_MIN (-9223372036854775807L-1)
+@LONG_MAX 9223372036854775807L
+@ULONG_MAX 18446744073709551615UL
+@LLONG_WIDTH 64
+@ULLONG_WIDTH 64
+@LLONG_MIN (-9223372036854775807LL-1)
+@LLONG_MAX 9223372036854775807LL
+@ULLONG_MAX 18446744073709551615ULL
+#endif
+@@ stdint.h
+#ifndef __ATOM_STDINT
+@__ATOM_STDINT
+@__STDC_VERSION_STDINT_H__ 202311L
+@__ATOM_TYPES(T,N) typedef T int##N##_t,int_least##N##_t; typedef unsigned T uint##N##_t,uint_least##N##_t;
+__ATOM_TYPES(char,8) __ATOM_TYPES(short,16) __ATOM_TYPES(int,32) __ATOM_TYPES(long,64)
+#undef __ATOM_TYPES
+typedef char int_fast8_t;typedef unsigned char uint_fast8_t;
+typedef long intptr_t,intmax_t,int_fast16_t,int_fast32_t,int_fast64_t;
+typedef unsigned long uintptr_t,uintmax_t,uint_fast16_t,uint_fast32_t,uint_fast64_t;
+@INT8_WIDTH 8
+@INT16_WIDTH 16
+@INT32_WIDTH 32
+@INT64_WIDTH 64
+@UINT8_WIDTH 8
+@UINT16_WIDTH 16
+@UINT32_WIDTH 32
+@UINT64_WIDTH 64
+@INT8_MIN (-128)
+@INT8_MAX 127
+@UINT8_MAX 255
+@INT16_MIN (-32768)
+@INT16_MAX 32767
+@UINT16_MAX 65535
+@INT32_MIN (-2147483647-1)
+@INT32_MAX 2147483647
+@UINT32_MAX 4294967295U
+@INT64_MIN (-9223372036854775807L-1)
+@INT64_MAX 9223372036854775807L
+@UINT64_MAX 18446744073709551615UL
+@INT8_C(x) x
+@UINT8_C(x) x
+@INT16_C(x) x
+@UINT16_C(x) x
+@INT32_C(x) x
+@UINT32_C(x) x##U
+@INT64_C(x) x##L
+@UINT64_C(x) x##UL
+@INTMAX_C(x) x##L
+@UINTMAX_C(x) x##UL
+~_LEAST8 8
+~_LEAST16 16
+~_LEAST32 32
+~_LEAST64 64
+~_FAST8 8
+~_FAST16 64
+~_FAST32 64
+~_FAST64 64
+~PTR 64
+~MAX 64
+@SIZE_MAX UINT64_MAX
+@SIZE_WIDTH 64
+@PTRDIFF_MIN INT64_MIN
+@PTRDIFF_MAX INT64_MAX
+@PTRDIFF_WIDTH 64
+#ifndef WCHAR_MIN
+@WCHAR_MIN (-2147483647-1)
+#endif
+#ifndef WCHAR_MAX
+@WCHAR_MAX 2147483647
+#endif
+@WCHAR_WIDTH 32
+#ifndef WINT_MIN
+@WINT_MIN 0u
+#endif
+#ifndef WINT_MAX
+@WINT_MAX 0xffffffffu
+#endif
+@WINT_WIDTH 32
+@SIG_ATOMIC_MIN INT32_MIN
+@SIG_ATOMIC_MAX INT32_MAX
+@SIG_ATOMIC_WIDTH 32
+#endif

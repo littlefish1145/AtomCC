@@ -1,6 +1,6 @@
 #include "atom.h"
 #include "unicode_data.h"
-#include "tgmath_text.h"
+#include "builtin_header_packed.h"
 
 /* Tokens above ASCII. Identifiers are slices of the original source. */
 
@@ -524,373 +524,11 @@ void line_directive(void);
 
 char *include_dirs[128];
 long dir_count;
-char *builtin_text;
-char **builtin_tail;
+const unsigned char *builtin_text;
+char builtin_decoded[BUILTIN_DECODED_CAPACITY];
 
 /* Built-in text uses @ for #define and ~ for a family of integer limits. */
-long expand_header(char *text, char **tail);
-
-char *builtin_header(char *name) {
-    if (equal(name, "stdarg.h")) return
-            "#ifdef __need___va_list\n#undef __need___va_list\n"
-            "typedef __builtin_va_list __gnuc_va_list;\n"
-            "#elif !defined(__ATOM_STDARG)\n@__ATOM_STDARG\n"
-            "@__STDC_VERSION_STDARG_H__ 202311L\n"
-            "typedef __builtin_va_list va_list;\n"
-            "@va_start(ap,...) __builtin_va_start(ap)\n"
-            "@va_arg __builtin_va_arg\n@va_copy __builtin_va_copy\n"
-            "@va_end(ap) ((void)(ap))\n#endif\n";
-    if (equal(name, "string.h")) return
-        "#ifndef __ATOM_STRING\n@__ATOM_STRING\n@__STDC_VERSION_STRING_H__ 202311L\n"
-        "#include <stddef.h>\n"
-        "void *memcpy(void *restrict,const void *restrict,size_t);\n"
-        "void *memmove(void *,const void *,size_t);\n"
-        "void *memset(void *,int,size_t);\n"
-        "int memcmp(const void *,const void *,size_t);\n"
-        "void *memchr(const void *,int,size_t);\n"
-        "@memchr(p,c,n) _Generic((1?(p):(void *)1),const void *:(const void *)(memchr)((p),(c),(n)),default:(memchr)((p),(c),(n)))\n#endif\n";
-    if (equal(name, "stdlib.h")) return
-        "#ifndef __ATOM_STDLIB\n@__ATOM_STDLIB\n@__STDC_VERSION_STDLIB_H__ 202311L\n"
-        "#include <stddef.h>\n@EXIT_SUCCESS 0\n@EXIT_FAILURE 1\n"
-        "void *malloc(size_t);void *calloc(size_t,size_t);void *realloc(void *,size_t);void free(void *);\n"
-        "[[noreturn]] void abort(void);[[noreturn]] void exit(int);\n#endif\n";
-    if (equal(name, "stdalign.h")) return "\n";
-    if (equal(name, "stdnoreturn.h")) return "@noreturn _Noreturn\n@__noreturn_is_defined 1\n";
-    if (equal(name, "stdckdint.h")) return
-        "@__STDC_VERSION_STDCKDINT_H__ 202311L\n"
-        "@ckd_add(r,a,b) __builtin_add_overflow((a),(b),(r))\n"
-        "@ckd_sub(r,a,b) __builtin_sub_overflow((a),(b),(r))\n"
-        "@ckd_mul(r,a,b) __builtin_mul_overflow((a),(b),(r))\n";
-    if (equal(name, "stdbool.h")) return "@__bool_true_false_are_defined 1\n";
-    if (equal(name, "stddef.h")) return
-        "#ifndef __ATOM_STDDEF\n@__ATOM_STDDEF\n@__STDC_VERSION_STDDEF_H__ 202311L\n"
-        "typedef unsigned long size_t;typedef long ptrdiff_t;typedef int wchar_t;\n"
-        "typedef __atom_max_align max_align_t;typedef typeof(nullptr) nullptr_t;\n"
-        "@NULL nullptr\n@offsetof(t,m) __builtin_offsetof(t,m)\n#endif\n";
-    if (equal(name, "fenv.h")) return
-        "#ifndef __ATOM_FENV\n@__ATOM_FENV\n@__STDC_VERSION_FENV_H__ 202311L\n"
-        "@FE_TONEAREST 0\n@FE_DOWNWARD 1024\n@FE_UPWARD 2048\n@FE_TOWARDZERO 3072\n"
-        "typedef struct __atom_environment { unsigned int __x87[7]; unsigned int __mxcsr; } fenv_t;\n"
-        "@FE_DFL_ENV ((const fenv_t *)-1)\n"
-        "int fegetround(void);int fesetround(int);\n"
-        "int fegetenv(fenv_t *);int fesetenv(const fenv_t *);int feholdexcept(fenv_t *);\n"
-        "@FE_INVALID 1\n"
-        "@FE_DIVBYZERO 4\n"
-        "@FE_OVERFLOW 8\n"
-        "@FE_UNDERFLOW 16\n"
-        "@FE_INEXACT 32\n"
-        "@FE_ALL_EXCEPT 61\n"
-        "typedef unsigned short fexcept_t;\n"
-        "typedef struct __atom_mode {unsigned short __cw,__pad;unsigned int __mxcsr;} femode_t;\n"
-        "@FE_DFL_MODE ((const femode_t *)-1L)\n"
-        "int fegetmode(femode_t *);int fesetmode(const femode_t *);int feupdateenv(const fenv_t *);\n"
-        "int fetestexcept(int);int feclearexcept(int);int feraiseexcept(int);int fesetexcept(int);\n"
-        "int fegetexceptflag(fexcept_t *,int);int fesetexceptflag(const fexcept_t *,int);\n"
-        "int fetestexceptflag(const fexcept_t *,int);\n"
-        "@fetestexcept(p) __atom_fenv(0,p)\n"
-        "@feclearexcept(p) __atom_fenv(1,p)\n"
-        "@feraiseexcept(p) __atom_fenv(2,p)\n"
-        "@fegetexceptflag(p,m) __atom_fenv(3,p,m)\n"
-        "@fesetexceptflag(p,m) __atom_fenv(4,p,m)\n"
-        "@fetestexceptflag(p,m) __atom_fenv(5,p,m)\n"
-        "@fesetexcept(p) __atom_fenv(6,p)\n"
-        "@fegetenv(p) __atom_fenv(7,p)\n"
-        "@fesetenv(p) __atom_fenv(8,p)\n"
-        "@feholdexcept(p) __atom_fenv(9,p)\n"
-        "@feupdateenv(p) __atom_fenv(10,p)\n"
-        "@fegetmode(p) __atom_fenv(11,p)\n"
-        "@fesetmode(p) __atom_fenv(12,p)\n"
-        "@fegetround() __atom_fenv(13)\n"
-        "@fesetround(p) __atom_fenv(14,p)\n"
-        "#endif\n";
-    if (equal(name, "float.h")) return
-        "#ifndef __ATOM_FLOAT\n@__ATOM_FLOAT\n@__STDC_VERSION_FLOAT_H__ 202311L\n"
-        "@FLT_RADIX 2\n@FLT_ROUNDS ((45 >> (__atom_fenv(13) >> 9)) & 3)\n@FLT_EVAL_METHOD 0\n@DECIMAL_DIG 21\n"
-        "@FLT_MANT_DIG 24\n@FLT_DIG 6\n@FLT_DECIMAL_DIG 9\n"
-        "@FLT_MIN_EXP (-125)\n@FLT_MAX_EXP 128\n"
-        "@FLT_MIN_10_EXP (-37)\n@FLT_MAX_10_EXP 38\n"
-        "@FLT_HAS_SUBNORM 1\n@FLT_IS_IEC_60559 1\n"
-        "@FLT_EPSILON 0x1p-23F\n@FLT_MIN 0x1p-126F\n"
-        "@FLT_TRUE_MIN 0x1p-149F\n@FLT_MAX 0x1.fffffep127F\n"
-        "@DBL_MANT_DIG 53\n@DBL_DIG 15\n@DBL_DECIMAL_DIG 17\n"
-        "@DBL_MIN_EXP (-1021)\n@DBL_MAX_EXP 1024\n"
-        "@DBL_MIN_10_EXP (-307)\n@DBL_MAX_10_EXP 308\n"
-        "@DBL_HAS_SUBNORM 1\n@DBL_IS_IEC_60559 1\n"
-        "@DBL_EPSILON 0x1p-52\n@DBL_MIN 0x1p-1022\n"
-        "@DBL_TRUE_MIN 0x1p-1074\n@DBL_MAX 0x1.fffffffffffffp1023\n"
-        "@LDBL_MANT_DIG 64\n@LDBL_DIG 18\n@LDBL_DECIMAL_DIG 21\n"
-        "@LDBL_MIN_EXP (-16381)\n@LDBL_MAX_EXP 16384\n"
-        "@LDBL_MIN_10_EXP (-4931)\n@LDBL_MAX_10_EXP 4932\n"
-        "@LDBL_HAS_SUBNORM 1\n@LDBL_IS_IEC_60559 1\n"
-        "@LDBL_EPSILON 0x1p-63L\n@LDBL_MIN 0x1p-16382L\n"
-        "@LDBL_TRUE_MIN 0x1p-16445L\n@LDBL_MAX 0x1.fffffffffffffffep16383L\n"
-        "@DEC32_MANT_DIG 7\n@DEC32_MIN_EXP (-94)\n@DEC32_MAX_EXP 97\n"
-        "@DEC32_MIN 1E-95DF\n@DEC32_MAX 9.999999E96DF\n@DEC32_EPSILON 1E-6DF\n"
-        "@DEC32_SUBNORMAL_MIN 0.000001E-95DF\n@DEC32_TRUE_MIN 0.000001E-95DF\n"
-        "@DEC64_MANT_DIG 16\n@DEC64_MIN_EXP (-382)\n@DEC64_MAX_EXP 385\n"
-        "@DEC64_MIN 1E-383DD\n@DEC64_MAX 9.999999999999999E384DD\n@DEC64_EPSILON 1E-15DD\n"
-        "@DEC64_SUBNORMAL_MIN 0.000000000000001E-383DD\n@DEC64_TRUE_MIN 0.000000000000001E-383DD\n"
-        "@DEC128_MANT_DIG 34\n@DEC128_MIN_EXP (-6142)\n@DEC128_MAX_EXP 6145\n"
-        "@DEC128_MIN 1E-6143DL\n@DEC128_MAX 9.999999999999999999999999999999999E6144DL\n"
-        "@DEC128_EPSILON 1E-33DL\n@DEC128_SUBNORMAL_MIN 0.000000000000000000000000000000001E-6143DL\n"
-        "@DEC128_TRUE_MIN 0.000000000000000000000000000000001E-6143DL\n"
-        "@DEC_EVAL_METHOD 2\n"
-        "#endif\n";
-    if (equal(name, "complex.h")) return
-        "#ifndef __ATOM_COMPLEX\n@__ATOM_COMPLEX\n@__STDC_VERSION_COMPLEX_H__ 202311L\n"
-        "@complex _Complex\n"
-        "@_Complex_I (__builtin_complex(0.0f, 1.0f))\n"
-        "@I _Complex_I\n"
-        "@CMPLX(x,y) __builtin_complex((double)(x), (double)(y))\n"
-        "@CMPLXF(x,y) __builtin_complex((float)(x), (float)(y))\n"
-        "@CMPLXL(x,y) __builtin_complex((long double)(x), (long double)(y))\n"
-        "double (creal)(double _Complex);float (crealf)(float _Complex);"
-        "long double (creall)(long double _Complex);\n"
-        "double (cimag)(double _Complex);float (cimagf)(float _Complex);"
-        "long double (cimagl)(long double _Complex);\n"
-        "double _Complex (conj)(double _Complex);float _Complex (conjf)(float _Complex);"
-        "long double _Complex (conjl)(long double _Complex);\n"
-        "@creal(z) __atom_cx_real((double _Complex)(z))\n"
-        "@crealf(z) __atom_cx_real((float _Complex)(z))\n"
-        "@creall(z) __atom_cx_real((long double _Complex)(z))\n"
-        "@cimag(z) __atom_cx_imag((double _Complex)(z))\n"
-        "@cimagf(z) __atom_cx_imag((float _Complex)(z))\n"
-        "@cimagl(z) __atom_cx_imag((long double _Complex)(z))\n"
-        "@conj(z) __atom_cx_conj((double _Complex)(z))\n"
-        "@conjf(z) __atom_cx_conj((float _Complex)(z))\n"
-        "@conjl(z) __atom_cx_conj((long double _Complex)(z))\n"
-        "double cabs(double _Complex);float cabsf(float _Complex);long double cabsl(long double _Complex);\n"
-        "double carg(double _Complex);float cargf(float _Complex);long double cargl(long double _Complex);\n"
-        "double _Complex cproj(double _Complex);float _Complex cprojf(float _Complex);"
-        "long double _Complex cprojl(long double _Complex);\n"
-        "double _Complex cacos(double _Complex);float _Complex cacosf(float _Complex);"
-        "long double _Complex cacosl(long double _Complex);\n"
-        "double _Complex casin(double _Complex);float _Complex casinf(float _Complex);"
-        "long double _Complex casinl(long double _Complex);\n"
-        "double _Complex catan(double _Complex);float _Complex catanf(float _Complex);"
-        "long double _Complex catanl(long double _Complex);\n"
-        "double _Complex ccos(double _Complex);float _Complex ccosf(float _Complex);"
-        "long double _Complex ccosl(long double _Complex);\n"
-        "double _Complex csin(double _Complex);float _Complex csinf(float _Complex);"
-        "long double _Complex csinl(long double _Complex);\n"
-        "double _Complex ctan(double _Complex);float _Complex ctanf(float _Complex);"
-        "long double _Complex ctanl(long double _Complex);\n"
-        "double _Complex cacosh(double _Complex);float _Complex cacoshf(float _Complex);"
-        "long double _Complex cacoshl(long double _Complex);\n"
-        "double _Complex casinh(double _Complex);float _Complex casinhf(float _Complex);"
-        "long double _Complex casinhl(long double _Complex);\n"
-        "double _Complex catanh(double _Complex);float _Complex catanhf(float _Complex);"
-        "long double _Complex catanhl(long double _Complex);\n"
-        "double _Complex ccosh(double _Complex);float _Complex ccoshf(float _Complex);"
-        "long double _Complex ccoshl(long double _Complex);\n"
-        "double _Complex csinh(double _Complex);float _Complex csinhf(float _Complex);"
-        "long double _Complex csinhl(long double _Complex);\n"
-        "double _Complex ctanh(double _Complex);float _Complex ctanhf(float _Complex);"
-        "long double _Complex ctanhl(long double _Complex);\n"
-        "double _Complex cexp(double _Complex);float _Complex cexpf(float _Complex);"
-        "long double _Complex cexpl(long double _Complex);\n"
-        "double _Complex clog(double _Complex);float _Complex clogf(float _Complex);"
-        "long double _Complex clogl(long double _Complex);\n"
-        "double _Complex cpow(double _Complex,double _Complex);"
-        "float _Complex cpowf(float _Complex,float _Complex);"
-        "long double _Complex cpowl(long double _Complex,long double _Complex);\n"
-        "double _Complex csqrt(double _Complex);float _Complex csqrtf(float _Complex);"
-        "long double _Complex csqrtl(long double _Complex);\n"
-        "#endif\n";
-    if (equal(name, "stdatomic.h")) return
-        "#ifndef __ATOM_STDATOMIC\n@__ATOM_STDATOMIC\n@__STDC_VERSION_STDATOMIC_H__ 202311L\n"
-        "@ATOMIC_BOOL_LOCK_FREE 1\n@ATOMIC_CHAR_LOCK_FREE 1\n@ATOMIC_CHAR16_T_LOCK_FREE 1\n"
-        "@ATOMIC_CHAR32_T_LOCK_FREE 1\n@ATOMIC_WCHAR_T_LOCK_FREE 1\n@ATOMIC_SHORT_LOCK_FREE 1\n"
-        "@ATOMIC_INT_LOCK_FREE 1\n@ATOMIC_LONG_LOCK_FREE 1\n@ATOMIC_LLONG_LOCK_FREE 1\n"
-        "@ATOMIC_POINTER_LOCK_FREE 1\n"
-        "typedef enum memory_order { memory_order_relaxed, memory_order_consume, "
-        "memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst } memory_order;\n"
-        "typedef _Atomic _Bool atomic_bool;\n"
-        "typedef _Atomic char atomic_char;typedef _Atomic signed char atomic_schar;"
-        "typedef _Atomic unsigned char atomic_uchar;\n"
-        "typedef _Atomic short atomic_short;typedef _Atomic unsigned short atomic_ushort;\n"
-        "typedef _Atomic int atomic_int;typedef _Atomic unsigned int atomic_uint;\n"
-        "typedef _Atomic long atomic_long;typedef _Atomic unsigned long atomic_ulong;\n"
-        "typedef _Atomic long long atomic_llong;typedef _Atomic unsigned long long atomic_ullong;\n"
-        "typedef _Atomic unsigned short atomic_char16_t;typedef _Atomic unsigned int atomic_char32_t;\n"
-        "typedef _Atomic int atomic_wchar_t;typedef _Atomic unsigned char atomic_char8_t;\n"
-        "typedef _Atomic long atomic_intptr_t;typedef _Atomic unsigned long atomic_uintptr_t;\n"
-        "typedef _Atomic unsigned long atomic_size_t;typedef _Atomic long atomic_ptrdiff_t;\n"
-        "typedef _Atomic long atomic_intmax_t;typedef _Atomic unsigned long atomic_uintmax_t;\n"
-        "typedef _Atomic signed char atomic_int_least8_t;typedef _Atomic unsigned char atomic_uint_least8_t;\n"
-        "typedef _Atomic short atomic_int_least16_t;typedef _Atomic unsigned short atomic_uint_least16_t;\n"
-        "typedef _Atomic int atomic_int_least32_t;typedef _Atomic unsigned int atomic_uint_least32_t;\n"
-        "typedef _Atomic long atomic_int_least64_t;typedef _Atomic unsigned long atomic_uint_least64_t;\n"
-        "typedef _Atomic signed char atomic_int_fast8_t;typedef _Atomic unsigned char atomic_uint_fast8_t;\n"
-        "typedef _Atomic long atomic_int_fast16_t;typedef _Atomic unsigned long atomic_uint_fast16_t;\n"
-        "typedef _Atomic long atomic_int_fast32_t;typedef _Atomic unsigned long atomic_uint_fast32_t;\n"
-        "typedef _Atomic long atomic_int_fast64_t;typedef _Atomic unsigned long atomic_uint_fast64_t;\n"
-        "typedef _Atomic unsigned char atomic_flag;\n"
-        "@ATOMIC_FLAG_INIT 0\n"
-        "@atomic_init(p,v) (__atom_atomic_store((p),(v)))\n"
-        "@atomic_is_lock_free(p) __atom_atomic_lock_free((p))\n"
-        "@atomic_load(p) __atom_atomic_load((p))\n"
-        "@atomic_load_explicit(p,o) __atom_atomic_load(((__atom_atomic_order_check((o),0)),(p)))\n"
-        "@atomic_store(p,v) (__atom_atomic_store((p),(v)))\n"
-        "@atomic_store_explicit(p,v,o) (__atom_atomic_store(((__atom_atomic_order_check((o),1)),(p)),(v)))\n"
-        "@atomic_exchange(p,v) __atom_atomic_exchange((p),(v))\n"
-        "@atomic_exchange_explicit(p,v,o) __atom_atomic_exchange(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_compare_exchange_strong(p,e,d) __atom_atomic_cmpxchg((p),(e),(d))\n"
-        "@atomic_compare_exchange_strong_explicit(p,e,d,s,f) __atom_atomic_cmpxchg(((__atom_atomic_order_check((s),2)),(__atom_atomic_order_check((f),3)),(p)),(e),(d))\n"
-        "@atomic_compare_exchange_weak(p,e,d) __atom_atomic_cmpxchg((p),(e),(d))\n"
-        "@atomic_compare_exchange_weak_explicit(p,e,d,s,f) __atom_atomic_cmpxchg(((__atom_atomic_order_check((s),2)),(__atom_atomic_order_check((f),3)),(p)),(e),(d))\n"
-        "@atomic_fetch_add(p,v) __atom_atomic_fetch_add((p),(v))\n"
-        "@atomic_fetch_add_explicit(p,v,o) __atom_atomic_fetch_add(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_fetch_sub(p,v) __atom_atomic_fetch_sub((p),(v))\n"
-        "@atomic_fetch_sub_explicit(p,v,o) __atom_atomic_fetch_sub(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_fetch_or(p,v) __atom_atomic_fetch_or((p),(v))\n"
-        "@atomic_fetch_or_explicit(p,v,o) __atom_atomic_fetch_or(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_fetch_xor(p,v) __atom_atomic_fetch_xor((p),(v))\n"
-        "@atomic_fetch_xor_explicit(p,v,o) __atom_atomic_fetch_xor(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_fetch_and(p,v) __atom_atomic_fetch_and((p),(v))\n"
-        "@atomic_fetch_and_explicit(p,v,o) __atom_atomic_fetch_and(((__atom_atomic_order_check((o),2)),(p)),(v))\n"
-        "@atomic_thread_fence(o) ((__atom_atomic_order_check((o),2)),__atom_atomic_fence())\n"
-        "@atomic_signal_fence(o) ((__atom_atomic_order_check((o),2)),__atom_atomic_fence())\n"
-        "@atomic_flag_test_and_set(p) (__atom_atomic_exchange((p),1) != 0)\n"
-        "@atomic_flag_test_and_set_explicit(p,o) (__atom_atomic_exchange(((__atom_atomic_order_check((o),2)),(p)),1) != 0)\n"
-        "@atomic_flag_clear(p) (__atom_atomic_store((p),0))\n"
-        "@atomic_flag_clear_explicit(p,o) (__atom_atomic_store(((__atom_atomic_order_check((o),1)),(p)),0))\n"
-        "@kill_dependency(y) (y)\n"
-        "#endif\n";
-    if (equal(name, "iso646.h")) return
-        "#ifndef __ATOM_ISO646\n@__ATOM_ISO646\n"
-        "@and &&\n@and_eq &=\n@bitand &\n@bitor |\n@compl ~\n@not !\n"
-        "@not_eq !=\n@or ||\n@or_eq |=\n@xor ^\n@xor_eq ^=\n#endif\n";
-    if (equal(name, "uchar.h")) return
-        "#ifndef __ATOM_UCHAR\n@__ATOM_UCHAR\n@__STDC_VERSION_UCHAR_H__ 202311L\n"
-        "typedef unsigned char char8_t;typedef unsigned short char16_t;"
-        "typedef unsigned int char32_t;typedef unsigned long size_t;\n"
-        "#ifndef __ATOM_MBSTATE_DEFINED\n@__ATOM_MBSTATE_DEFINED\n"
-        "typedef struct __atom_mbstate { int __count; union { unsigned int __wch; "
-        "char __wchb[4]; } __value; } mbstate_t;\n#endif\n"
-        "#ifndef __STDC_UTF_8__\n@__STDC_UTF_8__ 1\n#endif\n"
-        "#ifndef __STDC_UTF_16__\n@__STDC_UTF_16__ 1\n#endif\n"
-        "#ifndef __STDC_UTF_32__\n@__STDC_UTF_32__ 1\n#endif\n"
-        "size_t mbrtoc8(char8_t *,const char *,size_t,mbstate_t *);"
-        "size_t c8rtomb(char *,char8_t,mbstate_t *);\n"
-        "size_t mbrtoc16(char16_t *,const char *,size_t,mbstate_t *);"
-        "size_t c16rtomb(char *,char16_t,mbstate_t *);\n"
-        "size_t mbrtoc32(char32_t *,const char *,size_t,mbstate_t *);"
-        "size_t c32rtomb(char *,char32_t,mbstate_t *);\n#endif\n";
-    if (equal(name, "wchar.h")) return
-        "#ifndef __ATOM_WCHAR\n@__ATOM_WCHAR\n@__STDC_VERSION_WCHAR_H__ 202311L\n"
-        "typedef int wchar_t;typedef unsigned int wint_t;typedef unsigned long size_t;\n"
-        "#ifndef __ATOM_MBSTATE_DEFINED\n@__ATOM_MBSTATE_DEFINED\n"
-        "typedef struct __atom_mbstate { int __count; union { unsigned int __wch; "
-        "char __wchb[4]; } __value; } mbstate_t;\n#endif\n"
-        "#ifndef __ATOM_FILE_DEFINED\n@__ATOM_FILE_DEFINED\n"
-        "typedef struct __atom_FILE FILE;\n#endif\n"
-        "typedef __builtin_va_list va_list;\nstruct tm;\n"
-        "#ifndef WCHAR_MIN\n@WCHAR_MIN (-2147483647-1)\n#endif\n"
-        "#ifndef WCHAR_MAX\n@WCHAR_MAX 2147483647\n#endif\n"
-        "#ifndef WEOF\n@WEOF 0xffffffffu\n#endif\n"
-        "#ifndef WINT_MIN\n@WINT_MIN 0u\n#endif\n"
-        "#ifndef WINT_MAX\n@WINT_MAX 0xffffffffu\n#endif\n"
-        "size_t wcslen(const wchar_t *);"
-        "wchar_t *wcscpy(wchar_t *,const wchar_t *);"
-        "wchar_t *wcsncpy(wchar_t *,const wchar_t *,size_t);"
-        "wchar_t *wcscat(wchar_t *,const wchar_t *);"
-        "wchar_t *wcsncat(wchar_t *,const wchar_t *,size_t);\n"
-        "int wcscmp(const wchar_t *,const wchar_t *);"
-        "int wcsncmp(const wchar_t *,const wchar_t *,size_t);"
-        "int wcscoll(const wchar_t *,const wchar_t *);"
-        "size_t wcsxfrm(wchar_t *,const wchar_t *,size_t);\n"
-        "wchar_t *wcschr(const wchar_t *,wchar_t);"
-        "wchar_t *wcsrchr(const wchar_t *,wchar_t);"
-        "wchar_t *wcsstr(const wchar_t *,const wchar_t *);"
-        "wchar_t *wcspbrk(const wchar_t *,const wchar_t *);"
-        "size_t wcsspn(const wchar_t *,const wchar_t *);"
-        "size_t wcscspn(const wchar_t *,const wchar_t *);"
-        "wchar_t *wcstok(wchar_t *,const wchar_t *,wchar_t **);\n"
-        "wchar_t *wmemchr(const wchar_t *,wchar_t,size_t);"
-        "int wmemcmp(const wchar_t *,const wchar_t *,size_t);"
-        "wchar_t *wmemcpy(wchar_t *,const wchar_t *,size_t);"
-        "wchar_t *wmemmove(wchar_t *,const wchar_t *,size_t);"
-        "wchar_t *wmemset(wchar_t *,wchar_t,size_t);\n"
-        "long wcstol(const wchar_t *,wchar_t **,int);"
-        "unsigned long wcstoul(const wchar_t *,wchar_t **,int);"
-        "long long wcstoll(const wchar_t *,wchar_t **,int);"
-        "unsigned long long wcstoull(const wchar_t *,wchar_t **,int);\n"
-        "float wcstof(const wchar_t *,wchar_t **);"
-        "double wcstod(const wchar_t *,wchar_t **);"
-        "long double wcstold(const wchar_t *,wchar_t **);\n"
-        "wint_t btowc(int);int wctob(wint_t);"
-        "int mbsinit(const mbstate_t *);\n"
-        "size_t mbrlen(const char *,size_t,mbstate_t *);"
-        "size_t mbrtowc(wchar_t *,const char *,size_t,mbstate_t *);"
-        "size_t wcrtomb(char *,wchar_t,mbstate_t *);\n"
-        "size_t mbsrtowcs(wchar_t *,const char **,size_t,mbstate_t *);"
-        "size_t wcsrtombs(char *,const wchar_t **,size_t,mbstate_t *);\n"
-        "int fwprintf(FILE *,const wchar_t *,...);int fwscanf(FILE *,const wchar_t *,...);"
-        "int swprintf(wchar_t *,size_t,const wchar_t *,...);"
-        "int swscanf(const wchar_t *,const wchar_t *,...);\n"
-        "int vfwprintf(FILE *,const wchar_t *,va_list);"
-        "int vfwscanf(FILE *,const wchar_t *,va_list);"
-        "int vswprintf(wchar_t *,size_t,const wchar_t *,va_list);"
-        "int vswscanf(const wchar_t *,const wchar_t *,va_list);\n"
-        "int vwprintf(const wchar_t *,va_list);int vwscanf(const wchar_t *,va_list);"
-        "int wprintf(const wchar_t *,...);int wscanf(const wchar_t *,...);\n"
-        "wint_t fgetwc(FILE *);wchar_t *fgetws(wchar_t *,int,FILE *);"
-        "wint_t fputwc(wchar_t,FILE *);int fputws(const wchar_t *,FILE *);"
-        "int fwide(FILE *,int);\n"
-        "wint_t getwc(FILE *);wint_t getwchar(void);wint_t putwc(wchar_t,FILE *);"
-        "wint_t putwchar(wchar_t);wint_t ungetwc(wint_t,FILE *);\n"
-        "size_t wcsftime(wchar_t *,size_t,const wchar_t *,const struct tm *);\n#endif\n";
-    if (equal(name, "wctype.h")) return
-        "#ifndef __ATOM_WCTYPE\n@__ATOM_WCTYPE\n@__STDC_VERSION_WCTYPE_H__ 202311L\n"
-        "typedef unsigned int wint_t;typedef unsigned long wctype_t;"
-        "typedef const int *wctrans_t;\n"
-        "#ifndef WEOF\n@WEOF 0xffffffffu\n#endif\n"
-        "int iswalnum(wint_t);int iswalpha(wint_t);int iswblank(wint_t);"
-        "int iswcntrl(wint_t);int iswdigit(wint_t);int iswgraph(wint_t);\n"
-        "int iswlower(wint_t);int iswprint(wint_t);int iswpunct(wint_t);"
-        "int iswspace(wint_t);int iswupper(wint_t);int iswxdigit(wint_t);\n"
-        "wint_t towlower(wint_t);wint_t towupper(wint_t);"
-        "wctype_t wctype(const char *);int iswctype(wint_t,wctype_t);\n"
-        "wctrans_t wctrans(const char *);wint_t towctrans(wint_t,wctrans_t);\n#endif\n";
-    if (equal(name, "limits.h")) return
-        "#ifndef __ATOM_LIMITS\n@__ATOM_LIMITS\n@__STDC_VERSION_LIMITS_H__ 202311L\n"
-        "@CHAR_BIT 8\n@MB_LEN_MAX 16\n@BITINT_MAXWIDTH __BITINT_MAXWIDTH__\n"
-        "@BOOL_WIDTH 1\n@BOOL_MAX 1\n"
-        "@CHAR_WIDTH 8\n@SCHAR_WIDTH 8\n@UCHAR_WIDTH 8\n"
-        "@CHAR_MIN (-128)\n@CHAR_MAX 127\n@SCHAR_MIN (-128)\n@SCHAR_MAX 127\n@UCHAR_MAX 255\n"
-        "@SHRT_WIDTH 16\n@USHRT_WIDTH 16\n@SHRT_MIN (-32768)\n@SHRT_MAX 32767\n@USHRT_MAX 65535\n"
-        "@INT_WIDTH 32\n@UINT_WIDTH 32\n@INT_MIN (-2147483647-1)\n@INT_MAX 2147483647\n@UINT_MAX 4294967295U\n"
-        "@LONG_WIDTH 64\n@ULONG_WIDTH 64\n@LONG_MIN (-9223372036854775807L-1)\n@LONG_MAX 9223372036854775807L\n@ULONG_MAX 18446744073709551615UL\n"
-        "@LLONG_WIDTH 64\n@ULLONG_WIDTH 64\n@LLONG_MIN (-9223372036854775807LL-1)\n@LLONG_MAX 9223372036854775807LL\n@ULLONG_MAX 18446744073709551615ULL\n#endif\n";
-    if (equal(name, "stdint.h")) return
-        "#ifndef __ATOM_STDINT\n@__ATOM_STDINT\n@__STDC_VERSION_STDINT_H__ 202311L\n"
-        "@__ATOM_TYPES(T,N) typedef T int##N##_t,int_least##N##_t; typedef unsigned T uint##N##_t,uint_least##N##_t;\n"
-        "__ATOM_TYPES(char,8) __ATOM_TYPES(short,16) __ATOM_TYPES(int,32) __ATOM_TYPES(long,64)\n#undef __ATOM_TYPES\n"
-        "typedef char int_fast8_t;typedef unsigned char uint_fast8_t;\n"
-        "typedef long intptr_t,intmax_t,int_fast16_t,int_fast32_t,int_fast64_t;\n"
-        "typedef unsigned long uintptr_t,uintmax_t,uint_fast16_t,uint_fast32_t,uint_fast64_t;\n"
-        "@INT8_WIDTH 8\n@INT16_WIDTH 16\n@INT32_WIDTH 32\n@INT64_WIDTH 64\n"
-        "@UINT8_WIDTH 8\n@UINT16_WIDTH 16\n@UINT32_WIDTH 32\n@UINT64_WIDTH 64\n"
-        "@INT8_MIN (-128)\n@INT8_MAX 127\n@UINT8_MAX 255\n"
-        "@INT16_MIN (-32768)\n@INT16_MAX 32767\n@UINT16_MAX 65535\n"
-        "@INT32_MIN (-2147483647-1)\n@INT32_MAX 2147483647\n@UINT32_MAX 4294967295U\n"
-        "@INT64_MIN (-9223372036854775807L-1)\n@INT64_MAX 9223372036854775807L\n@UINT64_MAX 18446744073709551615UL\n"
-        "@INT8_C(x) x\n@UINT8_C(x) x\n@INT16_C(x) x\n@UINT16_C(x) x\n"
-        "@INT32_C(x) x\n@UINT32_C(x) x##U\n@INT64_C(x) x##L\n@UINT64_C(x) x##UL\n"
-        "@INTMAX_C(x) x##L\n@UINTMAX_C(x) x##UL\n"
-        "~_LEAST8 8\n~_LEAST16 16\n~_LEAST32 32\n~_LEAST64 64\n"
-        "~_FAST8 8\n~_FAST16 64\n~_FAST32 64\n~_FAST64 64\n~PTR 64\n~MAX 64\n"
-        "@SIZE_MAX UINT64_MAX\n@SIZE_WIDTH 64\n@PTRDIFF_MIN INT64_MIN\n@PTRDIFF_MAX INT64_MAX\n@PTRDIFF_WIDTH 64\n"
-        "#ifndef WCHAR_MIN\n@WCHAR_MIN (-2147483647-1)\n#endif\n"
-        "#ifndef WCHAR_MAX\n@WCHAR_MAX 2147483647\n#endif\n"
-        "@WCHAR_WIDTH 32\n"
-        "#ifndef WINT_MIN\n@WINT_MIN 0u\n#endif\n"
-        "#ifndef WINT_MAX\n@WINT_MAX 0xffffffffu\n#endif\n"
-        "@WINT_WIDTH 32\n"
-        "@SIG_ATOMIC_MIN INT32_MIN\n@SIG_ATOMIC_MAX INT32_MAX\n@SIG_ATOMIC_WIDTH 32\n#endif\n";
-    return 0;
-}
+long expand_header(char *text);
 
 long resource_slot = -1;
 long system_dir_start;
@@ -991,7 +629,6 @@ void configure_headers(void) {
 long resolve_path(char *path, long name, long len, long angle, long embed, long next_header) {
     if (!len) fail("invalid include path");
     builtin_text = 0;
-    builtin_tail = 0;
     long absolute = source[name] == '/';
     long i = angle ? 0 : -1;
     if (next_header) {
@@ -1046,8 +683,7 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
             if (!absolute) resolved_slot = i;
             if (hosted && !absolute && !embed && i >= system_dir_start &&
                 equal(path + n, "tgmath.h")) {
-                builtin_text = TGMATH_TEXT;
-                builtin_tail = tgmath_tail;
+                builtin_text = tgmath_packed;
             }
             return 1;
         }
@@ -1081,8 +717,12 @@ void include_file(char *path) {
     cond_floor = cond_depth;
     include_depth = i + 1;
     scan_line = 1 - splice_count;
-    if (builtin_text) cursor = expand_header(builtin_text, builtin_tail);
-    else cursor = read_input(path);
+    if (builtin_text) {
+        long size = packed_text_size(builtin_text);
+        unpack_text(builtin_decoded, builtin_text, size);
+        builtin_decoded[size] = 0;
+        cursor = expand_header(builtin_decoded);
+    } else cursor = read_input(path);
     physical_name = input_name = path;
     limit = source_size - 1;
 }
