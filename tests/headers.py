@@ -2,7 +2,6 @@
 
 import argparse
 import os
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,15 +74,6 @@ def run(compiler, resource_dir, work):
                 continue
         path = source(header, f"#include <{header}.h>\n{check}\n")
         result = invoke([*hosted, "-c", path, "-o", work / "header.o"])
-        if result.returncode and header == "tgmath":
-            diagnostic = re.search(r"^(.*/tgmath\.h):(\d+): atomcc: active #error directive$",
-                                   result.stderr, re.MULTILINE)
-            if diagnostic:
-                header_path, line = diagnostic.groups()
-                directive = Path(header_path).read_text().splitlines()[int(line) - 1]
-                if "Unsupported compiler" in directive:
-                    print("LIMITATION tgmath.h (glibc requires compiler extensions)")
-                    continue
         if result.returncode:
             raise RuntimeError(f"{header}.h: {result.stderr.strip()}")
         print(f"PASS {header}.h")
@@ -157,11 +147,22 @@ size_t z;
             f"--sysroot={work / 'root'}", "-c", isolated, "-o", work / "isolated.o"],
            check=True)
 
+    (first / "tgmath.h").write_text("enum { user_tgmath = 1 };\n")
+    override = source("override", "#include <tgmath.h>\nstatic_assert(user_tgmath == 1);\n")
+    invoke([*hosted, "-I", first, "-c", override, "-o", work / "override.o"], check=True)
+
+    rejected = source("tgmath-invalid", "#include <tgmath.h>\n"
+                      "double f(void) { return ceil(1.0i); }\n")
+    result = invoke([*hosted, "-c", rejected, "-o", work / "invalid.o"])
+    if result.returncode != 1 or "no matching generic type" not in result.stderr:
+        raise RuntimeError(f"tgmath real-only overload must reject complex: {result.stderr}")
+
     fixtures = Path(__file__).parent / "hosted"
     for opt in ("-O0", "-Oz"):
         for files, expected in (
             (["library.c"], "Hello, AtomCC 42\n"),
             (["math.c", "sort.c"], "sorted 3 values\n"),
+            (["tgmath.c"], ""),
         ):
             compile_result = invoke([*hosted, opt, "-lm", "-o", output,
                                      *(fixtures / filename for filename in files)])

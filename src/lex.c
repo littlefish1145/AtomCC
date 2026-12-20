@@ -1,5 +1,6 @@
 #include "atom.h"
 #include "unicode_data.h"
+#include "tgmath_text.h"
 
 /* Tokens above ASCII. Identifiers are slices of the original source. */
 
@@ -484,9 +485,10 @@ void line_directive(void);
 char *include_dirs[128];
 long dir_count;
 char *builtin_text;
+char *builtin_tail;
 
 /* Built-in text uses @ for #define and ~ for a family of integer limits. */
-long expand_header(char *text);
+long expand_header(char *text, char *tail);
 
 char *builtin_header(char *name) {
     if (equal(name, "stdarg.h")) return
@@ -948,7 +950,7 @@ void configure_headers(void) {
 /* Quoted includes try the containing directory before user search paths. */
 long resolve_path(char *path, long name, long len, long angle, long embed, long next_header) {
     if (!len) fail("invalid include path");
-    builtin_text = 0;
+    builtin_text = builtin_tail = 0;
     long absolute = source[name] == '/';
     long i = angle ? 0 : -1;
     if (next_header) {
@@ -987,12 +989,11 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
             resolved_slot = i;
             return builtin_text != 0;
         }
-        /* These headers need Clang floating/width macros or overloaded
-         * functions. Prefer the libc header or the existing native header. */
+        /* These headers need target macros supplied by the native headers. */
         if (i == resource_slot && !absolute && i >= 0) {
             char *header = path + n;
             if (equal(header, "limits.h") || equal(header, "float.h") ||
-                equal(header, "tgmath.h") || (!hosted && (equal(header, "stdint.h") ||
+                (!hosted && (equal(header, "stdint.h") ||
                 equal(header, "stdatomic.h")))) {
                 i++;
                 continue;
@@ -1002,6 +1003,11 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
         if (syscall(4, path, info, 0) == 0 && (info[3] & 61440) == 32768 &&
             syscall(21, path, 4, 0) == 0) {
             if (!absolute) resolved_slot = i;
+            if (hosted && !absolute && !embed && i >= system_dir_start &&
+                equal(path + n, "tgmath.h")) {
+                builtin_text = TGMATH_TEXT;
+                builtin_tail = TGMATH_REAL_TEXT;
+            }
             return 1;
         }
         i = i + 1;
@@ -1034,7 +1040,7 @@ void include_file(char *path) {
     cond_floor = cond_depth;
     include_depth = i + 1;
     scan_line = 1 - splice_count;
-    if (builtin_text) cursor = expand_header(builtin_text);
+    if (builtin_text) cursor = expand_header(builtin_text, builtin_tail);
     else cursor = read_input(path);
     physical_name = input_name = path;
     limit = source_size - 1;
