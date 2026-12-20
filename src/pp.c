@@ -623,7 +623,7 @@ void ascend(void);
 
 /* Parse skipped operands for syntax and signedness without evaluating them. */
 long pp_unsigned;
-long resource(char *path, long embed, long probe, long run);
+long resource(char *path, long kind, long probe, long run);
 
 long pp_expr(long min, long evaluate);
 
@@ -786,7 +786,8 @@ void byte_digits(long n) {
 }
 
 /* Parameter token lists are expanded once, then replayed around raw bytes. */
-long resource(char *path, long embed, long probe, long run) {
+long resource(char *path, long kind, long probe, long run) {
+    long embed = kind == 1;
     long angle = token == '<';
     long name = start + 1;
     long len = length - 2;
@@ -832,7 +833,7 @@ long resource(char *path, long embed, long probe, long run) {
         }
         scan_expanded();
     }
-    if (!resolve_path(path, name, len, angle, embed)) {
+    if (!resolve_path(path, name, len, angle, embed, kind == 2)) {
         if (!probe) fail(embed ? "cannot open embed input" : "cannot open input");
         return 0;
     }
@@ -878,15 +879,15 @@ long resource(char *path, long embed, long probe, long run) {
     return embed && !found ? 2 : 1;
 }
 
-void file_directive(long embed) {
+void file_directive(long kind) {
     if (include_depth >= 32) fail("include nesting exceeds 32 files");
     char *path = include_paths + include_depth * 4096;
     long end = directive_begin();
-    resource(path, embed, 0, 1);
+    resource(path, kind, 0, 1);
     if (token) fail("unexpected text after include path");
     prescan_depth = 0;
     limit = end;
-    if (embed) {
+    if (kind == 1) {
         long begin = pp_source(pp_buffer, 0, pp_size);
         pp_size = 0;
         push_macro(0, begin, source_size - 1);
@@ -907,7 +908,7 @@ void two_digits(long n, long pad) {
 
 /* Generate the date and time once per compiler invocation, in UTC. */
 long predefined_text(void) {
-    header_text("#define __STDC__ 1\n#define __STDC_VERSION__ 202311L\n#define __STDC_HOSTED__ 0\n"
+    header_text("#define __STDC__ 1\n#define __STDC_VERSION__ 202311L\n"
         "#define __STDC_IEC_60559_COMPLEX__ 201404L\n"
         "#define __STDC_IEC_60559_DFP__ 202311L\n"
         "#define __DEC_EVAL_METHOD__ 2\n#define __DECIMAL_BID_FORMAT__ 1\n"
@@ -928,6 +929,7 @@ long predefined_text(void) {
         "#define __STDC_ISO_10646__ 201706L\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
+    header_text(hosted ? "#define __STDC_HOSTED__ 1\n" : "#define __STDC_HOSTED__ 0\n");
     long now = syscall(201, 0, 0, 0);
     if (now < 0 || now > 253402300799) {
         header_text("#define __DATE__ \"??? ?? ????\"\n#define __TIME__ \"??:??:??\"\n");

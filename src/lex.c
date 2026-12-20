@@ -375,6 +375,12 @@ long parent_cond_floor[32];
 long cond_floor;
 char *parent_name[32];
 char *parent_path[32];
+long parent_search_slot[32];
+long search_slot = -1;
+long resolved_slot;
+long once_count;
+long once_device[4096];
+long once_inode[4096];
 char include_paths[135168];
 
 void horizontal_space(void) {
@@ -468,7 +474,7 @@ long active_cond(void) {
 
 long condition_value(void);
 
-void file_directive(long embed);
+void file_directive(long kind);
 void line_directive(void);
 
 char *include_dirs[128];
@@ -830,13 +836,100 @@ char *builtin_header(char *name) {
     return 0;
 }
 
+long hosted;
+long no_system_includes;
+char *resource_dir;
+char *sysroot = "";
+char system_paths[4][4096];
+
+long append_path(char *out, long n, char *part) {
+    while (*part) {
+        if (n == 4095) fail("include path is too long");
+        out[n++] = *part++;
+    }
+    out[n] = 0;
+    return n;
+}
+
+void add_include_dir(char *path) {
+    if (dir_count == 128) fail("too many include directories");
+    include_dirs[dir_count++] = path;
+}
+
+/* Native Clang installs commonly expose resources under lib/clang/VERSION.
+ * Pick the greatest numeric major version without starting a subprocess. */
+long find_clang_resource(char *base, char *out) {
+    long fd = syscall(2, base, 65536, 0);
+    if (fd < 0) return 0;
+    long best = -1;
+    long records[512];
+    long used;
+    while ((used = syscall(217, fd, records, sizeof records)) > 0) {
+        char *record = (char *)records;
+        long pos = 0;
+        while (pos < used) {
+            char *name = record + pos + 19;
+            long size = (unsigned char)record[pos + 16] + 256 * (unsigned char)record[pos + 17];
+            pos += size;
+            if (*name < '0' || *name > '9') continue;
+            char *p = name;
+            long major = 0;
+            while (*p >= '0' && *p <= '9' && major < 10000)
+                major = major * 10 + *p++ - '0';
+            if ((*p && *p != '.') || major <= best) continue;
+            char path[4096];
+            long n = append_path(path, 0, base);
+            n = append_path(path, n, "/");
+            n = append_path(path, n, name);
+            n = append_path(path, n, "/include");
+            append_path(path, n, "/stddef.h");
+            if (!syscall(21, path, 4, 0)) {
+                path[n] = 0;
+                append_path(out, 0, path);
+                best = major;
+            }
+        }
+    }
+    syscall(3, fd, 0, 0);
+    return best >= 0;
+}
+
+void configure_headers(void) {
+    if (no_system_includes) return;
+    char root[4096];
+    long n = append_path(root, 0, sysroot);
+    if (resource_dir) {
+        long r = append_path(system_paths[0], 0, resource_dir);
+        append_path(system_paths[0], r, "/include");
+        if (syscall(21, system_paths[0], 4, 0))
+            fail("-resource-dir must contain a readable include directory");
+        add_include_dir(system_paths[0]);
+    } else if (hosted) {
+        append_path(root, n, "/usr/lib/clang");
+        if (find_clang_resource(root, system_paths[0])) add_include_dir(system_paths[0]);
+        else diagnostic("Clang resource headers not found; use -resource-dir to enable them");
+    }
+    if (!hosted) return;
+    char *suffixes[] = {"/usr/local/include", "/usr/include/x86_64-linux-gnu", "/usr/include"};
+    long i = 0;
+    while (i < 3) {
+        append_path(system_paths[i+1], append_path(system_paths[i+1], 0, sysroot), suffixes[i]);
+        add_include_dir(system_paths[i+1]);
+        i++;
+    }
+}
+
 /* Quoted includes try the containing directory before user search paths. */
-long resolve_path(char *path, long name, long len, long angle, long embed) {
+long resolve_path(char *path, long name, long len, long angle, long embed, long next_header) {
     if (!len) fail("invalid include path");
     builtin_text = 0;
     long absolute = source[name] == '/';
     long i = angle ? 0 : -1;
-    if (absolute) i = dir_count;
+    if (next_header) {
+        if (absolute) return 0;
+        i = search_slot + 1;
+    } else if (absolute) i = dir_count;
+    resolved_slot = -1;
     while (i <= dir_count) {
         long n = 0;
         char *dir = physical_name;
@@ -865,9 +958,15 @@ long resolve_path(char *path, long name, long len, long angle, long embed) {
         path[n+len] = 0;
         if (i == dir_count && !absolute) {
             if (!embed) builtin_text = builtin_header(path);
+            resolved_slot = i;
             return builtin_text != 0;
         }
-        if (syscall(21, path, 4, 0) == 0) return 1;
+        long info[32];
+        if (syscall(4, path, info, 0) == 0 && (info[3] & 61440) == 32768 &&
+            syscall(21, path, 4, 0) == 0) {
+            if (!absolute) resolved_slot = i;
+            return 1;
+        }
         i = i + 1;
     }
     return 0;
@@ -876,12 +975,24 @@ long resolve_path(char *path, long name, long len, long angle, long embed) {
 long pp_source(char *buffer, long begin, long end);
 
 void include_file(char *path) {
+    if (!builtin_text && once_count) {
+        long info[32];
+        if (syscall(4, path, info, 0) == 0) {
+            long j = 0;
+            while (j < once_count) {
+                if (info[0] == once_device[j] && info[1] == once_inode[j]) return;
+                j++;
+            }
+        }
+    }
     long i = include_depth;
     parent_cursor[i] = cursor;
     parent_limit[i] = limit;
     parent_line[i] = scan_line;
     parent_name[i] = input_name;
     parent_path[i] = physical_name;
+    parent_search_slot[i] = search_slot;
+    search_slot = resolved_slot;
     parent_cond_floor[i] = cond_floor;
     cond_floor = cond_depth;
     include_depth = i + 1;
@@ -982,8 +1093,22 @@ long pragma_space(long p, long end) {
 
 void check_pragma(long p, long end) {
     p = pragma_space(p, end);
-    if (p >= end || source[p] != 'S') return;
+    if (p >= end) return;
     long next_word = identifier_scan(p, end);
+    if (named(p, next_word-p, "once") && pragma_space(next_word, end) == end) {
+        long info[32];
+        if (physical_name && syscall(4, physical_name, info, 0) == 0) {
+            long i = 0;
+            while (i < once_count) {
+                if (info[0] == once_device[i] && info[1] == once_inode[i]) return;
+                i++;
+            }
+            if (once_count == 4096) fail("too many pragma once files");
+            once_device[once_count] = info[0];
+            once_inode[once_count++] = info[1];
+        }
+        return;
+    }
     if (!named(p, next_word-p, "STDC")) return;
     p = pragma_space(next_word, end);
     if (p >= end || source[p] != 'F') return;
@@ -1057,8 +1182,8 @@ void directive(void) {
         long begin = cursor;
         directive_skip();
         check_pragma(begin, cursor);
-    } else if (named(p, n, "include")) {
-        file_directive(0);
+    } else if (named(p, n, "include") || named(p, n, "include_next")) {
+        file_directive(named(p, n, "include_next") ? 2 : 0);
     } else if (named(p, n, "embed")) {
         file_directive(1);
     } else if (named(p, n, "define")) {
@@ -1153,6 +1278,7 @@ void space(void) {
             scan_line = parent_line[include_depth];
             input_name = parent_name[include_depth];
             physical_name = parent_path[include_depth];
+            search_slot = parent_search_slot[include_depth];
             cond_floor = parent_cond_floor[include_depth];
         } else if (cursor >= limit) {
             more = 0;
