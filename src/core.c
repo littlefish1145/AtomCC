@@ -259,3 +259,25 @@ long create_output(char *path, char *temp) {
 /* Translation uses round-to-nearest-even and never raises runtime exceptions. */
 int __atom_dec_round(void) { return 0; }
 void __atom_dec_raise(int flags) { (void)flags; }
+
+/* Embedded text uses literal runs and overlapping LZ matches. The two-byte
+ * size prefix gives the caller the required space before it writes anything. */
+long packed_text_size(const unsigned char *text) {
+    return text[0] + 256 * text[1];
+}
+
+void unpack_text(char *out, const unsigned char *text, long size) {
+    text += 2;
+    long pos = 0;
+    while (pos < size) {
+        long tag = *text++;
+        long count = tag + 1;
+        if (tag < 128) {
+            while (count--) out[pos++] = *text++;
+        } else {
+            long from = pos - ((tag & 7) * 256 + *text++ + 1);
+            count = ((tag >> 3) & 15) + 3;
+            while (count--) out[pos++] = out[from++];
+        }
+    }
+}
