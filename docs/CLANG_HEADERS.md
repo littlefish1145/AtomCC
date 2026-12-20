@@ -10,7 +10,7 @@
 
 ## A1–A2 资源与搜索
 
-默认保留 freestanding 模式。使用 `-fhosted` 启用系统目录及 Clang 资源发现。使用 `-resource-dir DIR` 指定包含 `include/` 的资源目录，可用于未安装 Clang 可执行文件的环境。自动发现检查 sysroot 下的 `/usr/lib/clang` 版本目录，无需启动工具链进程。发现失败时输出诊断，继续使用其余头文件。显式资源目录独立于 sysroot。
+默认保留 freestanding 模式。使用 `-fhosted` 启用系统目录及 Clang 资源发现。使用 `-resource-dir DIR` 指定包含 `include/` 的资源目录，可用于未安装 Clang 可执行文件的环境。自动发现检查 sysroot 下的 `/usr/lib/clang` 和 `/usr/local/lib/clang` 版本目录，无需启动工具链进程。发现失败时输出诊断，继续使用其余头文件。显式资源目录独立于 sysroot。
 
 引号包含先搜索当前文件所在目录。之后按 `-I`、Clang 资源、sysroot 下的本机系统目录、内建头文件顺序搜索。尖括号跳过当前目录。`#include_next` 从当前头文件所在搜索项的下一项开始。`-nostdinc` 禁用外部资源和系统目录，显式 `-I` 及内建头文件仍然可用。`#pragma once` 按文件设备号与 inode 在当前翻译单元去重。
 
@@ -23,3 +23,19 @@
 Clang stdarg.h 复用现有 SysV 可变参数实现。glibc assert.h 使用的 __func__ 按函数生成静态 const char 数组。Clang stdckdint.h 使用的三个算术内建函数计算完整宽度的结果，再按目标整数类型存储并检查溢出。组合 glibc 头文件源文本与宏展开超过旧 1 MiB 容量，源缓冲区现为 4 MiB BSS，普通编译产生的文件体积不因此增加 3 MiB。
 
 glibc 的 tgmath.h 明确拒绝不具备所需扩展的编译器，Clang 版本则依赖重载函数。此处保留该限制。
+
+## A6–A7 验收
+
+Debian 13 x86-64 的 glibc 2.41 与 Clang 19.1.7 组合中，31 个标准头文件中的 30 个通过独立包含及代表性类型、宏或声明检查，`tgmath.h` 报告为扩展依赖。glibc 按编译器版本隐藏的接口（例如 `complex.h` 中的 CMPLX）不属于本矩阵的通过范围。glibc 未提供独立的 stdckdint.h，Clang 资源与 AtomCC 独立模式均可通过已实现的内建函数提供检查算术。可选或安装缺失的头文件由矩阵报告为 UNAVAILABLE。系统 libc 未实现的其他 C23 接口未计为编译器缺陷。
+
+`make test-headers RESOURCE_DIR=...` 对种子和 Stage 3 运行矩阵。两个小型程序在 -O0 和 -Oz 下均直接由 AtomCC 生成可执行 ELF，覆盖 Hello World、分配、字符串、文件读写、整数限制、原子操作、可变参数、检查算术，以及调用 libm 后在另一个翻译单元排序。-lm 将 libm.so.6 加入已有动态表。sysroot 用于寻找头文件，动态 ELF 仍使用本机 glibc 加载器。
+
+| 阶段 | 宿主种子（字节） | Stage 2（字节） | Stage 3（字节） |
+| --- | ---: | ---: | ---: |
+| 远端基线 | 263208 | 405175 | 405175 |
+| ABI 修复 | 263208 | 405479 | 405479 |
+| 资源发现与搜索 | 267320 | 409333 | 409333 |
+| 预处理与语言适配 | 271904 | 415549 | 415549 |
+| 最终 | 271904 | 417026 | 417026 |
+
+最终种子和 Stage 3 的既有回归通过，普通与严格符合性矩阵各次运行均为 50 项全通过。Stage 2 与 Stage 3 逐字节相同。

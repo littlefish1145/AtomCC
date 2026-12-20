@@ -6,7 +6,7 @@ SIZEFLAGS = -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sectio
 HEADERS = src/unicode_data.h src/atom.h src/decimal_helpers.h src/decimal_runtime_text.h
 SOURCES = src/core.c src/decimal_engine.c src/decimal_helpers.c src/lex.c src/pp.c src/x64.c src/parse.c src/abi.c src/ir.c src/opt.c src/dynamic.c src/elf.c src/object.c src/atomic_runtime.c src/memory.c src/runtime.c src/main.c
 
-.PHONY: all test sanitize bootstrap size dist clean conformance conformance-strict
+.PHONY: all test sanitize bootstrap size dist clean conformance conformance-strict test-headers
 all: build/atomcc
 
 build:
@@ -65,3 +65,8 @@ conformance: bootstrap
 
 conformance-strict: bootstrap
 	python3 tests/c23/run.py build/stage3 --strict --report build/c23-strict.json
+
+# Set RESOURCE_DIR to test an explicit Clang resource installation.
+test-headers: bootstrap
+	python3 tests/headers.py build/atomcc $(if $(RESOURCE_DIR),--resource-dir "$(RESOURCE_DIR)")
+	python3 tests/headers.py build/stage3 $(if $(RESOURCE_DIR),--resource-dir "$(RESOURCE_DIR)")

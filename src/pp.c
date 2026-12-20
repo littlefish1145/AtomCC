@@ -962,7 +962,6 @@ long predefined_text(void) {
         "#define __DEC128_MAX__ 9.999999999999999999999999999999999E6144DL\n"
         "#define __DEC128_EPSILON__ 1E-33DL\n"
         "#define __DEC128_SUBNORMAL_MIN__ 0.000000000000000000000000000000001E-6143DL\n"
-        "#define __STDC_NO_THREADS__ 1\n"
         "#define __STDC_UTF_8__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
         "#define __STDC_ISO_10646__ 201706L\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
@@ -976,6 +975,7 @@ long predefined_text(void) {
         "#define __WCHAR_TYPE__ int\n#define __WINT_TYPE__ unsigned int\n"
         "#define __WCHAR_MAX__ 2147483647\n#define __CHAR_BIT__ 8\n");
     header_text(hosted ? "#define __STDC_HOSTED__ 1\n" : "#define __STDC_HOSTED__ 0\n");
+    if (!hosted) header_text("#define __STDC_NO_THREADS__ 1\n");
     long now = syscall(201, 0, 0, 0);
     if (now < 0 || now > 253402300799) {
         header_text("#define __DATE__ \"??? ?? ????\"\n#define __TIME__ \"??:??:??\"\n");

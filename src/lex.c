@@ -489,7 +489,10 @@ char *builtin_text;
 long expand_header(char *text);
 
 char *builtin_header(char *name) {
-    if (equal(name, "stdarg.h")) return "#ifndef __ATOM_STDARG\n@__ATOM_STDARG\n"
+    if (equal(name, "stdarg.h")) return
+            "#ifdef __need___va_list\n#undef __need___va_list\n"
+            "typedef __builtin_va_list __gnuc_va_list;\n"
+            "#elif !defined(__ATOM_STDARG)\n@__ATOM_STDARG\n"
             "@__STDC_VERSION_STDARG_H__ 202311L\n"
             "typedef __builtin_va_list va_list;\n"
             "@va_start(ap,...) __builtin_va_start(ap)\n"
@@ -509,6 +512,13 @@ char *builtin_header(char *name) {
         "#include <stddef.h>\n@EXIT_SUCCESS 0\n@EXIT_FAILURE 1\n"
         "void *malloc(size_t);void *calloc(size_t,size_t);void *realloc(void *,size_t);void free(void *);\n"
         "[[noreturn]] void abort(void);[[noreturn]] void exit(int);\n#endif\n";
+    if (equal(name, "stdalign.h")) return "\n";
+    if (equal(name, "stdnoreturn.h")) return "@noreturn _Noreturn\n@__noreturn_is_defined 1\n";
+    if (equal(name, "stdckdint.h")) return
+        "@__STDC_VERSION_STDCKDINT_H__ 202311L\n"
+        "@ckd_add(r,a,b) __builtin_add_overflow((a),(b),(r))\n"
+        "@ckd_sub(r,a,b) __builtin_sub_overflow((a),(b),(r))\n"
+        "@ckd_mul(r,a,b) __builtin_mul_overflow((a),(b),(r))\n";
     if (equal(name, "stdbool.h")) return "@__bool_true_false_are_defined 1\n";
     if (equal(name, "stddef.h")) return
         "#ifndef __ATOM_STDDEF\n@__ATOM_STDDEF\n@__STDC_VERSION_STDDEF_H__ 202311L\n"
@@ -841,6 +851,7 @@ char *builtin_header(char *name) {
 }
 
 long resource_slot = -1;
+long system_dir_start;
 long hosted;
 long no_system_includes;
 char *resource_dir;
@@ -900,6 +911,7 @@ long find_clang_resource(char *base, char *out) {
 }
 
 void configure_headers(void) {
+    system_dir_start = dir_count;
     if (no_system_includes) return;
     char root[4096];
     long n = append_path(root, 0, sysroot);
@@ -912,7 +924,12 @@ void configure_headers(void) {
         add_include_dir(system_paths[0]);
     } else if (hosted) {
         append_path(root, n, "/usr/lib/clang");
-        if (find_clang_resource(root, system_paths[0])) {
+        long found = find_clang_resource(root, system_paths[0]);
+        if (!found) {
+            append_path(root, n, "/usr/local/lib/clang");
+            found = find_clang_resource(root, system_paths[0]);
+        }
+        if (found) {
             resource_slot = dir_count;
             add_include_dir(system_paths[0]);
         }
@@ -1214,6 +1231,11 @@ void directive(void) {
         long len = cursor - name;
         if (location_macro(name, len)) fail("cannot redefine predefined macro");
         long previous = macro_lookup(name, len);
+        long predefined = previous && previous <= predefined_count;
+        /* glibc repeats these definitions verbatim in stdc-predef.h. */
+        if (predefined && (!hosted || search_slot < system_dir_start ||
+            search_slot >= dir_count || (!named(name, len, "__STDC_IEC_60559_COMPLEX__") &&
+            !named(name, len, "__STDC_ISO_10646__")))) fail("cannot redefine predefined macro");
         if (macro_count >= 8191) fail("macro capacity exceeded");
         macro_count = macro_count + 1;
         long id = macro_count;

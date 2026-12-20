@@ -1,5 +1,6 @@
 /* Linux/glibc dynamic imports. Calls use eager GOT relocations. */
 long libc_mode;
+long libm_mode;
 long imports;
 long import_symbol[4096];
 long import_got[4096];
@@ -65,7 +66,8 @@ void dynamic_metadata(void) {
     put(data, hash, 1, 4);
     put(data, hash + 4, imports + 1, 4);
     // Place names in one block, including the initial NUL and DT_NEEDED name.
-    long names_size = 11;
+    long library_names = libm_mode ? 21 : 11;
+    long names_size = library_names;
     long i = 1;
     while (i <= imports) {
         long g = import_symbol[i];
@@ -75,7 +77,8 @@ void dynamic_metadata(void) {
     }
     long strings = dyn_alloc(names_size, 1);
     copy_to_data(strings+1, "libc.so.6", 9);
-    long next_name = 11;
+    if (libm_mode) copy_to_data(strings+11, "libm.so.6", 9);
+    long next_name = library_names;
     i = 1;
     while (i <= imports) {
         long g = import_symbol[i];
@@ -108,6 +111,7 @@ void dynamic_metadata(void) {
     }
     dynamic_offset = (dc + 7) & -8;
     dynamic_tag(1, 1);
+    if (libm_mode) dynamic_tag(1, 11);
     dynamic_tag(4, data_base + hash);
     dynamic_tag(5, data_base + strings);
     dynamic_tag(6, data_base + symbols);

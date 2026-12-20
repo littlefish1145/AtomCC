@@ -1,3 +1,11 @@
+long option_prefix(char *arg, char *prefix) {
+    while (*prefix && *arg == *prefix) {
+        arg++;
+        prefix++;
+    }
+    return !*prefix;
+}
+
 int main(int argc, char **argv) {
     long i = 1;
     long files = 0;
@@ -15,6 +23,11 @@ int main(int argc, char **argv) {
             if (++i == argc || !argv[i][0]) fail("expected directory after option");
             if (equal(arg, "--sysroot")) sysroot = argv[i];
             else resource_dir = argv[i];
+        } else if (option_prefix(arg, "--sysroot=") || option_prefix(arg, "-resource-dir=")) {
+            char *dir = arg + (arg[1] == '-' ? 10 : 14);
+            if (!*dir) fail("expected directory after option");
+            if (arg[1] == '-') sysroot = dir;
+            else resource_dir = dir;
         } else if (equal(arg, "-fhosted")) hosted = 1;
         else if (equal(arg, "-ffreestanding")) hosted = 0;
         else if (equal(arg, "-nostdinc")) no_system_includes = 1;
@@ -26,12 +39,13 @@ int main(int argc, char **argv) {
         } else if (equal(arg, "-O0")) optimize = 0;
         else if (equal(arg, "-c")) object_mode = 1;
         else if (equal(arg, "-lc")) libc_mode = 1;
+        else if (equal(arg, "-lm")) libc_mode = libm_mode = 1;
         else if (equal(arg, "-Oz")) optimize = 1;
         else if (equal(arg, "--tokens")) dump_tokens = 1;
         else if (equal(arg, "-E")) dump_tokens = 2;
         else if (equal(arg, "--emit-ir")) dump_ir = 1;
         else if (equal(arg, "--help")) {
-            say(1, "Usage: atomcc [-I dir] [-c|-lc] [-O0|-Oz] [-o output] source.c...\n       atomcc [-E|--tokens|--emit-ir] source.c...\n       [-fhosted|-ffreestanding] [-resource-dir dir] [--sysroot dir] [-nostdinc]\n");
+            say(1, "Usage: atomcc [-I dir] [-c|-lc|-lm] [-O0|-Oz] [-o output] source.c...\n       atomcc [-E|--tokens|--emit-ir] source.c...\n       [-fhosted|-ffreestanding] [-resource-dir dir] [--sysroot dir] [-nostdinc]\n");
             return 0;
         } else if (arg[0] == '-') fail("unknown option");
         else files = files + 1;
@@ -43,7 +57,7 @@ int main(int argc, char **argv) {
     if (dump_tokens && !equal(output, "a.out")) fail("--tokens writes to stdout");
     if (object_mode && dump_tokens) fail("-c cannot be combined with --tokens");
     if (object_mode && !explicit_output) output = "a.o";
-    if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
+    if (libc_mode && (object_mode || dump_tokens)) fail("library options require executable output");
     aggregate_size[0] = 32;
     aggregate_align[0] = 16;
     aggregate_size[1] = 24;

@@ -41,9 +41,21 @@ cc driver.c module.o -o program
 build/stage3 -lc program.c -o program
 ```
 
-## 下一阶段验收
+## Clang 资源和系统头文件
 
-以 ca92e0b 为基线的开发顺序见 [下一阶段计划](docs/NEXT_STAGE.md)。标准收尾依据 [C23 条款矩阵](docs/C23_MATRIX.md) 和实际测试证据推进，矩阵目前只是初始覆盖，不表示完整符合 C23。
+默认使用独立模式。Linux x86-64 上可以用 `-fhosted` 启用宿主头文件，用 `-lc` 生成 glibc 动态链接的可执行文件，或用 `-lm` 同时导入 glibc 和 libm。
+
+```sh
+build/stage3 -fhosted -lc hello.c -o hello
+build/stage3 -fhosted -resource-dir /usr/lib/clang/19 -lm math.c -o math
+make test-headers RESOURCE_DIR=/usr/lib/clang/19
+```
+
+`-resource-dir` 指向包含 `include/` 的目录。省略时，AtomCC 查找常见安装目录下的 Clang 资源。Clang 可执行文件无需安装。使用 `--sysroot DIR` 改变自动头文件搜索根目录，使用 `-nostdinc` 关闭自动系统搜索。头文件搜索顺序、基线、测试结果和兼容限制见[开发记录](docs/CLANG_HEADERS.md)。
+
+## C23 符合性验证
+
+依据 [C23 条款矩阵](docs/C23_MATRIX.md) 推进验证。矩阵覆盖选定条款和接口。
 
 开发时可执行 `make conformance` 生成种子和自举版的 JSON 报告。`make conformance-strict` 在仍有已知缺口时返回失败。普通构建和独立自举不需要 Python 或外部工具链探测。
 
