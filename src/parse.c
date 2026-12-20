@@ -90,6 +90,7 @@ long tag_base;
 int tag_name[4096];
 int tag_len[4096];
 int tag_type[4096];
+long type_definitions;
 long next_enum = TY_ENUM;
 char enum_underlying[2048];
 char enum_fixed[2048];
@@ -102,7 +103,7 @@ long enumerator_count;
 int enumerator_name[16384];
 int enumerator_len[16384];
 long enumerator_value[16384];
-int enumerator_next[16384];
+short enumerator_next[16384];
 long next_aggregate = TY_AGGREGATE + 2;
 int aggregate_size[2048];
 int aggregate_unit[2048];
@@ -110,7 +111,7 @@ int aggregate_name[2048];
 int aggregate_name_len[2048];
 char aggregate_align[2048];
 char flexible[2048];
-char const_member[2048];
+char member_quals[2048];
 char aggregate_union[2048];
 char aggregate_started[2048];
 int aggregate_first[2048];
@@ -123,13 +124,13 @@ char member_shift[16384];
 char member_align[16384];
 char member_bits[16384];
 int member_array[16384];
-int member_next[16384];
-int member_owner[16384];
+short member_next[16384];
+short member_owner[16384];
 int anonymous_parent[2048];
 
 long object_mode;
 long fix_count;
-long fix_kind[16384];
+char fix_kind[16384];
 long fix_symbol[16384];
 long fix_site[16384];
 long data_fix_count;
@@ -399,6 +400,13 @@ long element_type(long t) {
     return t;
 }
 
+long object_quals(long t) {
+    t = element_type(t);
+    long base = plain(t);
+    if (aggregate(base)) return qualifiers(t) | member_quals[base - TY_AGGREGATE];
+    return qualifiers(t);
+}
+
 long unqualified(long t) {
     if (array_type(t)) return array_of(unqualified(element[t - TY_ARRAY]), bound[t - TY_ARRAY]);
     return plain(t);
@@ -641,6 +649,12 @@ long aggregate_specifier(long is_union);
 void initializer(long t, long count, long at);
 long static_assertion(void);
 
+/* Union selection belongs to a particular constant object, not its type.
+ * Roll back temporary selections with the data emitted for an expression. */
+int union_at[16384];
+short union_field[16384];
+long union_count;
+
 void mark_output(long *mark) {
     mark[0] = pc;
     mark[1] = dc;
@@ -649,6 +663,7 @@ void mark_output(long *mark) {
     mark[4] = last_return_end;
     mark[5] = last_join;
     mark[6] = literal_count;
+    mark[7] = union_count;
 }
 
 void discard_output(long *mark) {
@@ -665,6 +680,7 @@ void discard_output(long *mark) {
     last_return_end = mark[4];
     last_join = mark[5];
     literal_count = mark[6];
+    union_count = mark[7];
 }
 
 long type(void);
@@ -727,7 +743,7 @@ long type_specifier(void) {
         if (typename()) {
             t = type();
         } else {
-            long mark[7];
+            long mark[8];
             mark_output(mark);
             expression_list();
             if (lvalue > 2) fail("typeof applied to bit-field");
@@ -858,7 +874,7 @@ long array_of(long t, long n) {
  * Nested parameter declarations share the stack but restore their own mark. */
 int decl_ops[4096];
 long top_op;
-long parameter_mark[7];
+long parameter_mark[8];
 long parameter_star;
 void record_op(long op) {
     if (top_op == 4096) fail("declarator capacity exceeded");
@@ -914,7 +930,7 @@ void declarator_ops(long mode, long mark) {
             tag_base = tags + 1;
             long saved_frame = frame;
             long saved_scope = scope_start;
-            long prototype_mark[7];
+            long prototype_mark[8];
             long saved_star = parameter_star;
             parameter_star = 0;
             scope_start = locals;
@@ -986,7 +1002,7 @@ long type(void) {
 }
 
 long type_alignment(void) {
-    long mark[7];
+    long mark[8];
     mark_output(mark);
     long align = alignment(type());
     discard_output(mark);
@@ -2656,7 +2672,7 @@ long array_bound(long dynamic) {
     }
     long n;
     if (dynamic) {
-        long mark[7];
+        long mark[8];
         mark_output(mark);
         expression(1);
         rvalue();
@@ -2852,7 +2868,7 @@ void function_address(long g) {
 
 /* Retain only the selected expression. A leading default is provisional. */
 void generic_selection(void) {
-    long base[7];
+    long base[8];
     long seen[128];
     long count = 0;
     long matched = 0;
@@ -2892,7 +2908,7 @@ void generic_selection(void) {
         expect(':');
         if (take) expression(1);
         else {
-            long mark[7];
+            long mark[8];
             mark_output(mark);
             long t = result;
             long lv = lvalue;
@@ -3831,6 +3847,34 @@ long next_field(long t, long m) {
     }
 }
 
+void select_union(long at, long m) {
+    if (union_count == 16384) fail("constexpr union capacity exceeded");
+    union_at[union_count] = at;
+    union_field[union_count] = m;
+    union_count = union_count + 1;
+}
+
+/* Walk through anonymous parents too. An empty initializer selects the
+ * first named member. On a read, retain an ordinary lvalue for sizeof. */
+long union_path(long base, long m, long at, long write) {
+    for (;;) {
+        long owner = member_owner[m];
+        at = at - member_offset[m];
+        if (aggregate_union[owner - TY_AGGREGATE]) {
+            if (write) select_union(at, m);
+            else {
+                long i = union_count;
+                while (i && (union_at[i-1] != at || member_owner[union_field[i-1]] != owner))
+                    i = i - 1;
+                long active = i ? union_field[i-1] : aggregate_first[owner - TY_AGGREGATE];
+                if (m != active) return 0;
+            }
+        }
+        if (owner == base) return 1;
+        m = anonymous_parent[owner - TY_AGGREGATE];
+    }
+}
+
 void member_access(long arrow) {
     long base = result;
     long addressable = lvalue;
@@ -3869,6 +3913,7 @@ void member_access(long arrow) {
     }
     result = qualify(member_type[m], q);
     array_size = 0;
+    if (addressable == 2 && !union_path(base, m, const_value + offset, 0)) addressable = 1;
     lvalue = addressable;
     if (addressable == 2 && !member_array[m]) {
         constant_object(const_value + offset);
@@ -3974,6 +4019,7 @@ long constexpr_init;
 
 long literal_data(long t, long count, long flags, long align) {
     if (count < -1) fail("variable length compound literal");
+    if ((flags & CL_CONST) && (object_quals(t) & 14)) fail("invalid constexpr declaration");
     long saved = constexpr_init;
     constexpr_init = flags & CL_CONST;
     long at;
@@ -4004,10 +4050,7 @@ void compound_literal(long t, long count, long flags) {
     if (!automatic || constant) {
         at = literal_data(t, count, flags, alignment(t));
         count = literal_count_bound;
-        if (constant) {
-            if (qualifiers(element_type(t)) & 10) fail("invalid constexpr declaration");
-            t = qualify(t, 1);
-        }
+        if (constant) t = qualify(t, 1);
         const_address = pc;
         const_fix = fix_count;
         if (flags & CL_TLS) {
@@ -4061,7 +4104,7 @@ void unary_inner(void) {
         return;
     }
     if (keyword("sizeof")) {
-        long mark[7];
+        long mark[8];
         mark_output(mark);
         long size = 0;
         if (accept('(')) {
@@ -4438,7 +4481,7 @@ void conditional_expression(long p) {
     rvalue();
     long t = result;
     if (!width(t) || aggregate(t)) fail("invalid conditional test");
-    long mark[7];
+    long mark[8];
     long context = constant_context;
     long known = constant_end == pc && t < TY_POINTER &&
                  (context || (!complex_type(t) && !decimal_type(t) && t != TY_EXT));
@@ -4512,7 +4555,7 @@ void expression_inner(long min) {
         if (p == 1) {
             long field = lvalue > 2 ? lvalue - 2 : 0;
             if (!field && lvalue != 1) fail("assignment requires a modifiable lvalue");
-            if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
+            if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && (member_quals[plain(lhs) - TY_AGGREGATE] & 1)))
                 fail("modification of const object");
             if (qualifiers(lhs) & 8) {
                 lhs = atomic_target_type(lhs + TY_POINTER);
@@ -4574,7 +4617,7 @@ void expression_inner(long min) {
                 if (known) lhs_truth = scalar_truth(lhs, constant_value);
                 else truth_test(lhs);
                 long skip = (lhs_truth != 0) == (op == OR);
-                long mark[7];
+                long mark[8];
                 long short_path = 0;
                 if (known) {
                     erase_code(begin);
@@ -4655,7 +4698,7 @@ void expression_list(void) {
 }
 
 long scalar_constant(long target) {
-    long mark[7];
+    long mark[8];
     mark_output(mark);
     long saved = constant_context;
     constant_context = 1;
@@ -5246,6 +5289,7 @@ long aggregate_specifier(long is_union) {
     long index = t - TY_AGGREGATE;
     if (aggregate_started[index]) fail("duplicate struct or union definition");
     aggregate_started[index] = 1;
+    type_definitions = type_definitions + 1;
     descend();
     if (token == '}') fail("struct or union requires a member");
 
@@ -5300,8 +5344,7 @@ long aggregate_specifier(long is_union) {
                 if (!len) continue;
             }
             long item = element_type(field);
-            if ((qualifiers(item) & 1) || (aggregate(plain(item)) && const_member[plain(item) - TY_AGGREGATE]))
-                const_member[index] = 1;
+            member_quals[index] = member_quals[index] | object_quals(item);
             if (aggregate(plain(field)) && flexible[plain(field) - TY_AGGREGATE]) {
                 if (!is_union) fail("nested flexible structure");
                 flexible[index] = 1;
@@ -5432,6 +5475,7 @@ long enum_specifier(void) {
     }
     if (token == '}') fail("enum definition requires an enumerator");
     enum_defined[owner] = 2;
+    type_definitions = type_definitions + 1;
 
     long first_local = local_count + 1;
     long first_global = globals + 1;
@@ -5534,19 +5578,6 @@ void clear_data_fixes(long at, long size) {
             i = i + 1;
         }
     }
-}
-
-long static_callback(long t) {
-    long address_of = accept('&');
-    long g = 0;
-    if (token == ID) g = global(start, length);
-    if (g && g_kind[g] == GLOBAL_FUNCTION) {
-        if (!compatible_type(g_signature[g] + TY_POINTER, t)) fail("incompatible function pointer conversion");
-        next();
-        return g;
-    }
-    if (address_of) fail("expected a function address");
-    return 0;
 }
 
 /* During a local array initializer the final frame offset is unknown.
@@ -5691,6 +5722,13 @@ void grow_global_array(long at, long old_size, long new_size) {
     }
 }
 
+long aggregate_source(long t) {
+    if (token != ID || (peek_token() != ',' && peek_token() != '}')) return 0;
+    long l = local(start, length);
+    long src = l ? l_type[l] : g_source_type[global(start, length)];
+    return compatible_type(plain(src), t);
+}
+
 /* An elided list leaves its final comma for the enclosing list. A fresh
  * designator belongs to the nearest explicit brace. A designator chain,
  * however, resumes at the next sibling of the deepest selected object. */
@@ -5733,6 +5771,7 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
             }
             if (!member) fail("too many member initializers");
             place = at + field_offset(t, member);
+            if (constexpr_init) union_path(t, member, place, 1);
             item = plain(member_type[member]);
             n = member_array[member];
             if (n < 0) fail("cannot initialize flexible array");
@@ -5751,6 +5790,7 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
         if (field) initialize_field(field, place, ready);
         else if (chain) initializer_list(item, n, place, 1, 0);
         else if (!ready && (token == '{' ||
+                 (place >= data_base && !n && aggregate(item) && aggregate_source(item)) ||
                  (n && string_array_possible(item) && token == STR))) {
             initializer(item, n, place);
         } else if (n) initializer_list(item, n, place, 1, ready);
@@ -5810,6 +5850,14 @@ void initialize_string(long at, long count, long offset) {
     }
 }
 
+void write_scalar(long at, long t, long value) {
+    if (scalar_base(t) == TY_BOOL) value = value != 0;
+    if (t == TY_EXT) ext_write(at, value);
+    else if (complex_type(t)) complex_write(at, t, value);
+    else if (decimal_type(t)) decimal_write(at, t, value);
+    else put(data, at - data_base, value, width(t));
+}
+
 void initializer(long t, long count, long at) {
     if (!count && array_type(t)) {
         count = bound[t - TY_ARRAY];
@@ -5833,6 +5881,8 @@ void initializer(long t, long count, long at) {
         long size = width(t);
         if (count) size = size * count;
         zero_object(at, size);
+        if (constexpr_init && !count && aggregate(t) && aggregate_union[t - TY_AGGREGATE] && token == '}')
+            select_union(at, aggregate_first[t - TY_AGGREGATE]);
         if (token != '}') {
             initializer_list(t, count, at, 0, 0);
         }
@@ -5842,7 +5892,7 @@ void initializer(long t, long count, long at) {
     if (count) fail("array initializer requires braces");
     if (at >= data_base) {
         if (aggregate(t)) {
-            long mark[7];
+            long mark[8];
             mark_output(mark);
             long saved = constant_context;
             constant_context = 1;
@@ -5855,7 +5905,16 @@ void initializer(long t, long count, long at) {
                 data[at - data_base + i] = data[const_value - data_base + i];
                 i = i + 1;
             }
+            long end = union_count;
             discard_output(mark);
+            if (constexpr_init) {
+                i = 0;
+                while (i < end) {
+                    long off = union_at[i] - const_value;
+                    if (off >= 0 && off < width(t)) select_union(at + off, union_field[i]);
+                    i = i + 1;
+                }
+            }
             return;
         }
         if (t == TY_VA) fail("static aggregate initializer requires braces");
@@ -5866,33 +5925,9 @@ void initializer(long t, long count, long at) {
             if (constexpr_init && (before != data_fix_count || data_word(at, 8))) fail("constexpr pointer must be null");
             return;
         }
-        long callback = function_type(t - TY_POINTER);
-        if (callback) {
-            clear_data_fixes(at, 8);
-            long g = static_callback(t);
-            if (g) {
-                if (data_fix_count >= 4096) fail("data relocation capacity exceeded");
-                data_fix_site[data_fix_count] = at - data_base;
-                data_fix_symbol[data_fix_count] = g;
-                data_fix_addend[data_fix_count] = 0;
-                data_fix_count = data_fix_count + 1;
-                put(data, at - data_base, 0, 8);
-                return;
-            }
-        }
-        long value = 0;
-        if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
-            if (t == TY_NULL) fail("expected nullptr_t value");
-            value = constexpr_init ? constexpr_value(t) : scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
-        }
-        if (callback && value) fail("expected a function address or null pointer");
-        if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
-        if (scalar_base(t) == TY_BOOL) value = value != 0;
-        if (t == TY_EXT) {
-            ext_write(at, value);
-        } else if (complex_type(t)) complex_write(at, t, value);
-        else if (decimal_type(t)) decimal_write(at, t, value);
-        else put(data, at - data_base, value, width(t));
+        long value = constexpr_init ? constexpr_value(t) :
+            scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
+        write_scalar(at, t, value);
         return;
     }
     if (aggregate(t)) {
@@ -6047,15 +6082,19 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         expect('=');
         long value = 0;
         if (readonly) {
-            value = integer_constant();
+            value = scalar_constant(TY_VOID);
             t = result;
-            immediate(value);
+            if (t == TY_EXT || complex_type(t) || decimal_type(t)) {
+                long at = allocate(width(t), alignment(t), 1);
+                write_scalar(at, t, value);
+                object_address(data_base - at - 1, at);
+            } else immediate(value);
         } else {
             expression(1);
             rvalue();
             t = result;
         }
-        long i = add_local(p, n, t, 0);
+        long i = add_local(p, n, qualify(t, (inferred >> 1) | readonly), 0);
         if (aggregate(t)) {
             push();
             local_address(l_offset[i]);
@@ -6167,8 +6206,10 @@ void declaration(long flags) {
     long tls = 0;
     long storage = 0;
     long qual = 0;
-    long more = 1;
-    while (more) {
+    long base = 0;
+    long tag = 0;
+    long definitions = type_definitions;
+    for (;;) {
         if (word("alignas") || word("_Alignas")) {
             long r = requested_alignment();
             if (r > requested) requested = r;
@@ -6209,57 +6250,22 @@ void declaration(long flags) {
         } else if (word("const") || word("volatile") || word("restrict") ||
                    (word("_Atomic") && peek_token() != '(')) {
             qual = qual | read_qualifiers();
-        } else more = 0;
-    }
-    long tag = word("enum") || word("struct") || word("union");
-    long base = inferred ? 0 : type_specifier();
-    more = 1;
-    while (more) {
-        if (word("alignas") || word("_Alignas")) {
-            long r = requested_alignment();
-            if (r > requested) requested = r;
-        } else if (word("typedef")) {
-            if (alias) fail("duplicate typedef");
-            alias = 1;
-            next();
-        } else if (word("static")) {
-            if (storage) fail("conflicting storage class");
-            storage = storage | ST_STATIC;
-            next();
-        } else if (word("extern")) {
-            if (storage) fail("conflicting storage class");
-            storage = storage | ST_EXTERN;
-            next();
-        } else if (word("register")) {
-            if (storage) fail("conflicting storage class");
-            storage = storage | ST_REGISTER;
-            next();
-        } else if (word("inline")) {
-            flags = flags | 32;
-            next();
-        } else if (word("_Noreturn")) {
-            flags = flags | 16;
-            next();
-        } else if (word("constexpr")) {
-            if (readonly) fail("duplicate constexpr");
-            readonly = 1;
-            next();
-        } else if (word("_Thread_local") || word("thread_local")) {
-            if (tls) fail("duplicate thread_local");
-            tls = 1;
-            next();
-        } else if (word("const") || word("volatile") || word("restrict") ||
-                   (word("_Atomic") && peek_token() != '(')) {
-            qual = qual | read_qualifiers();
-        } else more = 0;
-    }
-    if (qual) {
-        if (inferred) fail("invalid auto declaration");
-        base = qualify(base, qual);
+        } else if (!base && (!inferred || typename())) {
+            tag = word("enum") || word("struct") || word("union");
+            base = type_specifier();
+        } else break;
     }
     if (inferred && (alias || tls || storage)) fail("invalid auto declaration");
+    if (base) {
+        inferred = 0;
+        base = qualify(base, qual);
+    } else {
+        if (readonly && (qual & 14)) fail("invalid constexpr declaration");
+        inferred = 1 | (qual << 1);
+    }
     if (alias && (readonly || tls || storage || inferred)) fail("invalid typedef declaration");
-    if (readonly && alias) fail("invalid constexpr declaration");
+    if (readonly && definitions != type_definitions)
+        fail("type definition in constexpr declaration");
     if (tls && (alias || readonly || inferred || (storage & ST_REGISTER)))
         fail("invalid thread_local declaration");
     if (tls && active_function && !(storage & (ST_STATIC | ST_EXTERN)))
@@ -6276,8 +6282,9 @@ void declaration(long flags) {
         if (((flags | extra) & 192) && !function_type(t) && !function_type(plain(t) - TY_POINTER))
             fail("function attribute requires a function type");
         if (!alias) t = split_array(t);
+        if (readonly && !first) fail("constexpr requires one declarator");
         if (readonly && t) {
-            if (function_type(t) || (qualifiers(element_type(t)) & 10) || (storage & ST_EXTERN))
+            if (function_type(t) || (object_quals(t) & 14) || (storage & ST_EXTERN))
                 fail("invalid constexpr declaration");
             t = qualify(t, 1);
         }

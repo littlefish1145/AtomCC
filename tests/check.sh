@@ -4287,13 +4287,76 @@ echo 'int main(void){return (static register int){1};}' > "$work/broken.c"
 reject 'invalid register compound literal' "$work/broken.c"
 echo 'int main(void){return (static int)1;}' > "$work/broken.c"
 reject 'expected compound literal initializer' "$work/broken.c"
-echo 'constexpr struct X{unsigned x:3;} x={8};' > "$work/broken.c"
+echo 'struct X{unsigned x:3;}; constexpr struct X x={8};' > "$work/broken.c"
 reject 'constexpr initializer is out of range' "$work/broken.c"
-echo 'int x; constexpr struct X{int *p;} a={&x};' > "$work/broken.c"
+echo 'int x; struct X{int *p;}; constexpr struct X a={&x};' > "$work/broken.c"
 reject 'constexpr pointer must be null' "$work/broken.c"
 echo 'int x [[reproducible]];' > "$work/broken.c"
 reject 'function attribute requires a function type' "$work/broken.c"
 echo 'int f(void) [[unsequenced(1)]];' > "$work/broken.c"
 reject 'invalid attribute argument' "$work/broken.c"
+
+cat > "$work/u.c" <<'SRC'
+union U { int i,j; };
+struct P {union U a,b;};
+struct Anon { int x; union {int y,z;}; };
+constexpr union U u={.j=42};
+constexpr union U c=u;
+constexpr union U zero={};
+constexpr struct P p={{.j=40},{.i=2}};
+constexpr struct P q=p;
+constexpr struct Anon a={.z=42};
+static_assert(sizeof(u.i)==4);
+static_assert(u.j==42 && c.j==42 && zero.i==0);
+static_assert(a.z==42 && q.a.j+q.b.i==42);
+static_assert((constexpr union U){.j=42}.j==42);
+int main(void){constexpr union U v=c; static_assert(v.j==42); return v.j;}
+SRC
+cat > "$work/nested.c" <<'SRC'
+union U { int a,b; };
+struct P { union U u; };
+constexpr union U x={.b=42};
+constexpr struct P p={.u=x};
+static_assert(p.u.b==42);
+constexpr struct P q={.u.b=1,.u={}};
+static_assert(q.u.a==0);
+int main(void){return p.u.b;}
+SRC
+cat > "$work/qa.c" <<'SRC'
+int main(void) {
+    auto int x=40;
+    int auto y=2;
+    const auto z=x+y;
+    constexpr auto f=1.5f;
+    constexpr auto d=2.5;
+    constexpr auto e=4.0L;
+    constexpr auto m=2.5dd;
+    constexpr auto c=2.5+1.0i;
+    static_assert(f+d==e && m==2.5dd && c==2.5+1.0i);
+    if (f+d!=e || m!=2.5dd || c!=2.5+1.0i) return 1;
+    return z;
+}
+SRC
+for mode in -O0 -Oz; do
+    for src in u nested qa; do
+        "$compiler" "$mode" "$work/$src.c" -o "$work/constant"
+        status_is 42 "$work/constant"
+    done
+done
+for member in u.i c.i a.y q.a.i q.b.j zero.j; do
+    cat "$work/u.c" > "$work/broken.c"
+    echo "static_assert($member >= 0);" >> "$work/broken.c"
+    reject 'expected a supported integer constant expression' "$work/broken.c"
+done
+echo 'constexpr int a=1,b=2;' > "$work/broken.c"
+reject 'constexpr requires one declarator' "$work/broken.c"
+echo 'constexpr struct New {int x;} a={1};' > "$work/broken.c"
+reject 'type definition in constexpr declaration' "$work/broken.c"
+echo 'struct A {volatile int x;}; struct B {struct A a[2];}; constexpr struct B b={};' > "$work/broken.c"
+reject 'invalid constexpr declaration' "$work/broken.c"
+echo 'struct A {int *restrict p;}; constexpr struct A a={};' > "$work/broken.c"
+reject 'invalid constexpr declaration' "$work/broken.c"
+echo 'int f(void){const auto x=1; x=2; return x;}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
 
 echo "Passed AtomCC regression checks with $compiler"
