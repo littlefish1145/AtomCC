@@ -795,6 +795,124 @@ echo '#include <fenv.h>
 int main(void){int e;return fesetenv(&e);}' >"$work/broken.c"
 reject 'expected a pointer to fenv_t' "$work/broken.c"
 
+cat > "$work/flags.c" <<'SRC'
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+int main(void) {
+    fenv_t env;
+    femode_t mode;
+    fexcept_t flags;
+    int all=FE_ALL_EXCEPT;
+    if (fesetenv(FE_DFL_ENV) || fetestexcept(all)) return 1;
+    if (feraiseexcept(FE_DIVBYZERO|FE_INEXACT)) return 2;
+    if (fetestexcept(all)!=(FE_DIVBYZERO|FE_INEXACT)) return 3;
+    if (fegetexceptflag(&flags,all)||fetestexceptflag(&flags,FE_INEXACT)!=FE_INEXACT) return 4;
+    if (feclearexcept(FE_INEXACT)||fetestexcept(all)!=FE_DIVBYZERO) return 5;
+    if (fesetexcept(FE_INVALID)||fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO)) return 6;
+    if (fesetexceptflag(&flags,FE_INVALID|FE_INEXACT)||fetestexcept(all)!=(FE_DIVBYZERO|FE_INEXACT)) return 7;
+    if (feholdexcept(&env)||fetestexcept(all)) return 8;
+    volatile double d=0, one=1;
+    volatile long double x=0, y=1;
+    volatile double a=d/d;
+    volatile long double b=y/x;
+    if (fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO)) return 9;
+    if (feupdateenv(&env)||fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO|FE_INEXACT)) return 10;
+    if (fesetround(FE_UPWARD)||fegetmode(&mode)||fesetmode(FE_DFL_MODE)||fegetround()!=FE_TONEAREST) return 11;
+    if (fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO|FE_INEXACT)) return 12;
+    if (feclearexcept(all)||fesetmode(&mode)||fegetround()!=FE_UPWARD||fetestexcept(all)) return 13;
+    a=one/d;
+    if (fetestexcept(all)!=FE_DIVBYZERO) return 14;
+    if (feupdateenv(FE_DFL_ENV)||fegetround()!=FE_TONEAREST||fetestexcept(all)!=FE_DIVBYZERO) return 15;
+    if (feclearexcept(all)) return 16;
+    volatile double high=0x1.fffffffffffffp1023, low=0x1p-1022;
+    a=high*high;
+    b=low*low;
+    if (fetestexcept(all)!=(FE_OVERFLOW|FE_UNDERFLOW|FE_INEXACT)) return 17;
+    return 42;
+}
+SRC
+cat > "$work/fmatrix.c" <<'SRC'
+#include <fenv.h>
+int main(void) {
+ int all=FE_ALL_EXCEPT;
+ fexcept_t f;
+ for(int a=0;a<=all;a++) if(!(a&~all)) {
+    if(feclearexcept(all)||fesetexcept(a)||fegetexceptflag(&f,all))return 1;
+    for(int b=0;b<=all;b++) if(!(b&~all)) {
+        if(feclearexcept(all)||feraiseexcept(b)||fetestexcept(all)!=b)return 2;
+        if(fetestexceptflag(&f,b)!=(a&b))return 3;
+        if(fesetexceptflag(&f,b)||fetestexcept(all)!=(a&b))return 4;
+        if(fesetexcept(a)||feclearexcept(b)||fetestexcept(all)!=(a&~b))return 5;
+    }
+ }
+ return 42;
+}
+SRC
+cat > "$work/finterop.c" <<'SRC'
+#include <fenv.h>
+int atom_check(fenv_t *e,femode_t *m,fexcept_t *f){
+ if(fesetenv(e)||fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 1;
+ if(fesetmode(m)||fegetround()!=FE_UPWARD)return 2;
+ if(fesetexceptflag(f,FE_ALL_EXCEPT)||fetestexcept(FE_ALL_EXCEPT)!=FE_INVALID)return 3;
+ if(feraiseexcept(FE_INEXACT)||fegetenv(e)||fegetexceptflag(f,FE_ALL_EXCEPT))return 4;
+ return fesetround(FE_DOWNWARD)||fegetmode(m);
+}
+SRC
+cat > "$work/fdriver.c" <<'SRC'
+#define _GNU_SOURCE
+#include <fenv.h>
+int atom_check(fenv_t *,femode_t *,fexcept_t *);
+int main(void) {
+ fenv_t e;femode_t m;fexcept_t f;
+ if(feraiseexcept(FE_DIVBYZERO)||fegetenv(&e)||fesetround(FE_UPWARD)||fegetmode(&m))return 1;
+ if(feraiseexcept(FE_INVALID)||fegetexceptflag(&f,FE_INVALID))return 2;
+ if(atom_check(&e,&m,&f))return 3;
+ if(fesetenv(&e)||fetestexcept(FE_ALL_EXCEPT)!=(FE_INVALID|FE_INEXACT))return 4;
+ if(fesetmode(&m)||fegetround()!=FE_DOWNWARD)return 5;
+ if(fetestexceptflag(&f,FE_ALL_EXCEPT)!=(FE_INVALID|FE_INEXACT))return 6;
+ return 42;
+}
+SRC
+cat > "$work/flt-rounds.c" <<'SRC'
+#include <float.h>
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+_Pragma("STDC FP_CONTRACT OFF")
+int main(void) {
+    int modes[4]={FE_TONEAREST,FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO};
+    int expected[4]={1,3,2,0};
+    for(int i=0;i<4;i++)
+        if(fesetround(modes[i]) || FLT_ROUNDS!=expected[i]) return 1;
+    return 42;
+}
+#pragma STDC FP_CONTRACT DEFAULT
+SRC
+for mode in -O0 -Oz; do
+    for src in flags fmatrix flt-rounds; do
+        "$compiler" "$mode" "$work/$src.c" -o "$work/fptest"
+        status_is 42 "$work/fptest"
+    done
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for src in flags fmatrix; do
+        "${REFERENCE_CC:-cc}" -std=c2x -frounding-math "$work/$src.c" -lm -o "$work/refenv"
+        status_is 42 "$work/refenv"
+    done
+    "$compiler" -c "$work/finterop.c" -o "$work/finterop.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/fdriver.c" "$work/finterop.o" -lm -o "$work/refenv"
+    status_is 42 "$work/refenv"
+fi
+echo '#include <fenv.h>
+int main(void){const fexcept_t f=0;return fegetexceptflag(&f,FE_INVALID);}' > "$work/broken.c"
+reject 'floating exception destination is const' "$work/broken.c"
+echo '#include <fenv.h>
+int main(void){long x=0;return fegetmode(&x);}' > "$work/broken.c"
+reject 'expected a pointer to femode_t' "$work/broken.c"
+echo '#pragma STDC FENV_ACCESS BAD' > "$work/broken.c"
+reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
+echo '_Pragma("STDC FP_CONTRACT OFF extra")' > "$work/broken.c"
+reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

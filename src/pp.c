@@ -580,6 +580,9 @@ void scan_expanded(void) {
             if (token != '(') fail("expected '(' after _Pragma");
             scan_expanded();
             if (token != STR) fail("expected a string literal in _Pragma");
+            long body = start;
+            while (body < start + length && source[body] != '"') body = body + 1;
+            check_pragma(body + 1, start + length - 1);
             scan_expanded();
             if (token != ')') fail("expected ')' after _Pragma");
             pragma_depth = pragma_depth - 1;

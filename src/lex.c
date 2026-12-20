@@ -494,16 +494,42 @@ char *builtin_header(char *name) {
     if (equal(name, "fenv.h")) return
         "#ifndef __ATOM_FENV\n@__ATOM_FENV\n@__STDC_VERSION_FENV_H__ 202311L\n"
         "@FE_TONEAREST 0\n@FE_DOWNWARD 1024\n@FE_UPWARD 2048\n@FE_TOWARDZERO 3072\n"
-        "typedef struct { unsigned int __x87[7]; unsigned int __mxcsr; } fenv_t;\n"
+        "typedef struct __atom_environment { unsigned int __x87[7]; unsigned int __mxcsr; } fenv_t;\n"
         "@FE_DFL_ENV ((const fenv_t *)-1)\n"
         "int fegetround(void);int fesetround(int);\n"
         "int fegetenv(fenv_t *);int fesetenv(const fenv_t *);int feholdexcept(fenv_t *);\n"
-        "@fegetenv(p) __atom_fegetenv(p)\n@fesetenv(p) __atom_fesetenv(p)\n"
-        "@feholdexcept(p) __atom_feholdexcept(p)\n"
-        "@fegetround() __atom_fegetround()\n@fesetround(r) __atom_fesetround(r)\n#endif\n";
+        "@FE_INVALID 1\n"
+        "@FE_DIVBYZERO 4\n"
+        "@FE_OVERFLOW 8\n"
+        "@FE_UNDERFLOW 16\n"
+        "@FE_INEXACT 32\n"
+        "@FE_ALL_EXCEPT 61\n"
+        "typedef unsigned short fexcept_t;\n"
+        "typedef struct __atom_mode {unsigned short __cw,__pad;unsigned int __mxcsr;} femode_t;\n"
+        "@FE_DFL_MODE ((const femode_t *)-1L)\n"
+        "int fegetmode(femode_t *);int fesetmode(const femode_t *);int feupdateenv(const fenv_t *);\n"
+        "int fetestexcept(int);int feclearexcept(int);int feraiseexcept(int);int fesetexcept(int);\n"
+        "int fegetexceptflag(fexcept_t *,int);int fesetexceptflag(const fexcept_t *,int);\n"
+        "int fetestexceptflag(const fexcept_t *,int);\n"
+        "@fetestexcept(p) __atom_fenv(0,p)\n"
+        "@feclearexcept(p) __atom_fenv(1,p)\n"
+        "@feraiseexcept(p) __atom_fenv(2,p)\n"
+        "@fegetexceptflag(p,m) __atom_fenv(3,p,m)\n"
+        "@fesetexceptflag(p,m) __atom_fenv(4,p,m)\n"
+        "@fetestexceptflag(p,m) __atom_fenv(5,p,m)\n"
+        "@fesetexcept(p) __atom_fenv(6,p)\n"
+        "@fegetenv(p) __atom_fenv(7,p)\n"
+        "@fesetenv(p) __atom_fenv(8,p)\n"
+        "@feholdexcept(p) __atom_fenv(9,p)\n"
+        "@feupdateenv(p) __atom_fenv(10,p)\n"
+        "@fegetmode(p) __atom_fenv(11,p)\n"
+        "@fesetmode(p) __atom_fenv(12,p)\n"
+        "@fegetround() __atom_fenv(13)\n"
+        "@fesetround(p) __atom_fenv(14,p)\n"
+        "#endif\n";
     if (equal(name, "float.h")) return
         "#ifndef __ATOM_FLOAT\n@__ATOM_FLOAT\n@__STDC_VERSION_FLOAT_H__ 202311L\n"
-        "@FLT_RADIX 2\n@FLT_ROUNDS 1\n@FLT_EVAL_METHOD 0\n@DECIMAL_DIG 21\n"
+        "@FLT_RADIX 2\n@FLT_ROUNDS ((45 >> (__atom_fenv(13) >> 9)) & 3)\n@FLT_EVAL_METHOD 0\n@DECIMAL_DIG 21\n"
         "@FLT_MANT_DIG 24\n@FLT_DIG 6\n@FLT_DECIMAL_DIG 9\n"
         "@FLT_MIN_EXP (-125)\n@FLT_MAX_EXP 128\n"
         "@FLT_MIN_10_EXP (-37)\n@FLT_MAX_10_EXP 38\n"
@@ -925,6 +951,40 @@ void macro_parameters(long id) {
 void validate_replacement(long id);
 long identical_macro(long a, long b);
 
+/* Binary FP always uses the live hardware environment and never contracts
+ * operations. These conservative choices are valid for all three settings. */
+long pragma_space(long p, long end) {
+    while (p < end) {
+        if (source[p] <= 32) p = p + 1;
+        else if (p+1 < end && source[p] == '/' && source[p+1] == '/') return end;
+        else if (p+1 < end && source[p] == '/' && source[p+1] == '*') {
+            p = p + 2;
+            while (p+1 < end && (source[p] != '*' || source[p+1] != '/')) p = p + 1;
+            p = p + 2;
+        } else break;
+    }
+    return p;
+}
+
+void check_pragma(long p, long end) {
+    p = pragma_space(p, end);
+    if (p >= end || source[p] != 'S') return;
+    long next_word = identifier_scan(p, end);
+    if (!named(p, next_word-p, "STDC")) return;
+    p = pragma_space(next_word, end);
+    if (p >= end || source[p] != 'F') return;
+    next_word = identifier_scan(p, end);
+    if (!named(p, next_word-p, "FENV_ACCESS") && !named(p, next_word-p, "FP_CONTRACT")) return;
+    p = pragma_space(next_word, end);
+    if (p < end) {
+        next_word = identifier_scan(p, end);
+        long n = next_word - p;
+        if ((named(p,n,"ON") || named(p,n,"OFF") || named(p,n,"DEFAULT")) &&
+            pragma_space(next_word, end) == end) return;
+    }
+    fail("expected ON, OFF or DEFAULT in STDC floating pragma");
+}
+
 void directive(void) {
     input_line = current_line();
     long left = cursor;
@@ -980,7 +1040,9 @@ void directive(void) {
     } else if (named(p, n, "line")) {
         line_directive();
     } else if (named(p, n, "pragma")) {
+        long begin = cursor;
         directive_skip();
+        check_pragma(begin, cursor);
     } else if (named(p, n, "include")) {
         file_directive(0);
     } else if (named(p, n, "embed")) {

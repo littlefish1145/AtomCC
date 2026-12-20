@@ -63,7 +63,9 @@ build/stage3 -lc program.c -o program
 - 内置 `<stddef.h>`、`<stdint.h>`、`<limits.h>`、`<float.h>`、`<fenv.h>`、`<stdbool.h>`、`<stdarg.h>`、`<complex.h>`、`<stdatomic.h>`、`<uchar.h>`、`<wchar.h>`、`<wctype.h>` 和 `<iso646.h>` 的常用定义，优先使用用户提供的头文件。`<uchar.h>` 提供 `char8_t`／`char16_t`／`char32_t`、`mbstate_t` 和转换函数声明；`<wchar.h>` 与 `<wctype.h>` 提供 Linux x86-64 兼容的 `wchar_t`／`wint_t`／`wctype_t`／`wctrans_t`、限制宏和常用宽字符、宽字符串、区域映射函数声明；`<iso646.h>` 提供替代运算符宏。`<float.h>` 包含 `DEC32_*`／`DEC64_*`／`DEC128_*` 十进制宏；`<complex.h>` 提供 `complex`、`I`、`CMPLX`／`CMPLXF`／`CMPLXL`，以及 `creal`／`cimag`／`conj` 系列；其余复变函数仅有声明，原生链接 libm 尚未实现。`offsetof` 支持嵌套成员、匿名成员和常量数组下标。不会自动搜索宿主系统头文件。
 - `__has_c_attribute` 可探测 `fallthrough`、`maybe_unused`、`deprecated`、`nodiscard`、`noreturn`、`unsequenced` 和 `reproducible`。支持属性列表和带命名空间的未知属性跳过。后两种函数属性支持拼写识别、参数及部分适用位置检查，尚未用于调用优化。基础警告覆盖弃用的全局标识符、直接调用语句丢弃返回值和不返回函数中的显式返回。尚未覆盖所有属性位置、诊断及控制流分析。
 - 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。支持 `#warning`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，保留原始物理行号。续行后、识别指令前将注释处理为空白。重复定义宏时检查参数名、替换记号和记号间空白位置。条件表达式仅允许在未求值的子表达式中使用逗号运算符。支持 `__VA_OPT__` 与字符串化、双侧记号拼接组合，保留间接字符串化时的空白信息。重扫描支持跨替换列表边界的调用和预展开时被抑制的自引用。每个宏最多 127 个具名参数，每个输入文件共用 16,384 个参数槽。
-- 支持宏展开后的 `#line` 和动态 `__FILE__`、`__LINE__`。映射文件名不改变相对路径搜索。每次编译以同一 UTC 时间生成 `__DATE__` 和 `__TIME__`。预定义 `__STDC_VERSION__` 为 `202311L`，`__STDC_HOSTED__` 为 `0`，表示目标是独立环境的 C23，标准覆盖仍不完整。当前忽略 `#pragma` 和语法有效的 `_Pragma`，内置 `<fenv.h>` 已支持 `fegetround`／`fesetround` 的函数式宏，提供最近偶数、向下、向上及向零舍入，并同步 x87 与 SSE 控制状态；无效模式返回非零且保留原状态。还提供 32 字节 `fenv_t`、`FE_DFL_ENV`、`fegetenv`、`fesetenv` 和 `feholdexcept`，同步保存／恢复两种浮点单元的环境，暂存时清除异常并进入不陷阱模式。异常标志接口及这些函数的独立外部定义尚未提供。
+- 支持宏展开后的 `#line` 和动态 `__FILE__`、`__LINE__`。映射文件名不改变相对路径搜索。每次编译以同一 UTC 时间生成 `__DATE__` 和 `__TIME__`。预定义 `__STDC_VERSION__` 为 `202311L`，`__STDC_HOSTED__` 为 `0`，表示目标是独立环境的 C23，标准覆盖仍不完整。
+- `#pragma STDC FENV_ACCESS` 和 `FP_CONTRACT` 及其 `_Pragma` 写法检查 `ON`、`OFF`、`DEFAULT` 三种参数。各模式统一采用保守策略，运行期二进制浮点算术使用硬件环境，不融合乘加。尚未完整检查指令位置和作用域，其他 pragma 仍忽略。
+- 内置 `<fenv.h>` 同步管理 x87 和 SSE 环境。支持四种舍入方向及动态 `FLT_ROUNDS`，提供环境保存、恢复、暂存和 `feupdateenv`，以及 `femode_t`、`fegetmode`、`fesetmode` 和 `FE_DFL_MODE`。支持无效运算、除零、上溢、下溢和不精确五种异常的测试、清除、触发、保存与恢复，包括 C23 的 `fesetexcept` 和 `fetestexceptflag`。已验证与 glibc 互换环境、控制模式和标志。接口通过函数式宏直接生成指令，尚未提供独立的外部函数定义。软件十进制运算尚未接入动态舍入和异常标志。
 - 支持 `const`、`volatile`、`restrict` 和数组形参的括号内限定符及固定 `static` 下界。检查只读对象修改、指针丢弃限定符和多级指针的不安全转换。参数顶层限定符仅保留在函数体内。
 - 检查赋值、函数实参和返回值中的隐式指针转换。支持对象指针与 `void *` 互转、条件表达式中的指针类型合并，以及整数零常量表达式向指针的转换。
 - 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。支持递归嵌套声明符，例如返回函数指针的函数 `int (*choose(int))(int)` 和返回数组指针的函数 `int (*rows(void))[3]`。支持固定长度数组的 `typedef`、`typeof`、按行指针运算、嵌套花括号和多级下标指定初始化。支持未知长度数组的类型别名、取址、解引用和后续声明补全。暂定定义在翻译单元结束时仍无长度则按一个元素分配。函数原型、指针重声明与条件表达式会合并兼容数组类型的已知长度。
@@ -86,15 +88,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 256,560 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 394,710 |
-| AtomCC Stage 2，`-O0` | 655,999 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 92,500 |
+| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 260,656 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 398,518 |
+| AtomCC Stage 2，`-O0` | 665,343 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 93,508 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 90.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

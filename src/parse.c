@@ -3341,7 +3341,6 @@ void atomic_builtin(long op) {
 
 /* Use both floating units so scalar SSE and extended x87 agree. */
 void fenv_round(long set) {
-    expect('(');
     long invalid = 0;
     if (set) {
         expression(1);
@@ -3387,17 +3386,126 @@ void fenv_round(long set) {
     lvalue = array_size = 0;
 }
 
-void fenv_environment(long op) {
+/* The standard flags occupy the same low bits in x87 SW and MXCSR. */
+void read_exceptions(long slot) {
+    bytes(0xe0df, 2); /* fnstsw ax */
+    bytes(0x9dae0f, 3);
+    bytes(slot, 4);
+    frame_operand(0x0b, 1, slot);
+    bytes(0x3de083, 3);
+}
+
+/* ECX selects the flags. Keep non-raising writes in MXCSR so that
+ * restoring the x87 environment cannot introduce a pending trap. */
+void write_exceptions(long op) {
+    change_stack(32);
+    bytes(0x2434d9, 3); /* fnstenv [rsp] */
+    bytes(0x1c245cae0f, 5);
+    if (op == 2) bytes(0x04244c0966, 5); /* or [rsp+4],cx */
+    else if (op == 6) bytes(0x1c244c09, 4);
+    else {
+        if (op == 4) {
+            bytes(0x02b70f, 3); /* movzx eax,word [rdx] */
+            bytes(0xc821, 2);
+        }
+        bytes(0xd1f7, 2);
+        bytes(0x04244c2166, 5);
+        bytes(0x1c244c21, 4);
+        if (op == 4) bytes(0x1c244409, 4);
+    }
+    bytes(0x2424d9, 3); /* fldenv [rsp] */
+    bytes(0x1c2454ae0f, 5);
+    change_stack(-32);
+    if (op == 2) byte(0x9b);
+}
+
+void fenv_flags(long op) {
+    long flag = op >= 3 && op <= 5;
+    if (flag) {
+        expression(1);
+        rvalue();
+        if (result < TY_POINTER || plain(result - TY_POINTER) != TY_USHORT)
+            fail("expected a pointer to fexcept_t");
+        if (op == 3 && (qualifiers(result - TY_POINTER) & 1))
+            fail("floating exception destination is const");
+        push();
+        expect(',');
+    }
+    expression(1);
+    convert(TY_INT);
+    expect(')');
+    if (flag) pop(0x5a);
+    bytes(0x3de083, 3);
+    bytes(0xc189, 2);
+    if (op == 0 || op == 3 || op == 5) {
+        if (op == 5) bytes(0x02b70f, 3);
+        else read_exceptions(reserve_frame(TY_INT, 0));
+        bytes(0xc821, 2);
+        if (op == 3) bytes(0x028966, 3);
+    } else write_exceptions(op);
+    if (op != 0 && op != 5) immediate(0);
+    result = TY_INT;
+    lvalue = array_size = 0;
+}
+
+void fenv_builtin(void) {
     expect('(');
+    long op = number;
+    if (token != NUM || op < 0 || op > 14) fail("invalid floating environment operation");
+    next();
+    if (op != 13) expect(',');
+    if (op >= 13) {
+        fenv_round(op == 14);
+        return;
+    }
+    if (op < 7) {
+        fenv_flags(op);
+        return;
+    }
+    op = op - 7;
     expression(1);
     rvalue();
-    if (result < TY_POINTER || width(result - TY_POINTER) != 32)
-        fail("expected a pointer to fenv_t");
-    if (op != 1 && (qualifiers(result - TY_POINTER) & 1))
+    long t = plain(result - TY_POINTER);
+    long i = t - TY_AGGREGATE;
+    if (!aggregate(t) || width(t) != (op >= 4 ? 8 : 32) ||
+        !named(aggregate_name[i], aggregate_name_len[i], op >= 4 ? "__atom_mode" : "__atom_environment"))
+        fail(op >= 4 ? "expected a pointer to femode_t" : "expected a pointer to fenv_t");
+    if (!(op & 1) && (qualifiers(result - TY_POINTER) & 1))
         fail("floating environment destination is const");
     expect(')');
     long slot = reserve_frame(TY_LONG, 0);
-    if (op == 1) {
+    if (op == 4) {
+        bytes(0x38d9, 2); /* fnstcw [rax] */
+        bytes(0x0458ae0f, 4);
+    } else if (op == 5) {
+        bytes(0xfff88348, 4);
+        long defaults = jump(0x840f);
+        bytes(0x28d9, 2); /* fldcw [rax] */
+        bytes(0x04408b, 3);
+        long merge = jump(0xe9);
+        patch(defaults, pc);
+        immediate(0x37f);
+        store_at(2, 1, slot);
+        bytes(0xadd9, 2);
+        bytes(slot, 4);
+        immediate(0x1f80);
+        patch(merge, pc);
+        bytes(0xc0e083, 3);
+        bytes(0x9dae0f, 3);
+        bytes(slot, 4);
+        bytes(0xa583, 2);
+        bytes(slot, 4);
+        byte(63);
+        frame_operand(0x09, 1, slot);
+        bytes(0x95ae0f, 3);
+        bytes(slot, 4);
+    } else if (op & 1) {
+        if (op == 3) {
+            push();
+            read_exceptions(slot);
+            bytes(0xc189, 2);
+            pop(0x58);
+        }
         bytes(0xfff88348, 4);
         long defaults = jump(0x840f);
         bytes(0x20d9, 2); /* fldenv [rax] */
@@ -3410,6 +3518,7 @@ void fenv_environment(long op) {
         bytes(0x95ae0f, 3);
         bytes(slot, 4);
         patch(done, pc);
+        if (op == 3) write_exceptions(2);
     } else {
         bytes(0x30d9, 2); /* fnstenv [rax], masks x87 exceptions */
         bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
@@ -3490,11 +3599,7 @@ void primary(void) {
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
-    if (keyword("__atom_fegetenv")) fenv_environment(0);
-    else if (keyword("__atom_fesetenv")) fenv_environment(1);
-    else if (keyword("__atom_feholdexcept")) fenv_environment(2);
-    else if (keyword("__atom_fegetround")) fenv_round(0);
-    else if (keyword("__atom_fesetround")) fenv_round(1);
+    if (keyword("__atom_fenv")) fenv_builtin();
     else if (keyword("__atom_atomic_lock_free")) atomic_builtin(10);
     else if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);
