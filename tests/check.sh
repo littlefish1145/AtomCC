@@ -395,12 +395,16 @@ for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/index-data.c" "$work/index-user.c" -o "$work/index"
     status_is 42 "$work/index"
 done
-"$compiler" -Oz -lc "$work/index-data.c" "$work/index-user.c" -o "$work/index"
-status_is 42 "$work/index"
-"$compiler" -Oz -c "$work/index-data.c" -o "$work/index-data.o"
-"$compiler" -Oz -c "$work/index-user.c" -o "$work/index-user.o"
-cc "$work/index-data.o" "$work/index-user.o" -o "$work/index"
-status_is 42 "$work/index"
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+    "$compiler" -Oz -lc "$work/index-data.c" "$work/index-user.c" -o "$work/index"
+    status_is 42 "$work/index"
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -Oz -c "$work/index-data.c" -o "$work/index-data.o"
+    "$compiler" -Oz -c "$work/index-user.c" -o "$work/index-user.o"
+    "${REFERENCE_CC:-cc}" "$work/index-data.o" "$work/index-user.o" -o "$work/index"
+    status_is 42 "$work/index"
+fi
 
 cat >"$work/direct-alu.c" <<'SRC'
 volatile long signed_value = 5;
@@ -426,9 +430,11 @@ int main(void) {
 SRC
 "$compiler" -Oz "$work/direct-alu.c" -o "$work/direct-alu"
 status_is 42 "$work/direct-alu"
-"$compiler" -Oz -c "$work/direct-alu.c" -o "$work/direct-alu.o"
-cc "$work/direct-alu.o" -o "$work/direct-alu"
-status_is 42 "$work/direct-alu"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -Oz -c "$work/direct-alu.c" -o "$work/direct-alu.o"
+    "${REFERENCE_CC:-cc}" "$work/direct-alu.o" -o "$work/direct-alu"
+    status_is 42 "$work/direct-alu"
+fi
 
 cat >"$work/call-table-callee.c" <<'SRC'
 #include <stdarg.h>
