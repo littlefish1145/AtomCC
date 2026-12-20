@@ -41,6 +41,12 @@ cc driver.c module.o -o program
 build/stage3 -lc program.c -o program
 ```
 
+## 下一阶段验收
+
+以 ca92e0b 为基线的开发顺序见 [下一阶段计划](docs/NEXT_STAGE.md)。标准收尾依据 [C23 条款矩阵](docs/C23_MATRIX.md) 和实际测试证据推进，矩阵目前只是初始覆盖，不表示完整符合 C23。
+
+开发时可执行 `make conformance` 生成种子和自举版的 JSON 报告。`make conformance-strict` 在仍有已知缺口时返回失败。普通构建和独立自举不需要 Python 或外部工具链探测。
+
 ## 当前支持范围
 
 - 有符号和无符号的 `char`、`short`、`int`、`long` 与 `long long`，以及 `void`、`bool`、`_Bool`、指针和固定大小的多维数组。已验证整数提升、混合有符号性转换、无符号比较与运算、`U`／`L`／`LL` 字面量后缀。支持在文件作用域、块作用域及 `for` 初始化中用逗号分隔多个声明符，分别解析指针、数组和初值。支持简单 `typedef`、块作用域、`sizeof`、复合赋值和逗号表达式。控制流支持循环、嵌套 `switch`、`case`、`default`、函数作用域标签和 `goto`。支持 C23 中声明前或块末尾的标签，以及直接位于同一 `switch` 的 `case` 或 `default` 前的 `[[fallthrough]];`。

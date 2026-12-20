@@ -6,7 +6,7 @@ SIZEFLAGS = -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sectio
 HEADERS = src/unicode_data.h src/atom.h src/decimal_helpers.h src/decimal_runtime_text.h
 SOURCES = src/core.c src/decimal_engine.c src/decimal_helpers.c src/lex.c src/pp.c src/x64.c src/parse.c src/abi.c src/ir.c src/opt.c src/dynamic.c src/elf.c src/object.c src/runtime.c src/main.c
 
-.PHONY: all test sanitize bootstrap size dist clean
+.PHONY: all test sanitize bootstrap size dist clean conformance conformance-strict
 all: build/atomcc
 
 build:
@@ -57,3 +57,11 @@ dist: bootstrap build/atomcc-linux-x86_64.tar.xz
 
 clean:
 	rm -rf build
+
+# Development checks only. The compiler and bootstrap do not require Python.
+conformance: bootstrap
+	python3 tests/c23/run.py build/atomcc --report build/c23-seed.json
+	python3 tests/c23/run.py build/stage3 --report build/c23-stage3.json
+
+conformance-strict: bootstrap
+	python3 tests/c23/run.py build/stage3 --strict --report build/c23-strict.json
