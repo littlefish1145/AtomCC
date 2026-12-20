@@ -1948,6 +1948,26 @@ reject 'duplicate enum definition' "$work/broken.c"
 printf 'int main(void) { { enum Hidden { A }; } enum Hidden value; return 0; }\n' >"$work/broken.c"
 reject 'unknown enum tag' "$work/broken.c"
 
+# A NO_CLASS eightbyte at the end of an aligned struct consumes no GP slot.
+if command -v "${REFERENCE_CC:-cc}" >/dev/null 2>&1; then
+    cat >"$work/padded-main.c" <<'SRC'
+struct P { _Alignas(16) double value; };
+int check(struct P, long, long);
+int main(void) { struct P p = {31}; return check(p, 4, 7); }
+SRC
+    cat >"$work/padded-lib.c" <<'SRC'
+struct P { _Alignas(16) double value; };
+int check(struct P p, long a, long b) { return (int)p.value + a + b; }
+SRC
+    for side in main lib; do
+        "$compiler" -c "$work/padded-$side.c" -o "$work/padded-$side.o"
+    done
+    "${REFERENCE_CC:-cc}" "$work/padded-main.o" "$work/padded-lib.c" -o "$work/padded"
+    status_is 42 "$work/padded"
+    "${REFERENCE_CC:-cc}" "$work/padded-main.c" "$work/padded-lib.o" -o "$work/padded"
+    status_is 42 "$work/padded"
+fi
+
 cat >"$work/aggregate.c" <<'SRC'
 struct Link;
 struct Link { struct Link *next; long value; };

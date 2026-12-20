@@ -66,6 +66,8 @@ long fp_class(long t) {
         if ((a | b) & 12) return 7;
         if (a == 2 && b == 16) return 12;
         if (b == 16 || ((b & 2) && !(b & 1))) b = 2;
+        /* A trailing NO_CLASS eightbyte is padding and takes no register. */
+        if (width(t) > 8 && !b) return 16 + (a == 2);
         long mask = (a == 2) + 2 * (b == 2);
         if (mask) return 8 + mask;
     }
@@ -156,11 +158,12 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
         long words = args[i].words;
         long mask = args[i].fp - 8;
         long nf = (mask & 1) + ((mask >> 1) & 1);
-        if (args[i].fp >= 8 && args[i].fp != 12 && reg + words - nf <= 6 && xmm_count + nf <= 8) {
+        long registers = words - (args[i].fp >= 16);
+        if (args[i].fp >= 8 && args[i].fp != 12 && reg + registers - nf <= 6 && xmm_count + nf <= 8) {
             args[i].reg = (mask & 1) ? 6 + xmm_count : reg;
             if (mask & 1) xmm_count = xmm_count + 1;
             else reg = reg + 1;
-            if (words == 2) {
+            if (registers == 2) {
                 args[i].reg2 = (mask & 2) ? 6 + xmm_count : reg;
                 if (mask & 2) xmm_count = xmm_count + 1;
                 else reg = reg + 1;
@@ -342,7 +345,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 xmm128_mem(slot - 6, 1, from);
             } else if (slot >= 0 && args[i].fp >= 8) {
                 long j = 0;
-                while (j < args[i].words) {
+                while (j < args[i].words - (args[i].fp >= 16)) {
                     long r = j ? args[i].reg2 : slot;
                     if (r >= 6) xmm_mem(r - 6, TY_DOUBLE, 1, from + j * 8);
                     else abi_mem(0x8b, arg_reg(r), 8, 1, from + j * 8);
@@ -402,7 +405,7 @@ void call_signature(long symbol, long system_call, long signature) {
             long gp = 0;
             long fp = 0;
             long j = 0;
-            while (j < arg_words(t)) {
+            while (j < arg_words(t) - (cls >= 16)) {
                 if (cls >= 8 && ((cls - 8) & (1 << j))) {
                     xmm_mem(fp, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, temporary + j * 8);
                     fp = fp + 1;
@@ -472,7 +475,7 @@ void save_parameters(long g) {
             xmm128_mem(slot - 6, 0, offset);
         } else if (slot >= 0 && args[i].fp >= 8) {
             long j = 0;
-            while (j < args[i].words) {
+            while (j < args[i].words - (args[i].fp >= 16)) {
                 long r = j ? args[i].reg2 : slot;
                 if (r >= 6) xmm_mem(r - 6, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, offset + j * 8);
                 else abi_mem(0x89, arg_reg(r), 8, 0, offset + j * 8);
@@ -541,7 +544,7 @@ void finish_return(void) {
         long gp = 0;
         long fp = 0;
         long j = 0;
-        while (j < arg_words(return_type)) {
+        while (j < arg_words(return_type) - (cls >= 8)) {
             if (cls & (1 << j)) {
                 byte(fp_prefix(size - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE));
                 byte(15);
@@ -578,7 +581,8 @@ void va_operand(void) {
 void va_mixed(long t) {
     long mask = fp_class(t) - 8;
     long nf = (mask & 1) + ((mask >> 1) & 1);
-    long ng = arg_words(t) - nf;
+    long registers = arg_words(t) - (fp_class(t) >= 16);
+    long ng = registers - nf;
     long tmp = reserve_frame(TY_LONG, arg_words(t));
     bytes(0xc18948, 3);
     long gp_overflow = 0;
@@ -588,12 +592,15 @@ void va_mixed(long t) {
         bytes(48 - ng * 8, 4);
         gp_overflow = jump(0x870f);
     }
-    bytes(0x04418b, 3);
-    byte(0x3d);
-    bytes(176 - nf * 16, 4);
-    long fp_overflow = jump(0x870f);
+    long fp_overflow = 0;
+    if (nf) {
+        bytes(0x04418b, 3);
+        byte(0x3d);
+        bytes(176 - nf * 16, 4);
+        fp_overflow = jump(0x870f);
+    }
     long j = 0;
-    while (j < arg_words(t)) {
+    while (j < registers) {
         long sse = mask & (1 << j);
         if (sse) bytes(0x04418b, 3);
         else bytes(0x018b, 2);
@@ -607,7 +614,7 @@ void va_mixed(long t) {
     local_address(tmp);
     long done = jump(0xe9);
     if (gp_overflow) patch(gp_overflow, pc);
-    patch(fp_overflow, pc);
+    if (fp_overflow) patch(fp_overflow, pc);
     bytes(0x08418b48, 4);
     if (alignment(t) > 8) {
         bytes(0x0fc08348, 4);
