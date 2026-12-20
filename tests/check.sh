@@ -419,6 +419,36 @@ status_is 42 "$work/direct-alu"
 cc "$work/direct-alu.o" -o "$work/direct-alu"
 status_is 42 "$work/direct-alu"
 
+cat >"$work/call-table-callee.c" <<'SRC'
+#include <stdarg.h>
+long first(long n) { return n + 1; }
+long second(long n) { return n + 2; }
+long third(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    double x = va_arg(ap, double);
+    va_end(ap);
+    return n + (long)x;
+}
+SRC
+cat >"$work/call-table-main.c" <<'SRC'
+long first(long);
+long second(long);
+long third(int, ...);
+#define SIX(f, x) ((f(x)) + (f(x)) + (f(x)) + (f(x)) + (f(x)) + (f(x)))
+#define TWELVE(f, x) (SIX(f, x) + SIX(f, x))
+#define VAR(x) third(x, 4.0)
+int main(int argc, char **argv) {
+    long (*callback)(long) = second;
+    if (argc != 1 || !argv[0] || callback(5) != 7) return 1;
+    if (TWELVE(first, 1) != 24 || TWELVE(second, 2) != 48 ||
+        TWELVE(VAR, 3) != 84) return 2;
+    return 42;
+}
+SRC
+"$compiler" -Oz "$work/call-table-callee.c" "$work/call-table-main.c" -o "$work/call-table"
+status_is 42 "$work/call-table"
+
 echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"

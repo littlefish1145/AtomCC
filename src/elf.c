@@ -48,7 +48,7 @@ void write_elf(char *path) {
     if (libc_mode) import_stub(0);
     long i = 0;
     while (i < fix_count) {
-        if (fix_kind[i] == 5 || fix_kind[i] == FIX_ANCHORED_OBJECT ||
+        if (fix_kind[i] == 5 || fix_kind[i] == FIX_ANCHORED_OBJECT || fix_kind[i] == FIX_TABLE_CALL ||
             fix_kind[i] == FIX_RIP_IMM8 || fix_kind[i] == FIX_INDEXED_OBJECT) {
             i = i + 1;
             continue;
@@ -137,6 +137,12 @@ void write_elf(char *path) {
         dc = tls_file_at + tls_size;
     }
     long entry = pc;
+    long call_base_site = 0;
+    if (call_table_count) {
+        byte(0xbb);
+        call_base_site = pc;
+        bytes(0, 4);
+    }
     long tls_fs_site = 0;
     if (tls_size && !libc_mode) {
         byte(0xbf);
@@ -172,6 +178,13 @@ void write_elf(char *path) {
     byte(0xb8);
     bytes(60, 4);
     insn(0x050f);
+    if (call_base_site) {
+        put(code, call_base_site, text_base + pc + (call_table_count / 2) * 8, 4);
+        long slot = 0;
+        while (slot < call_table_count) {
+            bytes(text_base + g_address[call_table[slot++]], 8);
+        }
+    }
 
     long has_data = dc || bss;
     long end = pc;

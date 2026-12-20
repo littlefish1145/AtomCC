@@ -9,11 +9,64 @@ int code_map[1048576];
  * memory operands with a 64-bit REX prefix, independently of symbol names. */
 #define ANCHORED_OPERAND 1
 #define ANCHORED_IMM8 2
+#define TABLE_CALL 3
 #define FIX_ANCHORED_OBJECT 27
+#define FIX_TABLE_CALL 30
 #define BSS_ANCHORS 3
 #define BSS_ANCHOR_SPAN 256
 long bss_anchor[BSS_ANCHORS];
 int object_accesses[8192];
+
+/* RBX is unused by the standalone code generator. A table centered on
+ * that register gives each call a two- or three-byte memory operand. */
+#define CALL_SLOTS 32
+long call_table[CALL_SLOTS];
+long call_table_count;
+int call_uses[8192];
+
+long choose_table_calls(long capacity) {
+    long i = 0;
+    while (i < fix_count) {
+        if (fix_kind[i] == 4 && g_defined[fix_symbol[i]]) call_uses[fix_symbol[i]]++;
+        i++;
+    }
+    while (call_table_count < CALL_SLOTS) {
+        long best = 0;
+        long g = 1;
+        while (g <= globals) {
+            if (call_uses[g] > call_uses[best]) best = g;
+            g++;
+        }
+        if (call_uses[best] < 12 || call_uses[best] > capacity) break;
+        call_table[call_table_count] = best;
+        call_table_count++;
+        capacity -= call_uses[best];
+        call_uses[best] = -call_table_count;
+    }
+    long middle = call_table_count / 2;
+    if (middle) {
+        long hottest = call_table[0];
+        call_table[0] = call_table[middle];
+        call_table[middle] = hottest;
+        call_uses[call_table[0]] = -1;
+        call_uses[hottest] = -middle - 1;
+    }
+    long chosen = 0;
+    i = 0;
+    while (i < fix_count) {
+        if (fix_kind[i] == 4 && call_uses[fix_symbol[i]] < 0) {
+            long position = fix_site[i] - 1;
+            long displacement = (-call_uses[fix_symbol[i]] - 1 - middle) * 8;
+            code[position] = (char)0xff;
+            code[position+1] = displacement ? 0x53 : 0x13;
+            code[position+2] = displacement;
+            fix_kind[i] = FIX_TABLE_CALL;
+            chosen++;
+        }
+        i++;
+    }
+    return chosen;
+}
 
 long anchorable_object_fix(long i) {
     if (fix_kind[i] != 26 && fix_kind[i] != FIX_RIP_IMM8) return 0;
@@ -25,8 +78,8 @@ long anchorable_object_fix(long i) {
     return op != 0x8d ? g : 0;
 }
 
-void choose_bss_anchors(void) {
-    if (object_mode || libc_mode || !bss) return;
+long choose_bss_anchors(void) {
+    if (!bss) return 0;
     long i = 0;
     while (i < fix_count) {
         long g = anchorable_object_fix(i++);
@@ -80,15 +133,23 @@ void choose_bss_anchors(void) {
         }
         slot++;
     }
+    return chosen;
+}
+
+void compact_standalone_operands(void) {
+    if (object_mode || libc_mode) return;
+    long chosen = choose_bss_anchors();
+    chosen += choose_table_calls(65536 - branch_count - chosen);
     /* Merge the additional records in code order, moving the old suffix
-     * backwards in place. RIP-relative object fixups are emitted in order. */
+     * backwards in place. The selected fixups are emitted in order. */
     long read = branch_count;
     long total = branch_count + chosen;
     long write = total;
-    i = fix_count;
+    long i = fix_count;
     while (chosen && i--) {
-        if (fix_kind[i] != FIX_ANCHORED_OBJECT) continue;
-        long position = fix_site[i] - 3;
+        long is_call = fix_kind[i] == FIX_TABLE_CALL;
+        if (!is_call && fix_kind[i] != FIX_ANCHORED_OBJECT) continue;
+        long position = fix_site[i] - (is_call ? 1 : 3);
         while (read && branch_position[read-1] > position) {
             read--;
             write--;
@@ -98,9 +159,14 @@ void choose_bss_anchors(void) {
         }
         write--;
         branch_position[write] = position;
-        long extra = (code[position+1] & 255) == 0x83;
-        branch_opcode[write] = ANCHORED_OPERAND + extra;
-        branch_width[write] = 4 + extra;
+        if (is_call) {
+            branch_opcode[write] = TABLE_CALL;
+            branch_width[write] = code[position+1] == 0x13 ? 2 : 3;
+        } else {
+            long extra = (code[position+1] & 255) == 0x83;
+            branch_opcode[write] = ANCHORED_OPERAND + extra;
+            branch_width[write] = 4 + extra;
+        }
         chosen--;
     }
     branch_count = total;
@@ -109,6 +175,7 @@ void choose_bss_anchors(void) {
 long original_width(long index) {
     if (!branch_opcode[index] || branch_opcode[index] == ANCHORED_OPERAND) return 7;
     if (branch_opcode[index] == ANCHORED_IMM8) return 8;
+    if (branch_opcode[index] == TABLE_CALL) return 5;
     if ((branch_opcode[index] & 255) == 0xeb) return 5;
     return 6;
 }
@@ -133,7 +200,7 @@ void map_code(void) {
 }
 
 void relax_code(void) {
-    choose_bss_anchors();
+    compact_standalone_operands();
     if (!branch_count) return;
     long changed = 1;
     while (changed) {
@@ -144,7 +211,7 @@ void relax_code(void) {
             long offset = branch_position[i];
             long width = branch_width[i];
             long size = original_width(i);
-            if (branch_opcode[i] == ANCHORED_OPERAND || branch_opcode[i] == ANCHORED_IMM8) {
+            if (branch_opcode[i] > 0 && branch_opcode[i] <= TABLE_CALL) {
                 i++;
                 continue;
             }
@@ -183,7 +250,7 @@ void relax_code(void) {
             long size = original_width(index);
             long width = branch_width[index];
             long opcode = branch_opcode[index] & 255;
-            if (opcode == ANCHORED_OPERAND || opcode == ANCHORED_IMM8) {
+            if (opcode > 0 && opcode <= TABLE_CALL) {
                 long j = 0;
                 while (j < width) {
                     code[write+j] = code[read+j];
@@ -230,7 +297,7 @@ void relax_code(void) {
     }
     index = 0;
     while (index < fix_count) {
-        if (fix_kind[index] != FIX_ANCHORED_OBJECT)
+        if (fix_kind[index] != FIX_ANCHORED_OBJECT && fix_kind[index] != FIX_TABLE_CALL)
             fix_site[index] = code_map[fix_site[index]];
         index = index + 1;
     }
