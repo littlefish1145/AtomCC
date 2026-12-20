@@ -3269,6 +3269,85 @@ void atomic_update(long t, long op, long post) {
     lvalue = array_size = 0;
 }
 
+/* Masks describe bits participating in a value representation. */
+int atomic_mask_types[4096];
+long atomic_mask_addresses[4096];
+long atomic_mask_count;
+
+void atomic_mask_bits(long at, long bit, long count) {
+    long i = 0;
+    while (i < count) {
+        long byte_at = at + (bit + i) / 8;
+        data[byte_at] = (unsigned char)data[byte_at] | (1 << ((bit + i) % 8));
+        i = i + 1;
+    }
+}
+
+void atomic_mask_type(long t, long at) {
+    t = plain(t);
+    if (array_type(t)) {
+        long item = element[t - TY_ARRAY];
+        long i = 0;
+        while (i < bound[t - TY_ARRAY]) {
+            atomic_mask_type(item, at + i * width(item));
+            i = i + 1;
+        }
+    } else if (aggregate(t)) {
+        long m = aggregate_first[t - TY_AGGREGATE];
+        while (m) {
+            if (member_bits[m] && member_len[m]) atomic_mask_bits(at + member_offset[m], member_shift[m], member_bits[m]);
+            else if (member_len[m] || aggregate(plain(member_type[m]))) {
+                long count = member_array[m] ? member_array[m] : 1;
+                long i = 0;
+                while (i < count) {
+                    atomic_mask_type(member_type[m], at + member_offset[m] + i * width(member_type[m]));
+                    i = i + 1;
+                }
+            }
+            m = member_next[m];
+        }
+    } else if (complex_type(t)) {
+        long real = complex_part(t);
+        atomic_mask_type(real, at);
+        atomic_mask_type(real, at + width(real));
+    } else {
+        long bits = t == TY_EXT ? 80 : bitint(t) ? precision(t) : width(t) * 8;
+        atomic_mask_bits(at, 0, bits);
+    }
+}
+
+long atomic_value_mask(long t) {
+    long i = 0;
+    while (i < atomic_mask_count) {
+        if (atomic_mask_types[i] == t) return atomic_mask_addresses[i];
+        i = i + 1;
+    }
+    if (atomic_mask_count == 4096) fail("atomic representation mask capacity exceeded");
+    long size = width(t);
+    long address = allocate(size, 1, 1);
+    long offset = address - data_base;
+    i = 0;
+    while (i < size) {
+        data[offset + i] = 0;
+        i = i + 1;
+    }
+    atomic_mask_type(t, offset);
+    long padding = 0;
+    i = 0;
+    while (i < size) {
+        if ((unsigned char)data[offset + i] != 255) padding = 1;
+        i = i + 1;
+    }
+    if (!padding) {
+        dc = offset;
+        address = 0;
+    }
+    atomic_mask_types[atomic_mask_count] = t;
+    atomic_mask_addresses[atomic_mask_count] = address;
+    atomic_mask_count = atomic_mask_count + 1;
+    return address;
+}
+
 long atomic_needs_runtime(long t) {
     long n = width(t);
     return n > 8 || (n & (n - 1));
@@ -3372,6 +3451,49 @@ long atomic_generic_value(long t) {
     return value;
 }
 
+/* Compare values first, then use an exact representation CAS. If another
+ * thread only changes padding, retry against the newly observed bytes. */
+void atomic_value_cas(long t, long ptr, long value, long expected, long mask) {
+    long observed = reserve_frame(t, 0);
+    long observed_ptr = reserve_frame(TY_LONG, 0);
+    local_address(observed);
+    store_at(8, 1, observed_ptr);
+    atomic_generic_call(0, t, ptr, 0, 0, observed);
+    long compare = pc;
+    object_address(data_base - mask - 1, mask);
+    bytes(0xc08949, 3); /* r8 = mask */
+    local_address(observed);
+    bytes(0xc28948, 3);
+    frame_operand(0x8b48, 2, expected);
+    bytes(0xc78948, 3);
+    bytes(0xf631, 2);
+    long loop = pc;
+    bytes(0x32048a, 3); /* al = observed[rsi] */
+    bytes(0x370432, 3); /* al ^= expected[rsi] */
+    bytes(0x30048441, 4); /* test al, mask[rsi] */
+    long mismatch = jump(0x850f);
+    bytes(0xc6ff48, 3);
+    bytes(0xfe8148, 3);
+    bytes(width(t), 4);
+    patch(jump(0x820f), loop);
+    atomic_generic_call(8, t, ptr, value, observed_ptr, 0);
+    bytes(0xc085, 2);
+    long success = jump(0x850f);
+    patch(jump(0xe9), compare);
+    patch(mismatch, pc);
+    local_address(observed);
+    push();
+    frame_operand(0x8b48, 2, expected);
+    mov_rcx_rax();
+    pop(0x58);
+    copy_object(width(t));
+    immediate(0);
+    long end = jump(0xe9);
+    patch(success, pc);
+    immediate(1);
+    patch(end, pc);
+}
+
 void atomic_generic_builtin(long op, long t) {
     if (op >= 3 && op <= 7) fail("invalid atomic arithmetic");
     long ptr = reserve_frame(TY_LONG, 0);
@@ -3399,7 +3521,9 @@ void atomic_generic_builtin(long op, long t) {
         long value = atomic_generic_value(t);
         expect(')');
         long out = op == 2 ? reserve_frame(t, 0) : 0;
-        atomic_generic_call(op, t, ptr, value, expected, out);
+        long mask = op == 8 ? atomic_value_mask(t) : 0;
+        if (mask) atomic_value_cas(t, ptr, value, expected, mask);
+        else atomic_generic_call(op, t, ptr, value, expected, out);
         if (op == 2) local_address(out);
         result = op == 8 ? TY_BOOL : op == 1 ? TY_VOID : t;
     }
@@ -3455,13 +3579,44 @@ void atomic_builtin(long op) {
         pop(0x59);
         bytes(0xf88948, 3);
         load(w, 1);
-        atomic_cas(w);
-        bytes(0xc2940f, 3);
-        long success = jump(0x840f);
-        bytes(0xf98948, 3);
-        store(w);
-        patch(success, pc);
-        bytes(0xc2b60f, 3);
+        long mask = atomic_value_mask(t);
+        if (mask) {
+            long again = pc;
+            atomic_cas(w);
+            long success = jump(0x840f);
+            push();
+            bytes(0xf88948, 3);
+            load(w, 1);
+            bytes(0xc28948, 3);
+            pop(0x58);
+            bytes(0xc23148, 3);
+            unsigned long bits = 0;
+            long i = 0;
+            while (i < w) {
+                bits = bits | ((unsigned long)(unsigned char)data[mask - data_base + i] << (i * 8));
+                i = i + 1;
+            }
+            bytes(0xb849, 2);
+            bytes(bits, 8);
+            bytes(0xc2214c, 3);
+            bytes(0xd28548, 3);
+            patch(jump(0x840f), again);
+            bytes(0xf98948, 3);
+            store(w);
+            immediate(0);
+            long end = jump(0xe9);
+            patch(success, pc);
+            immediate(1);
+            patch(end, pc);
+        } else {
+            atomic_cas(w);
+            bytes(0xc2940f, 3);
+            long success = jump(0x840f);
+            bytes(0xf98948, 3);
+            store(w);
+            patch(success, pc);
+            bytes(0xc2b60f, 3);
+        }
         result = TY_BOOL;
     } else if (op <= 2) {
         atomic_operand(t);

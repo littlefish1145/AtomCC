@@ -1061,6 +1061,71 @@ SRC
     status_is 42 "$work/wide-threads"
 fi
 
+cat >"$work/padding-lib.c" <<'SRC'
+#include <stdatomic.h>
+struct Large {long x;char y;};
+struct Small {short x;char y;};
+struct Bits {unsigned int a:3,b:5;};
+struct Holes {unsigned int a:3;unsigned int :5;unsigned int b:4;};
+bool compare_large(_Atomic(struct Large) *p,struct Large *expected,struct Large desired) {
+    return atomic_compare_exchange_strong(p,expected,desired);
+}
+int padding_checks(void) {
+    struct Small a={1,2},e={1,2},d={20,22};
+    ((unsigned char *)&a)[3]=1;((unsigned char *)&e)[3]=2;
+    _Atomic(struct Small) small;atomic_init(&small,a);
+    if(!atomic_compare_exchange_strong(&small,&e,d))return 1;
+    if(((unsigned char *)&e)[3]!=2)return 2;
+    e=(struct Small){3,4};
+    if(atomic_compare_exchange_strong(&small,&e,a)||e.x!=20||e.y!=22)return 3;
+    struct Bits b={5,17},be={5,17},bd={2,20};
+    int i=1;while(i<4){((unsigned char *)&b)[i]=1;((unsigned char *)&be)[i]=2;i++;}
+    _Atomic(struct Bits) bits;atomic_init(&bits,b);
+    if(!atomic_compare_exchange_strong(&bits,&be,bd))return 4;
+    struct Holes h={.a=1,.b=2},he={.a=1,.b=2},hd={.a=3,.b=4};
+    ((unsigned char *)&h)[0]|=8;((unsigned char *)&he)[0]|=16;
+    _Atomic(struct Holes) holes;atomic_init(&holes,h);
+    if(!atomic_compare_exchange_strong(&holes,&he,hd))return 8;
+    long double x=1.25L,expected=1.25L;
+    i=10;while(i<16){((unsigned char *)&x)[i]=1;((unsigned char *)&expected)[i]=2;i++;}
+    _Atomic long double real;atomic_init(&real,x);
+    if(!atomic_compare_exchange_strong(&real,&expected,2.5L))return 5;
+    expected=3.0L;
+    if(atomic_compare_exchange_strong(&real,&expected,4.0L)||expected!=2.5L)return 6;
+    atomic_store(&real,0.0L);expected=-0.0L;
+    if(atomic_compare_exchange_strong(&real,&expected,1.0L))return 7;
+    union {long double x;unsigned long w[2];} nan;
+    nan.w[0]=0xc000000000000001ul;nan.w[1]=0x7ffful;
+    atomic_store(&real,nan.x);expected=nan.x;
+    i=10;while(i<16){((unsigned char *)&expected)[i]=3;i++;}
+    if(!atomic_compare_exchange_strong(&real,&expected,1.0L))return 9;
+    return 42;
+}
+SRC
+cat >"$work/padding-main.c" <<'SRC'
+#include <stdatomic.h>
+struct Large {long x;char y;};
+bool compare_large(_Atomic(struct Large) *,struct Large *,struct Large);
+int padding_checks(void);
+int main(void){
+    struct Large a={1,2},e={1,2},d={20,22};
+    int i=9;while(i<16){((unsigned char *)&a)[i]=1;((unsigned char *)&e)[i]=2;i++;}
+    _Atomic(struct Large) obj;atomic_init(&obj,a);
+    if(!compare_large(&obj,&e,d))return 1;
+    a=atomic_load(&obj);if(a.x!=20||a.y!=22)return 2;
+    return padding_checks();
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/padding-lib.c" "$work/padding-main.c" -o "$work/padding"
+    status_is 42 "$work/padding"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/padding-lib.c" -o "$work/padding-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/padding-main.c" "$work/padding-lib.o" -latomic -o "$work/padding-linked"
+    status_is 42 "$work/padding-linked"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

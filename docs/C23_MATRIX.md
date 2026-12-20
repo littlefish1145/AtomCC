@@ -32,7 +32,7 @@ AMD64 System V ABI 和 GCC 双向调用属于平台互操作测试，保留在 t
 
 ## 已知缺口
 
-- atomic-padding-value-compare 验证比较交换忽略结构体填充字节，目前通用 ABI 路径按字节比较，存在语义缺口。
+atomic-padding-value-compare 已通过。比较交换使用值表示掩码忽略填充位，并以实际观测字节进行原子比较交换；仅填充位变化时重试。tests/check.sh 另覆盖匿名位域、小对象硬件路径、long double 填充及系统 libatomic 互操作。
 - atomic-wide-floating-compound 验证宽浮点原子复合运算，目前尚未实现重试循环。
 
 atomic-24-bytes 的基本存储和载入现已通过。另有 tests/check.sh 覆盖交换、比较交换、直接赋值、非二次幂大小对象、pthread 并发快照和 GCC／libatomic 双向链接。
