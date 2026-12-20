@@ -479,12 +479,58 @@ long macro_lookup(long pos, long n) {
     return 0;
 }
 
+long listed_name(long pos, long len, char *names) {
+    long id = 1;
+    while (*names) {
+        if (named(pos, len, names)) return id;
+        names += slen(names) + 1;
+        id++;
+    }
+    return 0;
+}
+
+/* Public builtins occupy the first group so feature probes and expression
+ * parsing use the same spellings. Internal builtins are never advertised. */
+#define PUBLIC_BUILTIN_COUNT 9
+#define BUILTIN_ATOMIC_LAST 20
+#define BUILTIN_FENV 21
+#define BUILTIN_ATOMIC_ORDER 22
+#define BUILTIN_COMPLEX_REAL 23
+#define BUILTIN_COMPLEX_IMAG 24
+
+long builtin_expression_id(void) {
+    if (token != ID || length < 8 || source[start] != '_' || source[start+1] != '_')
+        return 0;
+    long base = 0;
+    long prefix = 10;
+    char *names;
+    if (length > 10 && named(start, 10, "__builtin_")) {
+        names = "va_start\0va_arg\0va_copy\0va_end\0offsetof\0complex\0"
+                "add_overflow\0sub_overflow\0mul_overflow\0";
+    } else if (named(start, 7, "__atom_")) {
+        base = PUBLIC_BUILTIN_COUNT;
+        prefix = 7;
+        names = "atomic_load\0atomic_store\0atomic_exchange\0atomic_fetch_add\0"
+                "atomic_fetch_sub\0atomic_fetch_and\0atomic_fetch_or\0atomic_fetch_xor\0"
+                "atomic_cmpxchg\0atomic_fence\0atomic_lock_free\0"
+                "fenv\0atomic_order_check\0cx_real\0cx_imag\0cx_conj\0";
+    } else return 0;
+    long id = listed_name(start + prefix, length - prefix, names);
+    return id ? id + base : 0;
+}
+
+enum ProbeKind {
+    PROBE_INCLUDE = 1, PROBE_EMBED, PROBE_INCLUDE_NEXT, PROBE_C_ATTRIBUTE,
+    PROBE_BUILTIN, PROBE_FEATURE, PROBE_EXTENSION, PROBE_ATTRIBUTE,
+    PROBE_IDENTIFIER, PROBE_MODULE
+};
+
 long probe_name(long p, long n) {
-    return named(p, n, "__has_c_attribute") || named(p, n, "__has_include") ||
-        named(p, n, "__has_include_next") || named(p, n, "__has_embed") ||
-        named(p, n, "__has_builtin") || named(p, n, "__has_feature") ||
-        named(p, n, "__has_extension") || named(p, n, "__has_attribute") ||
-        named(p, n, "__is_identifier") || named(p, n, "__building_module");
+    if (n < 8 || source[p] != '_' || source[p+1] != '_') return 0;
+    return listed_name(p + 2, n - 2,
+        "has_include\0has_embed\0has_include_next\0has_c_attribute\0"
+        "has_builtin\0has_feature\0has_extension\0has_attribute\0"
+        "is_identifier\0building_module\0");
 }
 
 long location_macro(long p, long n) {

@@ -662,17 +662,12 @@ long pp_expr(long min, long evaluate) {
     long op = token;
     long a = 0;
     pp_unsigned = 0;
-    if (op == ID && probe_name(start, length)) {
-        long attribute = word("__has_c_attribute");
-        long kind = word("__has_embed") + 2 * word("__has_include_next");
-        long header = kind || word("__has_include");
-        long builtin = word("__has_builtin");
-        long feature = word("__has_feature") || word("__has_extension");
-        long identifier = word("__is_identifier");
+    long probe = op == ID ? probe_name(start, length) : 0;
+    if (probe) {
         scan_expanded();
         if (token != '(') fail_frontend(DIAG_EXPECTED_OPEN_PAREN_IN_FEATURE_PROBE);
         scan_expanded();
-        if (attribute) {
+        if (probe == PROBE_C_ATTRIBUTE) {
             if (attribute_kind()) a = 202311;
             scan_expanded();
             if (token == ':') {
@@ -683,19 +678,17 @@ long pp_expr(long min, long evaluate) {
                 scan_expanded();
                 a = 0;
             }
-        } else if (header) {
-            a = resource(include_paths + include_depth * 4096, kind, 1, evaluate);
+        } else if (probe <= PROBE_INCLUDE_NEXT) {
+            a = resource(include_paths + include_depth * 4096, probe - PROBE_INCLUDE, 1, evaluate);
         } else {
-            if (builtin)
-                a = word("__builtin_va_start") || word("__builtin_va_end") ||
-                    word("__builtin_va_arg") || word("__builtin_va_copy") ||
-                    word("__builtin_offsetof") || word("__builtin_complex") ||
-                    word("__builtin_add_overflow") || word("__builtin_sub_overflow") ||
-                    word("__builtin_mul_overflow");
-            if (feature)
+            if (probe == PROBE_BUILTIN) {
+                long id = builtin_expression_id();
+                a = id && id <= PUBLIC_BUILTIN_COUNT;
+            }
+            if (probe == PROBE_FEATURE || probe == PROBE_EXTENSION)
                 a = word("c_alignas") || word("c_alignof") || word("c_atomic") ||
                     word("c_generic_selections") || word("c_static_assert") || word("c_thread_local");
-            if (identifier) a = probe_identifier();
+            if (probe == PROBE_IDENTIFIER) a = probe_identifier();
             scan_expanded();
         }
         pp_unsigned = 0;
