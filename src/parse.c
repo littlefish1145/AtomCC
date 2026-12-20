@@ -2538,6 +2538,13 @@ long composite_type(long a, long b) {
     return a - x + array_of(item, n);
 }
 
+/* Ordering and subtraction allow different immediate qualifiers only. */
+long related_objects(long a, long b) {
+    if (a < TY_POINTER || b < TY_POINTER) return 0;
+    a = unqualified(a - TY_POINTER);
+    return a != TY_VOID && !function_type(a) && compatible_type(a, unqualified(b - TY_POINTER));
+}
+
 long pointer_common(long a, long b) {
     if (a < TY_POINTER || b < TY_POINTER) return 0;
     long q = qualifiers(element_type(a - TY_POINTER)) | qualifiers(element_type(b - TY_POINTER));
@@ -4071,16 +4078,20 @@ void postfix(void) {
         }
         next();
         rvalue();
-        long t = result - TY_POINTER;
-        if (result < TY_POINTER || !stride(t)) fail("subscript requires a pointer to a complete object");
+        long left = result;
         push();
         expression_list();
         rvalue();
-        if (!width(result) || floating(result) || complex_type(result) || decimal_type(result) ||
-            result >= TY_POINTER || aggregate(result) || result == TY_NULL)
-            fail("subscript requires integer index");
         expect(']');
+        long reverse = left < TY_POINTER;
+        long t = (reverse ? result : left) - TY_POINTER;
+        long index = reverse ? left : result;
+        if (t < 0 || !stride(t)) fail("subscript requires a pointer to a complete object");
+        if (!width(index) || floating(index) || complex_type(index) || decimal_type(index) ||
+            index >= TY_POINTER || aggregate(index) || index == TY_NULL)
+            fail("subscript requires integer index");
         pop(0x59);
+        if (reverse) bytes(0x9148, 2);
         index_object(stride(t));
         indirect(t);
     }
@@ -5004,13 +5015,22 @@ void sa_primary(void) {
     sa_lvalue = 0;
 }
 
+void sa_expr(long min);
+
 void sa_postfix_tail(void) {
     for (;;) {
         if (token == '[') {
             next();
-            long index = integer_constant();
-            expect(']');
             sa_decay();
+            long index;
+            if (plain(sa_type) >= TY_POINTER) index = integer_constant();
+            else {
+                if (sa_type == TY_NULL || sa_symbol) fail("subscript requires integer index");
+                index = sa_addend;
+                sa_expr(1);
+                sa_decay();
+            }
+            expect(']');
             long pt = plain(sa_type);
             if (pt < TY_POINTER) fail("subscript requires a pointer");
             long el = pt - TY_POINTER;
@@ -5054,8 +5074,6 @@ void sa_postfix(void) {
     sa_primary();
     sa_postfix_tail();
 }
-
-void sa_expr(long min);
 
 void sa_cast(void) {
     if (token == '&') {
@@ -5161,23 +5179,23 @@ void sa_expr(long min) {
             if (sa_symbol != 0 || sa_lvalue) fail("initializer element is not constant");
             long cond = sa_addend != 0;
             sa_expr(1);
+            sa_decay();
             long tsym = sa_symbol;
             long tadd = sa_addend;
             long ttype = sa_type;
-            long tlv = sa_lvalue;
-            long tfield = sa_bitfield;
             if (token != ':') fail("expected ':' in constant expression");
             next();
             sa_expr(2);
+            sa_decay();
+            if (ttype >= TY_POINTER || sa_type >= TY_POINTER)
+                sa_type = conditional_type(ttype, sa_type,
+                    !tsym && !tadd && (ttype < TY_POINTER || ttype == TY_POINTER + TY_VOID),
+                    !sa_symbol && !sa_addend && (sa_type < TY_POINTER || sa_type == TY_POINTER + TY_VOID));
+            else if (cond) sa_type = ttype;
             if (cond) {
                 sa_symbol = tsym;
                 sa_addend = tadd;
-                sa_type = ttype;
-                sa_lvalue = tlv;
-                sa_bitfield = tfield;
             }
-            if (array_type(sa_type) || function_type(sa_type)) sa_decay();
-            else if (sa_lvalue) fail("initializer element is not constant");
             continue;
         }
         sa_decay();

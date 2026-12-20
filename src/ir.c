@@ -66,7 +66,7 @@ void lower_binary(long op, long lhs, long rhs) {
             if (!stride(rhs - TY_POINTER)) fail("arithmetic on void pointer");
             scale_index(1, stride(rhs - TY_POINTER));
             result = rhs;
-        } else if (compatible_type(lhs, rhs) && op == '-' && stride(lhs - TY_POINTER)) {
+        } else if (op == '-' && related_objects(lhs, rhs) && stride(lhs - TY_POINTER) && stride(rhs - TY_POINTER)) {
             bytes(0xc12948, 3);
             bytes(0xc88948, 3);
             long elem = stride(lhs - TY_POINTER);
@@ -312,7 +312,7 @@ void binary_ir(struct BinaryIR *inst) {
             if (!(lhs == TY_NULL || rhs == TY_NULL || ((flags & 1) && !a) ||
                 ((flags & 2) && !b) || pointer_common(lhs, rhs)))
                 fail("invalid pointer comparison");
-        } else if (!compatible_type(lhs, rhs) || function_type(lhs - TY_POINTER))
+        } else if (!related_objects(lhs, rhs))
             fail("invalid relational pointer comparison");
     }
     long common = integer_type(lhs, rhs);

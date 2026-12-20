@@ -4578,4 +4578,37 @@ echo 'auto x=40+2; int main(void){return x;}' > "$work/probe.c"
 "$compiler" --emit-ir "$work/probe.c" > "$work/probe.ir"
 test "$(grep -c '^bin +' "$work/probe.ir")" = 1
 
+cat > "$work/related.c" <<'SRC'
+int table[3] = {4,5,6};
+int *entry = &2[table];
+const int *selected = 1 ? table : (const int *)table;
+int check(int n) {
+    if (*entry != 6 || selected != table) return 4;
+    int a[3][n];
+    const int (*p)[n] = a;
+    volatile int *v = a[1];
+    const volatile int *q = &2[v];
+    2[1[a]] = 42;
+    if (p >= a+2 || (a+2)-p != 2 || p-(a+1) != -1) return 1;
+    if (q <= v || v-q != -2 || q-v != 2 || q != &a[1][2]) return 2;
+    if (1["abc"] != 'b') return 3;
+    return 2[1[p]];
+}
+int main(void) { return check(5); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/related.c" -o "$work/related"
+    status_is 42 "$work/related"
+done
+echo 'int a; const int b=0; int *p=1 ? &a : &b;' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo 'int f(const int **p, int **q){return p < q;}' > "$work/broken.c"
+reject 'invalid relational pointer comparison' "$work/broken.c"
+echo 'long f(const int **p, int **q){return p - q;}' > "$work/broken.c"
+reject 'invalid pointer arithmetic' "$work/broken.c"
+echo 'int f(int *p){return 1.0[p];}' > "$work/broken.c"
+reject 'subscript requires integer index' "$work/broken.c"
+echo 'int f(const int *p){return 1[p]=3;}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

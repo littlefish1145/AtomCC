@@ -66,7 +66,7 @@ build/stage3 -lc program.c -o program
 - 支持宏展开后的 `#line` 和动态 `__FILE__`、`__LINE__`。映射文件名不改变相对路径搜索。每次编译以同一 UTC 时间生成 `__DATE__` 和 `__TIME__`。预定义 `__STDC_VERSION__` 为 `202311L`，`__STDC_HOSTED__` 为 `0`，表示目标是独立环境的 C23，标准覆盖仍不完整。
 - `#pragma STDC FENV_ACCESS` 和 `FP_CONTRACT` 及其 `_Pragma` 写法检查 `ON`、`OFF`、`DEFAULT` 三种参数。各模式统一采用保守策略，运行期二进制浮点算术使用硬件环境，不融合乘加。尚未完整检查指令位置和作用域，其他 pragma 仍忽略。
 - 内置 `<fenv.h>` 同步管理 x87 和 SSE 环境。支持四种舍入方向及动态 `FLT_ROUNDS`，提供环境保存、恢复、暂存和 `feupdateenv`，以及 `femode_t`、`fegetmode`、`fesetmode` 和 `FE_DFL_MODE`。支持无效运算、除零、上溢、下溢和不精确五种异常的测试、清除、触发、保存与恢复，包括 C23 的 `fesetexcept` 和 `fetestexceptflag`。已验证与 glibc 互换环境、控制模式和标志。接口通过函数式宏直接生成指令，尚未提供独立的外部函数定义。运行期十进制四则运算共用这四种舍入方向，并设置相应的五类异常标志。尚未提供独立十进制舍入环境、最近且中点远离零模式，跨进制转换和异常陷阱的语义仍需完善。
-- 支持 `const`、`volatile`、`restrict` 和数组形参的括号内限定符及固定 `static` 下界。检查只读对象修改、指针丢弃限定符和多级指针的不安全转换。参数顶层限定符仅保留在函数体内。
+- 支持 `const`、`volatile`、`restrict` 和数组形参的括号内限定符及固定 `static` 下界。检查只读对象修改、指针丢弃限定符和多级指针的不安全转换。参数顶层限定符仅保留在函数体内。兼容对象指针的关系比较和相减允许直接指向的类型具有不同限定符。静态地址初始化中的条件表达式合并两个指针分支的限定符。支持 `a[i]` 和 `i[a]` 两种下标顺序。
 - 检查赋值、函数实参和返回值中的隐式指针转换。支持对象指针与 `void *` 互转、条件表达式中的指针类型合并，以及整数零常量表达式向指针的转换。
 - 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。支持递归嵌套声明符，例如返回函数指针的函数 `int (*choose(int))(int)` 和返回数组指针的函数 `int (*rows(void))[3]`。支持固定长度数组的 `typedef`、`typeof`、按行指针运算、嵌套花括号和多级下标指定初始化。支持未知长度数组的类型别名、取址、解引用和后续声明补全。暂定定义在翻译单元结束时仍无长度则按一个元素分配。函数原型、指针重声明与条件表达式会合并兼容数组类型的已知长度。
 - 支持块作用域多维变长数组（如 `int a[n][m]`）、VLA 的 `typedef` 和 `typeof`、运行时 `sizeof` 和空初始化器。数组长度在声明时求值，退出作用域时恢复栈指针，禁止跳入 VLA 作用域。支持动态行步长、变长数组指针的转换和运算、原型中的 `[*]` 和函数入口处的形参边界求值。已验证与 GCC 双向调用。
@@ -89,14 +89,14 @@ build/stage3 -lc program.c -o program
 | 构建 | 字节 |
 | --- | ---: |
 | AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 253,840 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 391,519 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 391,983 |
 | AtomCC Stage 2，`-O0` | 658,632 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 93,436 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 93,508 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 41%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.2 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz
