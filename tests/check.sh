@@ -4611,4 +4611,39 @@ reject 'subscript requires integer index' "$work/broken.c"
 echo 'int f(const int *p){return 1[p]=3;}' > "$work/broken.c"
 reject 'modification of const object' "$work/broken.c"
 
+cat > "$work/null-source.c" <<'SRC'
+typedef typeof(nullptr) N;
+typedef int (*Fn)(void);
+Fn global = (void *)0;
+N a = 1-1, b = (void *)0;
+int answer(void) { return 42; }
+Fn select(int c) { return c ? answer : (void *)0; }
+N pass(N v) { return v; }
+int main(void) {
+    Fn p = (void *)0;
+    N n = (void *)0;
+    n = 3-3;
+    if (n != 0 || pass((void *)0) != nullptr || a != b) return 1;
+    if (p != (void *)0 || (void *)0 != global) return 2;
+    if (select(0) || !select(1)) return 3;
+    if (!_Generic(1 ? (void *)0 : p, Fn: 1, default: 0)) return 4;
+    return select(1)();
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/null-source.c" -o "$work/null-source"
+    status_is 42 "$work/null-source"
+done
+for bad in 'typeof(nullptr) n=(int*)0;' \
+           'int f(void *p){typeof(nullptr) n=p;return !n;}' \
+           'typeof(nullptr) f(void){return (typeof(nullptr))0;}' \
+           'int f(void){typeof(nullptr) n=1;return !n;}'; do
+    echo "$bad" > "$work/broken.c"
+    reject 'expected nullptr_t value' "$work/broken.c"
+done
+echo 'int f(void){return (void*)0 == 1;}' > "$work/broken.c"
+reject 'invalid pointer comparison' "$work/broken.c"
+echo 'int f(int (*p)(void)){return p == (void*)1;}' > "$work/broken.c"
+reject 'incompatible function pointer conversion' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

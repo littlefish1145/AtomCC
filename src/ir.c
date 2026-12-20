@@ -309,7 +309,9 @@ void binary_ir(struct BinaryIR *inst) {
     if ((lhs >= TY_POINTER || rhs >= TY_POINTER) &&
         (precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
         if (op == EQ || op == NE) {
-            if (!(lhs == TY_NULL || rhs == TY_NULL || ((flags & 1) && !a) ||
+            /* A zero cast to void * can also match a function pointer. */
+            if (!(lhs == TY_NULL || rhs == TY_NULL ||
+                ((flags & 8) && lhs >= TY_POINTER && rhs >= TY_POINTER) || ((flags & 1) && !a) ||
                 ((flags & 2) && !b) || pointer_common(lhs, rhs)))
                 fail("invalid pointer comparison");
         } else if (!related_objects(lhs, rhs))

@@ -2505,8 +2505,12 @@ void decimal_binary(long op, long lhs, long rhs) {
     }
 }
 
+long null_source(long t) {
+    return t < TY_POINTER || t == TY_POINTER + TY_VOID;
+}
+
 long null_constant(void) {
-    return result == TY_NULL || (result < TY_POINTER && !floating(result) &&
+    return result == TY_NULL || (null_source(result) && !floating(result) &&
         !complex_type(result) && !decimal_type(result) &&
         width(result) && constant_end == pc && !constant_value);
 }
@@ -2615,12 +2619,17 @@ void convert_value(long to, long explicit_cast) {
         result = to;
         return;
     }
+    if (to == TY_NULL) {
+        if (result != TY_NULL && (explicit_cast || !null_constant())) fail("expected nullptr_t value");
+        result = to;
+        return;
+    }
     if (!explicit_cast && to != TY_BOOL && (to >= TY_POINTER || result >= TY_POINTER) &&
         !(to >= TY_POINTER && null_constant()) && !pointer_common(to, result))
         fail("invalid implicit pointer conversion");
     if (result == TY_NULL && !(to == TY_NULL || to == TY_BOOL || to >= TY_POINTER))
         fail("nullptr requires a pointer or bool destination");
-    if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
+    if (to == TY_POINTER + TY_VOID && result >= TY_POINTER) constant_end = 0;
     if ((bitint(to) || bitint(result)) && constant_end == pc &&
         to < TY_POINTER && to != TY_BOOL && (optimize || constant_context)) {
         long value = narrow_bits(to, constant_value);
@@ -4549,7 +4558,7 @@ long precedence(long op) {
 }
 
 struct BinaryIR {
-    int op, lhs, rhs, flags;
+    int op, lhs, rhs, flags; /* 1/2 constants, 4 frame load, 8 void * null constant */
     long left_end, left_start, left_value, right_value;
 };
 
@@ -4777,6 +4786,7 @@ void expression_inner(long min) {
                     inst.left_value = address_offset;
                     inst.flags = 4;
                 }
+                if (lhs == TY_POINTER + TY_VOID && null_constant()) inst.flags = 8;
                 push();
                 long right_start = pc;
                 expression(p + 1);
@@ -4786,6 +4796,7 @@ void expression_inner(long min) {
                 inst.right_value = constant_value;
                 if (constant_end == pc && constant_start == right_start &&
                     result < TY_POINTER && result != TY_NULL) inst.flags = inst.flags + 2;
+                if (result == TY_POINTER + TY_VOID && null_constant()) inst.flags = inst.flags | 8;
                 binary_ir(&inst);
             }
         }
@@ -5152,6 +5163,7 @@ void sa_cast(void) {
             if (sa_lvalue || sa_symbol != 0) fail("initializer element is not constant");
             if (floating(ct) || complex_type(ct) || decimal_type(ct) || ct == TY_EXT || ct == TY_VA)
                 fail("initializer element is not constant");
+            if (ct == TY_NULL && sa_type != TY_NULL) fail("expected nullptr_t value");
             if (scalar_base(ct) == TY_BOOL) sa_addend = sa_addend != 0;
             else sa_addend = narrow_bits(ct, sa_addend);
             sa_type = ct;
@@ -5189,8 +5201,8 @@ void sa_expr(long min) {
             sa_decay();
             if (ttype >= TY_POINTER || sa_type >= TY_POINTER)
                 sa_type = conditional_type(ttype, sa_type,
-                    !tsym && !tadd && (ttype < TY_POINTER || ttype == TY_POINTER + TY_VOID),
-                    !sa_symbol && !sa_addend && (sa_type < TY_POINTER || sa_type == TY_POINTER + TY_VOID));
+                    !tsym && !tadd && null_source(ttype),
+                    !sa_symbol && !sa_addend && null_source(sa_type));
             else if (cond) sa_type = ttype;
             if (cond) {
                 sa_symbol = tsym;
@@ -5258,34 +5270,14 @@ void sa_expr(long min) {
 
 void static_pointer_initializer(long t, long at) {
     sa_expr(1);
+    sa_decay();
     long sym = sa_symbol;
     long add = sa_addend;
-    long src = sa_type;
-    if (array_type(src)) {
-        long el = element[src - TY_ARRAY];
-        src = el + TY_POINTER;
-        sa_lvalue = 0;
-    } else if (function_type(src)) {
-        src = src + TY_POINTER;
-        sa_lvalue = 0;
-    } else if (sa_lvalue) fail("initializer element is not constant");
+    long psrc = plain(sa_type);
     long dst = plain(t);
-    if (dst == TY_NULL) {
-        if (sym != 0 || add != 0 || plain(src) != TY_NULL)
-            fail("expected nullptr_t value");
-        long n = width(dst);
-        long i = 0;
-        while (i < n) {
-            data[at - data_base + i] = 0;
-            i = i + 1;
-        }
-        return;
-    }
-    if (dst >= TY_POINTER) {
-        long psrc = plain(src);
-        long nullpk = sym == 0 && add == 0 &&
-            (psrc == TY_NULL ||
-             (psrc < TY_POINTER && width(psrc) && !aggregate(psrc)));
+    long nullpk = !sym && !add && null_source(psrc);
+    if (dst == TY_NULL && !nullpk) fail("expected nullptr_t value");
+    if (dst >= TY_POINTER || dst == TY_NULL) {
         if (!nullpk) {
             if (psrc < TY_POINTER) {
                 if (function_type(dst - TY_POINTER))
