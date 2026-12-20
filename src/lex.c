@@ -160,12 +160,51 @@ long parse_ucn(long *pos) {
     return (long)v;
 }
 
+/* Decode once, on the first non-ASCII identifier. Keep the existing
+ * binary searches and avoid decoding a block on every lookup. */
+unsigned long unicode_ranges[UNICODE_RANGE_COUNT];
+unsigned long unicode_compositions[UNICODE_COMPOSITION_COUNT];
+long unicode_ready;
+
+unsigned long unicode_integer(long *cursor) {
+    unsigned long value = 0;
+    long shift = 0;
+    long byte;
+    do {
+        byte = unicode_encoded[(*cursor)++];
+        value |= (unsigned long)(byte & 127) << shift;
+        shift += 7;
+    } while (byte >= 128);
+    return value;
+}
+
+void unicode_prepare(void) {
+    if (unicode_ready) return;
+    unicode_ready = 1;
+    long cursor = 0;
+    unsigned long start = 0;
+    long i = 0;
+    while (i < UNICODE_RANGE_COUNT) {
+        start += unicode_integer(&cursor);
+        unsigned long row = unicode_integer(&cursor);
+        unsigned long flags = unicode_flag_codes[row & 63];
+        unicode_ranges[i++] = start | ((row >> 6) << 21) | (flags << 42);
+    }
+    unsigned long pair = 0;
+    i = 0;
+    while (i < UNICODE_COMPOSITION_COUNT) {
+        pair += unicode_integer(&cursor);
+        unicode_compositions[i++] = pair;
+    }
+}
+
 long unicode_flags(long cp) {
     if (cp < 128) {
         if (alpha(cp)) return 3;
         if (cp >= '0' && cp <= '9') return 2;
         return 0;
     }
+    unicode_prepare();
     long low = 0;
     long high = sizeof(unicode_ranges) / 8;
     while (low < high) {
@@ -185,6 +224,7 @@ long unicode_composes(long a, long b) {
     if (a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 &&
         b > 0x11a7 && b < 0x11c3) return 1;
     unsigned long pair = (unsigned long)a * 0x110000 + b;
+    unicode_prepare();
     long low = 0;
     long high = sizeof(unicode_compositions) / 8;
     while (low < high) {
