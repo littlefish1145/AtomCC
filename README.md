@@ -52,7 +52,7 @@ build/stage3 -lc program.c -o program
 - 支持用普通字符串初始化局部、全局及成员字符数组，支持相邻字面量拼接、八进制及十六进制字节转义。局部和全局字符数组可从字符串推导长度。支持从初始化列表的最高下标推导数组外层长度，包括稀疏指定项、多维数组、结构体数组、函数指针数组和块作用域数组复合字面量。
 - 支持普通枚举和 C23 固定底层类型枚举，包括命名和匿名枚举、固定底层类型的前置声明、作用域遮蔽、显式及递增枚举常量。枚举可用于数组长度、`switch`、指针和标量调用。可用 `alignof`／`_Alignof` 查询当前支持的完整对象类型。
 - 已实现受支持类型上的 `typeof` 和 `typeof_unqual`，部分整数常量表达式中的 `static_assert` 和 `_Static_assert`，以及 C23 的二进制字面量、数字分隔符、`true` 和 `false`。支持标量、结构体、联合体和数组的 `constexpr` 初始化、文件及块作用域的 `auto`、`const auto` 和 `constexpr auto` 推导、`nullptr` 和固定大小数组或标量的空初始化器 `{}`。
-- 支持 `_Decimal32`、`_Decimal64` 和 `_Decimal128` 十进制浮点，采用 IEEE 754-2008 BID 编码（`__DECIMAL_BID_FORMAT__` 为 1）。支持十进制 `df`／`dd`／`dl` 后缀及大写形式、精确字面量舍入、`constexpr`、静态初始化、四则运算、比较、一元负号、逻辑真值与条件运算符、`++`／`--`、十进制类型之间及与整数、布尔、二进制浮点的转换。整数与十进制混合运算按通常算术转换处理。乘除和加减使用共享十进制算术引擎进行舍入，处理零、无穷大、NaN、溢出、下溢和次正规数；原生运行时辅助函数在首次需要时由 AtomCC 自身编译，常量折叠复用同一引擎。SysV ABI 中三种十进制类型各占用一个 XMM 寄存器，变参 `va_arg` 和 `_Decimal128` 的 16 字节栈对齐已支持，并与 GCC 双向目标文件互操作。可用 `python3 tests/decimal.py build/stage3` 检查字面量编码和算术差分。当前仅实现默认的最近偶数舍入，浮点环境与舍入模式控制留待 `<fenv.h>` 阶段；十进制与二进制浮点混合运算按标准约束拒绝（显式转换可用）。
+- 支持 `_Decimal32`、`_Decimal64` 和 `_Decimal128` 十进制浮点，采用 IEEE 754-2008 BID 编码（`__DECIMAL_BID_FORMAT__` 为 1）。支持十进制 `df`／`dd`／`dl` 后缀及大写形式、精确字面量舍入、`constexpr`、静态初始化、四则运算、比较、一元负号、逻辑真值与条件运算符、`++`／`--`、十进制类型之间及与整数、布尔、二进制浮点的转换。整数与十进制混合运算按通常算术转换处理。乘除和加减使用共享十进制算术引擎进行舍入，处理零、无穷大、NaN、溢出、下溢和次正规数；原生运行时辅助函数在首次需要时由 AtomCC 自身编译，常量折叠复用同一引擎。SysV ABI 中三种十进制类型各占用一个 XMM 寄存器，变参 `va_arg` 和 `_Decimal128` 的 16 字节栈对齐已支持，并与 GCC 双向目标文件互操作。可用 `python3 tests/decimal.py build/stage3` 检查字面量编码和算术差分。字面量和常量求值采用最近偶数舍入。修改十进制引擎或包装函数后，运行 `python3 tests/gen_decimal.py` 更新嵌入源码。十进制与二进制浮点混合运算按标准约束拒绝（显式转换可用）。
 - 推导声明支持 `static`、`thread_local` 和块内 `register`，检查初始化器中的自引用。静态存储期和 `constexpr` 推导复用现有常量初始化规则，最多缓存 8,192 个展开后的词法单元（含等号和结束分隔符）。仅保留实际调用所需的复数及十进制浮点运行库。
 - 支持 C23 原子操作与线程局部存储。`_Atomic` 可用作类型限定符或 `_Atomic(type)` 类型说明符；内置 `<stdatomic.h>` 提供锁自由宏、`memory_order`、`atomic_flag`、全部标准原子整数和指针类型别名（含 least／fast 别名）、`atomic_init`、载入、存储、交换、强弱比较交换、取加／取减、位运算和栅栏宏。x86-64 实现使用 `lock` 前缀、`xchg`、`lock cmpxchg` 和 `mfence`，支持 1／2／4／8 字节整数、布尔、对象指针以及 `float`／`double` 的载入、存储、交换和比较交换，比较交换失败时写回期望值；整数与指针支持取加和取减，整数支持位运算。显式内存序参数各求值一次，操作统一使用顺序一致语义。直接原子赋值使用 `xchg`，标量自增、自减和复合赋值使用比较交换重试，地址和右操作数只求值一次。支持对大小为 1、2、4、8 字节的聚合体以及 `float _Complex`、`_Decimal32`、`_Decimal64` 进行原子载入、存储、交换和比较交换。`_Thread_local` 与 `thread_local` 文件作用域变量使用 local-exec 访问：静态可执行文件把 TLS 模板追加到 RW 段并增加 `PT_TLS`，入口通过 `arch_prctl(ARCH_SET_FS)` 建立带自指针的最小 TCB；`-lc` 动态程序由 glibc 加载器管理，已验证 pthread 每个线程获得独立副本。`-c` 目标文件输出 `.tdata`／`.tbss` 节、`STT_TLS` 符号和 `R_X86_64_TPOFF32` 重定位，带函数指针初值的 TLS 对象输出 `.rela.tdata`，并已验证与 GCC 的 PIE 和非 PIE 链接互操作。尚不支持超过 8 字节或大小非二次幂的原子操作，以及复数和十进制浮点的原子算术。
 - 支持 UTF-8 源文件和 Unicode 字面量。标识符可包含原始 UTF-8 字符以及 `\uXXXX`、`\UXXXXXXXX`、`\u{...}`、`\U{...}` 通用字符名，并将 UCN 拼写与对应 UTF-8 拼写视为同一标识符，覆盖普通对象、函数、宏名、宏参数、结构体成员、标签和目标文件符号；目标文件符号名统一输出为 UTF-8。支持普通、`u8`、`u`、`U`、`L` 字符与字符串字面量、相邻字符串拼接、UTF-8 编码、UTF-16 代理对、UTF-32 与 Linux 32 位 `wchar_t` 编码、普通多字符常量、宽字符数组初始化，以及简单转义、八进制／十六进制转义和 C23 限定转义 `\x{...}`、`\o{...}`、`\u{...}`、`\U{...}`。预定义 `__STDC_UTF_8__`、`__STDC_UTF_16__`、`__STDC_UTF_32__` 和 `__STDC_ISO_10646__`。当前尚未实现 `\N{名称}` 命名通用字符转义，标识符按码点序列比较，使用 Unicode 15.1 XID_Start／XID_Continue 数据检查字符合法性，并拒绝非 NFC 拼写，包括规范顺序和 Hangul 组合检查。字符表及许可证随源码提供，普通构建不依赖系统 Unicode 数据。可用 `python3 tests/gen_unicode.py /path/to/UCD-15.1` 再生成表，用 `python3 tests/unicode.py build/stage3` 验证。
@@ -65,7 +65,7 @@ build/stage3 -lc program.c -o program
 - 支持相对路径的双引号 `#include`、对象宏、定参与变参函数宏、`#undef` 和条件分支。`#if` / `#elif` 支持宏展开、`defined`、整数算术、移位、比较、位运算、短路逻辑和条件运算符，按 64 位有符号或无符号整数求值。支持 `#warning`。还支持 `#ifdef`、`#ifndef`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。支持参数预展开、字符串化、记号拼接和 `__VA_OPT__`。支持 LF 和 CRLF 反斜杠续行，保留原始物理行号。续行后、识别指令前将注释处理为空白。重复定义宏时检查参数名、替换记号和记号间空白位置。条件表达式仅允许在未求值的子表达式中使用逗号运算符。支持 `__VA_OPT__` 与字符串化、双侧记号拼接组合，保留间接字符串化时的空白信息。重扫描支持跨替换列表边界的调用和预展开时被抑制的自引用。每个宏最多 127 个具名参数，每个输入文件共用 16,384 个参数槽。
 - 支持宏展开后的 `#line` 和动态 `__FILE__`、`__LINE__`。映射文件名不改变相对路径搜索。每次编译以同一 UTC 时间生成 `__DATE__` 和 `__TIME__`。预定义 `__STDC_VERSION__` 为 `202311L`，`__STDC_HOSTED__` 为 `0`，表示目标是独立环境的 C23，标准覆盖仍不完整。
 - `#pragma STDC FENV_ACCESS` 和 `FP_CONTRACT` 及其 `_Pragma` 写法检查 `ON`、`OFF`、`DEFAULT` 三种参数。各模式统一采用保守策略，运行期二进制浮点算术使用硬件环境，不融合乘加。尚未完整检查指令位置和作用域，其他 pragma 仍忽略。
-- 内置 `<fenv.h>` 同步管理 x87 和 SSE 环境。支持四种舍入方向及动态 `FLT_ROUNDS`，提供环境保存、恢复、暂存和 `feupdateenv`，以及 `femode_t`、`fegetmode`、`fesetmode` 和 `FE_DFL_MODE`。支持无效运算、除零、上溢、下溢和不精确五种异常的测试、清除、触发、保存与恢复，包括 C23 的 `fesetexcept` 和 `fetestexceptflag`。已验证与 glibc 互换环境、控制模式和标志。接口通过函数式宏直接生成指令，尚未提供独立的外部函数定义。软件十进制运算尚未接入动态舍入和异常标志。
+- 内置 `<fenv.h>` 同步管理 x87 和 SSE 环境。支持四种舍入方向及动态 `FLT_ROUNDS`，提供环境保存、恢复、暂存和 `feupdateenv`，以及 `femode_t`、`fegetmode`、`fesetmode` 和 `FE_DFL_MODE`。支持无效运算、除零、上溢、下溢和不精确五种异常的测试、清除、触发、保存与恢复，包括 C23 的 `fesetexcept` 和 `fetestexceptflag`。已验证与 glibc 互换环境、控制模式和标志。接口通过函数式宏直接生成指令，尚未提供独立的外部函数定义。运行期十进制四则运算共用这四种舍入方向，并设置相应的五类异常标志。尚未提供独立十进制舍入环境、最近且中点远离零模式，跨进制转换和异常陷阱的语义仍需完善。
 - 支持 `const`、`volatile`、`restrict` 和数组形参的括号内限定符及固定 `static` 下界。检查只读对象修改、指针丢弃限定符和多级指针的不安全转换。参数顶层限定符仅保留在函数体内。
 - 检查赋值、函数实参和返回值中的隐式指针转换。支持对象指针与 `void *` 互转、条件表达式中的指针类型合并，以及整数零常量表达式向指针的转换。
 - 支持 C23 函数定义中省略参数名，支持 `int (*ops[2])(int)` 函数指针数组和 `int (*ops[])(int)` 参数。支持 `int (*callback)(int)`、函数类型 `typedef`、函数参数到指针的调整、回调参数、间接调用和兼容的函数指针转换。支持以函数名或函数地址初始化静态函数指针，包括数组和聚合体成员。已验证 ELF 的 GOT 与数据重定位，以及 GCC PIE 和原生 glibc 动态导入。支持递归嵌套声明符，例如返回函数指针的函数 `int (*choose(int))(int)` 和返回数组指针的函数 `int (*rows(void))[3]`。支持固定长度数组的 `typedef`、`typeof`、按行指针运算、嵌套花括号和多级下标指定初始化。支持未知长度数组的类型别名、取址、解引用和后续声明补全。暂定定义在翻译单元结束时仍无长度则按一个元素分配。函数原型、指针重声明与条件表达式会合并兼容数组类型的已知长度。
@@ -88,15 +88,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 260,656 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 398,518 |
-| AtomCC Stage 2，`-O0` | 665,343 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 93,508 |
+| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 253,840 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 391,519 |
+| AtomCC Stage 2，`-O0` | 658,632 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 93,436 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.3 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 41%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.2 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

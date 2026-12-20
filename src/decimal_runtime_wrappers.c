@@ -51,6 +51,7 @@ int __atom_dec_lt32(unsigned int *a, unsigned int *b) {
     __atom_dec_decode(0, 0, (unsigned long)(*a), &x);
     __atom_dec_decode(0, 0, (unsigned long)(*b), &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == -1;
 }
 
@@ -59,6 +60,7 @@ int __atom_dec_gt32(unsigned int *a, unsigned int *b) {
     __atom_dec_decode(0, 0, (unsigned long)(*a), &x);
     __atom_dec_decode(0, 0, (unsigned long)(*b), &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == 1;
 }
 
@@ -67,6 +69,7 @@ int __atom_dec_le32(unsigned int *a, unsigned int *b) {
     __atom_dec_decode(0, 0, (unsigned long)(*a), &x);
     __atom_dec_decode(0, 0, (unsigned long)(*b), &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == -1 || c == 0);
 }
 
@@ -75,6 +78,7 @@ int __atom_dec_ge32(unsigned int *a, unsigned int *b) {
     __atom_dec_decode(0, 0, (unsigned long)(*a), &x);
     __atom_dec_decode(0, 0, (unsigned long)(*b), &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == 1 || c == 0);
 }
 
@@ -153,6 +157,7 @@ int __atom_dec_lt64(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(1, 0, *a, &x);
     __atom_dec_decode(1, 0, *b, &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == -1;
 }
 
@@ -161,6 +166,7 @@ int __atom_dec_gt64(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(1, 0, *a, &x);
     __atom_dec_decode(1, 0, *b, &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == 1;
 }
 
@@ -169,6 +175,7 @@ int __atom_dec_le64(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(1, 0, *a, &x);
     __atom_dec_decode(1, 0, *b, &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == -1 || c == 0);
 }
 
@@ -177,6 +184,7 @@ int __atom_dec_ge64(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(1, 0, *a, &x);
     __atom_dec_decode(1, 0, *b, &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == 1 || c == 0);
 }
 
@@ -255,6 +263,7 @@ int __atom_dec_lt128(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(2, a[1], a[0], &x);
     __atom_dec_decode(2, b[1], b[0], &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == -1;
 }
 
@@ -263,6 +272,7 @@ int __atom_dec_gt128(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(2, a[1], a[0], &x);
     __atom_dec_decode(2, b[1], b[0], &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return c == 1;
 }
 
@@ -271,6 +281,7 @@ int __atom_dec_le128(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(2, a[1], a[0], &x);
     __atom_dec_decode(2, b[1], b[0], &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == -1 || c == 0);
 }
 
@@ -279,6 +290,7 @@ int __atom_dec_ge128(unsigned long *a, unsigned long *b) {
     __atom_dec_decode(2, a[1], a[0], &x);
     __atom_dec_decode(2, b[1], b[0], &y);
     c = __atom_dec_cmp(&x, &y);
+    if (c == 2) __atom_dec_raise(1);
     return (c == 1 || c == 0);
 }
 

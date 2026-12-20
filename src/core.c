@@ -254,3 +254,7 @@ long create_output(char *path, char *temp) {
     pending_output = temp;
     return fd;
 }
+
+/* Translation uses round-to-nearest-even and never raises runtime exceptions. */
+int __atom_dec_round(void) { return 0; }
+void __atom_dec_raise(int flags) { (void)flags; }

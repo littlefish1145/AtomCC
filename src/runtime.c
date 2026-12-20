@@ -309,6 +309,8 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     long start_pos = source_size;
     if (decimal_runtime_needed) {
         long part = 0;
+        append_runtime_source("int __atom_dec_round(void){return __atom_fenv(13)>>10;}\n"
+                              "void __atom_dec_raise(int flags){__atom_fenv(2,flags);}\n");
         while (part < DECIMAL_ENGINE_PARTS) {
             append_runtime_source(decimal_engine_part(part));
             part = part + 1;

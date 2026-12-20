@@ -3478,6 +3478,46 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/decimal"
 done
 
+cat > "$work/decimal-env.c" <<'SRC'
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+int main(void) {
+    volatile _Decimal32 a=1.0df,b=3.0df,z=0.0df,m=9.999999e96df,s=1e-101df;
+    volatile _Decimal64 x=1.0dd;
+    volatile _Decimal128 y=1.0dl;
+    if (fesetround(FE_UPWARD)) return 1;
+    if (a/b != 0.3333334df || -a/b != -0.3333333df) return 2;
+    if (!fetestexcept(FE_INEXACT)) return 3;
+    if (x+1e-200dd != 1.000000000000001dd) return 4;
+    if (y+1e-500dl != 1.000000000000000000000000000000001dl) return 5;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (s/10.0df != s || fetestexcept(FE_ALL_EXCEPT)!=(FE_UNDERFLOW|FE_INEXACT)) return 6;
+    fesetround(FE_DOWNWARD);
+    if (x-1e-200dd != 0.9999999999999999dd) return 7;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (m*b != m || fetestexcept(FE_ALL_EXCEPT)!=(FE_OVERFLOW|FE_INEXACT)) return 8;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (a/z <= m || fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO) return 9;
+    if (z/z == z || !fetestexcept(FE_INVALID)) return 10;
+    fesetround(FE_TOWARDZERO);
+    if (-a/b != -0.3333333df) return 11;
+    fesetround(FE_TONEAREST);
+    if (a+5e-7df != a) return 12;
+    union { unsigned bits; _Decimal32 value; } n = {0x7c000000u};
+    feclearexcept(FE_ALL_EXCEPT);
+    if (n.value == a || fetestexcept(FE_INVALID)) return 13;
+    if (n.value < a || !fetestexcept(FE_INVALID)) return 14;
+    n.bits = 0x7e000000u;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (n.value+a == a || !fetestexcept(FE_INVALID)) return 15;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/decimal-env.c" -o "$work/decimal-env"
+    status_is 42 "$work/decimal-env"
+done
+
 cat > "$work/dx-lib.c" <<'SRC'
 #include <stdarg.h>
 _Decimal32 dadd32(_Decimal32 a, _Decimal32 b) { return a + b; }
