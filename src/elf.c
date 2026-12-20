@@ -48,7 +48,7 @@ void write_elf(char *path) {
     if (libc_mode) import_stub(0);
     long i = 0;
     while (i < fix_count) {
-        if (fix_kind[i] == 5) {
+        if (fix_kind[i] == 5 || fix_kind[i] == FIX_ANCHORED_OBJECT) {
             i = i + 1;
             continue;
         }
@@ -149,6 +149,13 @@ void write_elf(char *path) {
         insn(0x050f);
         /* Static TLS uses FS:0 as the self pointer, like a minimal TCB. */
         insn(0x368948);
+    }
+    long anchor = 0;
+    while (anchor < BSS_ANCHORS && bss_anchor[anchor]) {
+        byte(0x41);
+        byte(0xbd + anchor);
+        bytes(bss_anchor[anchor], 4);
+        anchor++;
     }
     if (arity == 2) {
         insn(0x243c8b48);

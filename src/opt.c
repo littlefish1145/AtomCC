@@ -4,8 +4,107 @@
  */
 int code_map[1048576];
 
+/* A standalone ELF can dedicate callee-saved registers to the densest
+ * homes of its most frequently accessed scalar objects. Count retained
+ * qword reads and writes, independently of symbol names. */
+#define ANCHORED_OPERAND 1
+#define FIX_ANCHORED_OBJECT 27
+#define BSS_ANCHORS 3
+#define BSS_ANCHOR_SPAN 256
+long bss_anchor[BSS_ANCHORS];
+int object_accesses[8192];
+
+long qword_object_fix(long i) {
+    if (fix_kind[i] != 26) return 0;
+    long g = fix_symbol[i];
+    long site = fix_site[i];
+    if (!g_allocated[g] || g_address[g] < bss_base || site < 3 ||
+        code[site-3] != 0x48 || code[site-1] != 5) return 0;
+    long op = code[site-2] & 255;
+    return op == 0x8b || op == 0x89 ? g : 0;
+}
+
+void choose_bss_anchors(void) {
+    if (object_mode || libc_mode || !bss) return;
+    long i = 0;
+    while (i < fix_count) {
+        long g = qword_object_fix(i++);
+        if (g) object_accesses[g]++;
+    }
+    long chosen = 0;
+    long slot = 0;
+    while (slot < BSS_ANCHORS && chosen < 65536 - branch_count &&
+           bss <= 67108864 - BSS_ANCHOR_SPAN - 15) {
+        /* Allocate 16-byte homes for hot scalar objects, preserving any
+         * explicit alignment. Only symbolic references address these homes. */
+        int homes[16];
+        long count = 0;
+        long hits = 0;
+        while (count < 16) {
+            long best = 0;
+            long g = 1;
+            while (g <= globals) {
+                if (g_size[g] <= 8 && object_accesses[g] > object_accesses[best])
+                    best = g;
+                g++;
+            }
+            if (!best) break;
+            homes[count++] = best;
+            hits += object_accesses[best];
+            object_accesses[best] = 0;
+        }
+        if (hits < 8) break;
+        long start = (bss + 15) & -16;
+        long base = bss_base + start + 128;
+        long j = 0;
+        while (j < count) {
+            g_address[homes[j]] = bss_base + start + 16 * j;
+            j++;
+        }
+        bss = start + 16 * count;
+        bss_anchor[slot] = base;
+        i = 0;
+        while (i < fix_count && chosen < 65536 - branch_count) {
+            long g = qword_object_fix(i);
+            if (g && g_address[g] - base >= -128 && g_address[g] - base <= 127) {
+                long site = fix_site[i];
+                code[site-3] = 0x49;
+                code[site-1] = 0x45 + slot;
+                code[site] = g_address[g] - base;
+                fix_kind[i] = FIX_ANCHORED_OBJECT;
+                chosen++;
+            }
+            i++;
+        }
+        slot++;
+    }
+    /* Merge the additional records in code order, moving the old suffix
+     * backwards in place. RIP-relative object fixups are emitted in order. */
+    long read = branch_count;
+    long total = branch_count + chosen;
+    long write = total;
+    i = fix_count;
+    while (chosen && i--) {
+        if (fix_kind[i] != FIX_ANCHORED_OBJECT) continue;
+        long position = fix_site[i] - 3;
+        while (read && branch_position[read-1] > position) {
+            read--;
+            write--;
+            branch_position[write] = branch_position[read];
+            branch_opcode[write] = branch_opcode[read];
+            branch_width[write] = branch_width[read];
+        }
+        write--;
+        branch_position[write] = position;
+        branch_opcode[write] = ANCHORED_OPERAND;
+        branch_width[write] = 4;
+        chosen--;
+    }
+    branch_count = total;
+}
+
 long original_width(long index) {
-    if (!branch_opcode[index]) return 7;
+    if (!branch_opcode[index] || branch_opcode[index] == ANCHORED_OPERAND) return 7;
     if ((branch_opcode[index] & 255) == 0xeb) return 5;
     return 6;
 }
@@ -30,6 +129,7 @@ void map_code(void) {
 }
 
 void relax_code(void) {
+    choose_bss_anchors();
     if (!branch_count) return;
     long changed = 1;
     while (changed) {
@@ -40,6 +140,10 @@ void relax_code(void) {
             long offset = branch_position[i];
             long width = branch_width[i];
             long size = original_width(i);
+            if (branch_opcode[i] == ANCHORED_OPERAND) {
+                i++;
+                continue;
+            }
             if (size == 7) {
                 long amount = signed_word(offset + 3);
                 long desired = 7;
@@ -75,7 +179,13 @@ void relax_code(void) {
             long size = original_width(index);
             long width = branch_width[index];
             long opcode = branch_opcode[index] & 255;
-            if (size == 7 && width) {
+            if (opcode == ANCHORED_OPERAND) {
+                long j = 0;
+                while (j < 4) {
+                    code[write+j] = code[read+j];
+                    j++;
+                }
+            } else if (size == 7 && width) {
                 long amount = signed_word(read + 3);
                 code[write] = 0x48;
                 code[write+2] = (char)0xec;
@@ -116,7 +226,8 @@ void relax_code(void) {
     }
     index = 0;
     while (index < fix_count) {
-        fix_site[index] = code_map[fix_site[index]];
+        if (fix_kind[index] != FIX_ANCHORED_OBJECT)
+            fix_site[index] = code_map[fix_site[index]];
         index = index + 1;
     }
     while (pc > write) {
