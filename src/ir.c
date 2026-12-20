@@ -6,6 +6,10 @@
  */
 long dump_ir;
 
+long comparison_op(long op) {
+    return (op >= EQ && op <= GE) || op == '<' || op == '>';
+}
+
 void comparison(long op, long uns) {
     if (op == EQ) condition(0x94);
     if (op == NE) condition(0x95);
@@ -44,12 +48,14 @@ void lower_binary(long op, long lhs, long rhs) {
             insn(0x9148);
         }
     }
-    if (result == TY_UINT) {
+    long narrow = optimize && !pointer && (result == TY_INT || result == TY_UINT);
+    if (result == TY_UINT && !narrow) {
         insn(0xc089);
         insn(0xc989);
     }
-    if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE) {
-        insn(0xc13948);
+    if (comparison_op(op)) {
+        if (!narrow) byte(0x48);
+        insn(0xc139);
         comparison(op, uns);
         return;
     }
@@ -88,34 +94,41 @@ void lower_binary(long op, long lhs, long rhs) {
             fail("invalid pointer arithmetic");
         }
     }
-    if (op == '+') insn(0xc80148);
-    if (op == '-') {
-        insn(0xc12948);
-        insn(0xc88948);
-    }
-    if (op == '*') insn(0xc1af0f48);
-    if (op == '&') insn(0xc82148);
-    if (op == '^') insn(0xc83148);
-    if (op == '|') insn(0xc80948);
-    if (op == '/' || op == '%' || op == SHL || op == SHR) {
-        insn(0x9148);
+    unsigned long encoding = 0;
+    if (op == '+') encoding = 0xc801;
+    if (op == '*') encoding = 0xc1af0f;
+    if (op == '&') encoding = 0xc821;
+    if (op == '^') encoding = 0xc831;
+    if (op == '|') encoding = 0xc809;
+    if (encoding) {
+        if (!narrow) byte(0x48);
+        insn(encoding);
+    } else if (op == '-') {
+        if (!narrow) byte(0x48);
+        insn(0xc129);
+        if (!narrow) byte(0x48);
+        insn(0xc889);
+    } else if (op == '/' || op == '%' || op == SHL || op == SHR) {
+        if (!narrow) byte(0x48);
+        byte(0x91);
         if (op == '/' || op == '%') {
-            if (uns) {
-                insn(0xd231);
-                insn(0xf1f748);
-            } else {
-                insn(0x9948);
-                insn(0xf9f748);
+            if (uns) insn(0xd231);
+            else {
+                if (!narrow) byte(0x48);
+                byte(0x99);
             }
-            if (op == '%') insn(0xd08948);
-        }
-        if (op == SHL || op == SHR) {
-            if (op == SHL) insn(0xe0d348);
-            else if (uns) insn(0xe8d348);
-            else insn(0xf8d348);
+            if (!narrow) byte(0x48);
+            insn(uns ? 0xf1f7 : 0xf9f7);
+            if (op == '%') {
+                if (!narrow) byte(0x48);
+                insn(0xd089);
+            }
+        } else {
+            if (!narrow) byte(0x48);
+            insn(op == SHL ? 0xe0d3 : uns ? 0xe8d3 : 0xf8d3);
         }
     }
-    normalize_type(result);
+    if (!narrow || !uns) normalize_type(result);
 }
 
 long fold_binary(long op, long a, long b, long type, long *out) {
@@ -307,7 +320,7 @@ void binary_ir(struct BinaryIR *inst) {
         (rhs == TY_NULL && lhs < TY_POINTER && lhs != TY_NULL && (!(flags & 1) || a)))
         fail("nullptr comparison requires a null pointer constant or pointer");
     if ((lhs >= TY_POINTER || rhs >= TY_POINTER) &&
-        (precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
+        (comparison_op(op))) {
         if (op == EQ || op == NE) {
             /* A zero cast to void * can also match a function pointer. */
             if (!(lhs == TY_NULL || rhs == TY_NULL ||
@@ -326,7 +339,7 @@ void binary_ir(struct BinaryIR *inst) {
         depth = depth - 1;
         erase_code(inst->left_start);
         immediate(output);
-        if (precedence(op) == precedence(EQ) || precedence(op) == precedence('<')) result = TY_INT;
+        if (comparison_op(op)) result = TY_INT;
         else result = common;
         return;
     }
@@ -346,25 +359,70 @@ void binary_ir(struct BinaryIR *inst) {
     char *ops = "+|  &-^";
     long ext = 0;
     while (ext < 7 && ops[ext] != op) ext = ext + 1;
-    if (optimize && !bitint(common) && (flags & 2) && b >= -128 && b <= 127 &&
+    long wide = width(common) == 8;
+    long small = b >= -128 && b <= 127;
+    long imm32 = b == (int)b || (!wide && b >= 0 && b <= 4294967295L);
+    long shift = (op == SHL || op == SHR) && b >= 0 && b < width(common) * 8;
+    if (optimize && !bitint(common) && (flags & 2) &&
         lhs < TY_POINTER && lhs != TY_NULL && !aggregate(lhs) &&
-        (ext < 7 || precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
-        ir_record(inst, "imm8");
+        ((imm32 && (ext < 7 || comparison_op(op) || op == '*')) || shift)) {
+        ir_record(inst, small ? "imm8" : "imm32");
         depth = depth - 1;
-        if (ext == 7 && (flags & 4)) {
+        long direct = comparison_op(op) && (flags & 4) && (wide != !!(flags & 16));
+        if (direct) {
             erase_code(inst->left_start);
-            frame_operand(0x8348, 2, a);
+            long opcode = small ? 0x83 : 0x81;
+            frame_operand(wide ? (opcode << 8) | 0x48 : opcode, wide ? 2 : 1, a);
         } else {
             erase_code(inst->left_end);
-            if (width(common) == 8) byte(0x48);
-            byte(0x83);
-            byte(0xc0 + ext * 8);
+            if (wide) byte(0x48);
+            if (shift) {
+                byte(b == 1 ? 0xd1 : 0xc1);
+                byte(op == SHL ? 0xe0 : unsigned_type(common) ? 0xe8 : 0xf8);
+            } else if (op == '*') {
+                byte(small ? 0x6b : 0x69);
+                byte(0xc0);
+            } else if (small) {
+                byte(0x83);
+                byte(0xc0 + ext * 8);
+            } else byte(5 + ext * 8);
         }
-        byte(b);
+        if (small) {
+            if (!shift || b != 1) byte(b);
+        } else bytes(b, 4);
         result = common;
-        if (ext == 7) comparison(op, unsigned_type(common));
+        if (comparison_op(op)) comparison(op, unsigned_type(common));
         else if (common == TY_INT) normalize_type(common);
         return;
+    }
+    /* When the entire right side is a frame load, keep the left value
+     * in RAX and let the ALU instruction perform that same read. */
+    if (inst->right_frame_width == width(common) && inst->right_frame_width &&
+        lhs < TY_POINTER && rhs < TY_POINTER && lhs != TY_NULL && rhs != TY_NULL &&
+        !bitint(common)) {
+        long opcode = 0;
+        if (comparison_op(op)) opcode = 0x3b;
+        else if (op == '+') opcode = 0x03;
+        else if (op == '-') opcode = 0x2b;
+        else if (op == '&') opcode = 0x23;
+        else if (op == '|') opcode = 0x0b;
+        else if (op == '^') opcode = 0x33;
+        else if (op == '*') opcode = 0xaf0f;
+        if (opcode) {
+            ir_record(inst, "frame");
+            depth--;
+            erase_code(inst->left_end);
+            long count = opcode > 255 ? 2 : 1;
+            if (wide) {
+                opcode = (opcode << 8) | 0x48;
+                count++;
+            }
+            frame_operand(opcode, count, b);
+            result = common;
+            if (comparison_op(op)) comparison(op, unsigned_type(common));
+            else if (common == TY_INT) normalize_type(common);
+            return;
+        }
     }
     ir_record(inst, "x64");
     pop(0x59);

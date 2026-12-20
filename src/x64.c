@@ -107,7 +107,7 @@ void frame_operand(long opcode, long count, long offset) {
     bytes(opcode, count);
     /* PUSH uses /6, CMP imm8 uses /7, other operations target RAX. */
     long modrm = opcode == 0xff ? 0x75 : 0x45;
-    if (opcode == 0x8348) modrm = 0x7d;
+    if (opcode == 0x83 || opcode == 0x8348 || opcode == 0x81 || opcode == 0x8148) modrm = 0x7d;
     if (optimize && offset >= -128 && offset <= 127) {
         byte(modrm);
         byte(offset);
@@ -165,7 +165,7 @@ void load(long width, long uns) {
     } else if (optimize && address_end == pc) {
         pc = address_start;
         frame_operand(opcode, n, address_offset);
-        frame_load = width == 8;
+        frame_load = width >= 4 ? width : 0;
     } else {
         bytes(opcode, n);
         byte(0);
@@ -241,7 +241,12 @@ long branch(long nonzero) {
         pc = pc - 6;
         return jump((cc - 16) * 256 + 15);
     }
-    insn(0xc08548);
+    if (frame_load) {
+        long width = frame_load;
+        pc = address_start;
+        frame_operand(width == 8 ? 0x8348 : 0x83, width == 8 ? 2 : 1, address_offset);
+        byte(0);
+    } else insn(0xc08548);
     if (nonzero) return jump(0x850f);
     return jump(0x840f);
 }

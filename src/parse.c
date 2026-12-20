@@ -5113,8 +5113,9 @@ long precedence(long op) {
 }
 
 struct BinaryIR {
-    int op, lhs, rhs, flags; /* 1/2 constants, 4 frame load, 8 void * null constant */
+    int op, lhs, rhs, flags; /* 1/2 constants, 4 frame load, 8 void * null, 16 narrow frame */
     long left_end, left_start, left_value, right_value;
+    int right_frame_width;
 };
 
 void binary_ir(struct BinaryIR *inst);
@@ -5352,7 +5353,7 @@ void expression_inner(long min) {
                 } else if (frame_load) {
                     inst.left_start = address_start;
                     inst.left_value = address_offset;
-                    inst.flags = 4;
+                    inst.flags = frame_load == 4 ? 20 : 4;
                 }
                 if (lhs == TY_POINTER + TY_VOID && null_constant()) inst.flags = 8;
                 push();
@@ -5362,6 +5363,8 @@ void expression_inner(long min) {
                 if (!width(result) || aggregate(result)) fail_frontend(DIAG_INVALID_RIGHT_OPERAND);
                 inst.rhs = result;
                 inst.right_value = constant_value;
+                inst.right_frame_width = address_start == right_start ? frame_load : 0;
+                if (inst.right_frame_width) inst.right_value = address_offset;
                 if (constant_end == pc && constant_start == right_start &&
                     result < TY_POINTER && result != TY_NULL) inst.flags = inst.flags + 2;
                 if (result == TY_POINTER + TY_VOID && null_constant()) inst.flags = inst.flags | 8;
