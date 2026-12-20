@@ -54,6 +54,7 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     if (decimal_runtime_needed) append_runtime_source(decimal_runtime_text());
     if (runtime_needed) append_runtime_source(runtime_source_text(0));
     if (ckd_runtime_needed) append_runtime_source(runtime_source_text(1));
+    if (atomic_runtime_needed) append_runtime_source(runtime_source_text(2));
     source[source_size] = 0;
     source_size = source_size + 1;
     cursor = start_pos;
@@ -115,11 +116,27 @@ void runtime_translation_unit(long definitions, long definitions_end) {
             i = i + 1;
         }
     }
+    if (atomic_runtime_needed) {
+        i = 1;
+        while (i <= globals) {
+            if (named(g_name[i], g_len[i], "__atom_big_load")) atomic_helpers[0] = i;
+            else if (named(g_name[i], g_len[i], "__atom_big_store")) atomic_helpers[1] = i;
+            else if (named(g_name[i], g_len[i], "__atom_big_exchange")) atomic_helpers[2] = i;
+            else if (named(g_name[i], g_len[i], "__atom_big_cmpxchg")) atomic_helpers[3] = i;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 4) {
+            if (!atomic_helpers[i]) fail("missing atomic runtime helper");
+            i = i + 1;
+        }
+    }
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 10) {
             long k = fix_symbol[i];
-            if (k < 100) fix_symbol[i] = runtime_helpers[k];
+            if (k >= 2000) fix_symbol[i] = atomic_helpers[k - 2000];
+            else if (k < 100) fix_symbol[i] = runtime_helpers[k];
             else if (k < 1000) fix_symbol[i] = runtime_dec_helpers[k - 100];
             else fix_symbol[i] = runtime_ckd_helpers[k - 1000];
             fix_kind[i] = 4;

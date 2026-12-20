@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         }
         i = i + 1;
     }
-    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed)) {
+    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed || atomic_runtime_needed)) {
         tu_base = globals;
         tag_count = 0;
         tag_base = 0;

@@ -61,7 +61,7 @@ long allocate(long n, long align, long initialized) {
     if (initialized) pos = dc;
     else pos = bss;
     pos = (pos + align - 1) & -align;
-    long capacity = 16777216;
+    long capacity = 67108864;
     if (initialized) capacity = 1048576;
     if (n > capacity - pos) fail("global storage capacity exceeded");
     if (initialized) {

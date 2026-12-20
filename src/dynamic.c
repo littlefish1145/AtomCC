@@ -2,10 +2,10 @@
 #include "atom.h"
 long libc_mode;
 long imports;
-long import_symbol[4096];
-long import_got[4096];
-long g_stub[4096];
-int g_import[4096];
+long import_symbol[8192];
+long import_got[8192];
+long g_stub[8192];
+int g_import[8192];
 long interp_offset;
 long interp_size;
 long dynamic_offset;
@@ -31,7 +31,7 @@ void copy_to_data(long at, char *s, long n) {
 
 long import_stub(long g) {
     if (g_stub[g]) return g_stub[g];
-    if (imports >= 4095) fail("dynamic import capacity exceeded");
+    if (imports >= 8191) fail("dynamic import capacity exceeded");
     imports = imports + 1;
     import_symbol[imports] = g;
     g_import[g] = imports;

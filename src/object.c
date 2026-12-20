@@ -1,14 +1,14 @@
 /* ELF64 ET_REL. Code offsets omit the space reserved for executable headers. */
 #include "atom.h"
 char object_strings[1048576];
-char object_symbols[98328];
-char object_relas[393216];
+char object_symbols[196800];
+char object_relas[786432];
 char object_tdata[1048576];
 long object_string_size = 1;
-long object_index[4096];
-long object_tls_off[4096];
-long object_tls_sec[4096];
-long object_extra_fix_tls[4096];
+long object_index[8192];
+long object_tls_off[8192];
+long object_tls_sec[8192];
+long object_extra_fix_tls[8192];
 
 long symbol_name(long g) {
     long at = object_string_size;

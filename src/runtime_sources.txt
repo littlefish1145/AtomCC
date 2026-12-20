@@ -336,3 +336,71 @@ int __atom_ckd_sub(unsigned char *rp, unsigned long a, unsigned long b, unsigned
 int __atom_ckd_mul(unsigned char *rp, unsigned long a, unsigned long b, unsigned int flags) {
   return __atom_ckd_core(rp, a, b, flags, 2);
 }
+@@SOURCE atomic
+static _Atomic int __atom_big_lock;
+static void __atom_big_acquire(void) {
+  while (__atom_atomic_exchange(&__atom_big_lock, 1)) {
+  }
+}
+static void __atom_big_release(void) {
+  __atom_atomic_store(&__atom_big_lock, 0);
+}
+void __atom_big_load(unsigned char *dst, unsigned char *src, unsigned long n) {
+  __atom_big_acquire();
+  unsigned long i = 0;
+  while (i < n) {
+    dst[i] = src[i];
+    i = i + 1;
+  }
+  __atom_big_release();
+}
+void __atom_big_store(unsigned char *dst, unsigned char *src, unsigned long n) {
+  __atom_big_acquire();
+  unsigned long i = 0;
+  while (i < n) {
+    dst[i] = src[i];
+    i = i + 1;
+  }
+  __atom_big_release();
+}
+void __atom_big_exchange(unsigned char *out, unsigned char *obj, unsigned char *src, unsigned long n) {
+  __atom_big_acquire();
+  unsigned long i = 0;
+  while (i < n) {
+    out[i] = obj[i];
+    i = i + 1;
+  }
+  i = 0;
+  while (i < n) {
+    obj[i] = src[i];
+    i = i + 1;
+  }
+  __atom_big_release();
+}
+int __atom_big_cmpxchg(unsigned char *obj, unsigned char *expected, unsigned char *desired, unsigned long n) {
+  __atom_big_acquire();
+  int equal = 1;
+  unsigned long i = 0;
+  while (i < n) {
+    if (obj[i] != expected[i]) {
+      equal = 0;
+      break;
+    }
+    i = i + 1;
+  }
+  if (equal) {
+    i = 0;
+    while (i < n) {
+      obj[i] = desired[i];
+      i = i + 1;
+    }
+  } else {
+    i = 0;
+    while (i < n) {
+      expected[i] = obj[i];
+      i = i + 1;
+    }
+  }
+  __atom_big_release();
+  return equal;
+}

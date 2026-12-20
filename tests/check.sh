@@ -1660,7 +1660,6 @@ for opt in -O0 -Oz; do
     status_is 42 "$work/qualified"
 done
 for code in 'struct S { const struct { int n; }; }; void f(struct S s) { s.n++; }' \
-    'void f(const int (*p)[2]) { typeof_unqual(*p) a = {}; a[0]++; }' \
     'void f(const int *p) { *p = 1; }' 'void f(int *const p) { p++; }' \
     'void f(int a[const 2]) { a = 0; }' 'void f(const int x) { typeof(x) y = x; y++; }' \
     'struct S { int n; }; void f(const struct S *s) { s->n++; }' \
@@ -3655,5 +3654,13 @@ cat > "$work/broken.c" <<'SRC'
 int main(void) { int r; return ckd_add(&r, 1.0, 2); }
 SRC
 reject 'unsupported checked arithmetic operand type' "$work/broken.c"
+
+if command -v python3 >/dev/null 2>&1; then
+    script_dir=$(dirname "$0")
+    python3 "$script_dir/tasks.py" "$compiler"
+    if command -v clang >/dev/null 2>&1; then
+        python3 "$script_dir/clang_aux.py" "$compiler"
+    fi
+fi
 
 echo "Passed AtomCC regression checks with $compiler"

@@ -346,18 +346,18 @@ long cond_else[128];
 
 long macro_count;
 long predefined_count;
-long macro_name[2048];
-long macro_len[2048];
-long macro_begin[2048];
-long macro_end[2048];
-char macro_variadic[2048];
-char macro_has_hash[2048];
-long macro_arity[2048]; /* Zero denotes an object-like macro, otherwise arity + 1. */
+long macro_name[8192];
+long macro_len[8192];
+long macro_begin[8192];
+long macro_end[8192];
+char macro_variadic[8192];
+char macro_has_hash[8192];
+long macro_arity[8192]; /* Zero denotes an object-like macro, otherwise arity + 1. */
 long parameter_used;
-int parameter_base[2048];
-int macro_parameter[16384];
-int macro_parameter_len[16384];
-long macro_active[2048];
+int parameter_base[8192];
+int macro_parameter[131072];
+int macro_parameter_len[131072];
+long macro_active[8192];
 long macro_depth;
 long macro_floor;
 long prescan_depth;
@@ -589,7 +589,7 @@ void macro_parameters(long id) {
         if (!identifier_start_at(name)) fail("expected macro parameter name");
         cursor = identifier_end(name);
         long len = cursor - name;
-        if (macro_arity[id] > 127 || parameter_used == 16384)
+        if (macro_arity[id] > 127 || parameter_used >= 131072)
             fail("macro parameter capacity exceeded");
         if (named(name, len, "__VA_OPT__") || named(name, len, "__VA_ARGS__"))
             fail("reserved variadic macro parameter");
@@ -681,7 +681,7 @@ void directive(void) {
         if (location_macro(name, len)) fail("cannot redefine predefined macro");
         long previous = macro_lookup(name, len);
         if (previous && previous <= predefined_count) fail("cannot redefine predefined macro");
-        if (macro_count >= 2047) fail("macro capacity exceeded");
+        if (macro_count >= 8191) fail("macro capacity exceeded");
         macro_count = macro_count + 1;
         long id = macro_count;
         macro_name[id] = name;
