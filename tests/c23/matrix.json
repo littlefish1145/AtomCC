@@ -192,9 +192,7 @@
       "area": "atomics",
       "source": "#include <complex.h>\nint main(void){_Atomic double _Complex x=CMPLX(1,2);x+=CMPLX(2,3);return creal(x)==3&&cimag(x)==5?42:1;}\n",
       "expect": "run",
-      "exit": 42,
-      "known_gap": "Atomic complex compound arithmetic still needs a representation-aware retry loop.",
-      "gap_diagnostic": "invalid atomic arithmetic"
+      "exit": 42
     },
     {
       "id": "atomic-decimal-compound",
@@ -202,9 +200,31 @@
       "area": "atomics",
       "source": "int main(void){_Atomic _Decimal128 x=1.0DL;x+=2.0DL;return x==3.0DL?42:1;}\n",
       "expect": "run",
-      "exit": 42,
-      "known_gap": "Atomic decimal compound arithmetic still needs a representation-aware retry loop.",
-      "gap_diagnostic": "invalid atomic arithmetic"
+      "exit": 42
+    },
+    {
+      "id": "atomic-storage-alignment",
+      "clause": "6.2.8",
+      "area": "atomic object layout",
+      "source": "#include <stdint.h>\nstruct P {long a,b;};\nchar pad;\n_Atomic(struct P) pair;\nchar ip=1;\n_Atomic double _Complex initialized=2;\nthread_local char tp;\nthread_local _Atomic(struct P) tls_pair;\n_Atomic(struct P) inferred[]={{1,2},{3,4}};\nstruct S {char c;_Atomic(struct P) p;};\nint main(void){\nstatic char sp;\nstatic _Atomic(struct P) local_pair={1,2};\n_Atomic(struct P) automatic={3,4};\nstruct S s;\nif((uintptr_t)&pair%alignof(_Atomic(struct P)))return 1;\nif((uintptr_t)&initialized%alignof(_Atomic double _Complex))return 2;\nif((uintptr_t)&tls_pair%alignof(_Atomic(struct P)))return 3;\nif((uintptr_t)&local_pair%alignof(_Atomic(struct P)))return 4;\nif((uintptr_t)&automatic%alignof(_Atomic(struct P)))return 5;\nif((uintptr_t)&inferred[1]%alignof(_Atomic(struct P)))return 6;\nif((uintptr_t)&s.p%alignof(_Atomic(struct P)))return 7;\nreturn 42;\n}\n",
+      "expect": "run",
+      "exit": 42
+    },
+    {
+      "id": "atomic-integer-floating-rhs",
+      "clause": "6.5",
+      "area": "atomics and floating environment",
+      "source": "#include <fenv.h>\n#include <complex.h>\n_Atomic int x=1;\n_Atomic signed char small=-2;\n_Atomic _BitInt(9) bits=-3;\n_Atomic _Bool flag=0;\nint addresses,values;\n_Atomic int *target(void){addresses++;return &x;}\ndouble value(void){values++;return 2.5;}\nint main(void){\nfeclearexcept(FE_ALL_EXCEPT);\nif((*target()+=value())!=3||addresses!=1||values!=1)return 1;\nif(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 2;\nsmall+=3.75L;bits+=4.5DL;flag+=1.5f;\nif(small!=1||bits!=1||flag!=1)return 3;\nx+=CMPLX(2.5,7);if(x!=5)return 4;\nreturn 42;\n}\n",
+      "expect": "run",
+      "exit": 42
+    },
+    {
+      "id": "atomic-arithmetic-exceptions",
+      "clause": "6.5",
+      "area": "atomics and floating environment",
+      "source": "#include <complex.h>\n#include <float.h>\n#include <fenv.h>\n#define DEC_FLAGS(T,N) int dec##N(void){_Atomic(T) x=1;feclearexcept(FE_ALL_EXCEPT);x/=3;if(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 1;x=1;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 2;x=0;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_INVALID)return 3;return 0;}\nDEC_FLAGS(_Decimal32,0)\nDEC_FLAGS(_Decimal64,1)\nDEC_FLAGS(_Decimal128,2)\nint main(void){\nif(dec0()||dec1()||dec2())return 1;\n_Atomic double _Complex z=CMPLX(DBL_MAX,0);\nfeclearexcept(FE_ALL_EXCEPT);z*=CMPLX(2,0);\nif((fetestexcept(FE_ALL_EXCEPT)&(FE_OVERFLOW|FE_INEXACT))!=(FE_OVERFLOW|FE_INEXACT))return 2;\nreturn 42;\n}\n",
+      "expect": "run",
+      "exit": 42
     }
   ]
 }

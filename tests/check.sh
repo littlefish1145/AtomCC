@@ -1207,6 +1207,268 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/floating-threads"
 done
 
+# Complex and decimal RMW share the floating retry and representation paths.
+cat >"$work/numeric-update.c" <<'SRC'
+#include <complex.h>
+#include <fenv.h>
+#define COMPLEX_TEST(T,M,N) \
+_Atomic(T) c##N; int ca##N,cv##N; \
+_Atomic(T) *cp##N(void){ca##N++;return &c##N;} \
+T cr##N(void){cv##N++;return M(2,3);} \
+int cc##N(void){c##N=M(1,2);T v=(*cp##N()+=cr##N()); \
+if(v!=M(3,5)||ca##N!=1||cv##N!=1)return 1; \
+c##N-=M(1,2);c##N*=M(2,1);c##N/=M(2,1); \
+if(c##N!=M(2,3))return 2; \
+c##N+=2;if(c##N!=M(4,3))return 3;return 0;}
+COMPLEX_TEST(float _Complex,CMPLXF,0)
+COMPLEX_TEST(double _Complex,CMPLX,1)
+COMPLEX_TEST(long double _Complex,CMPLXL,2)
+#define DECIMAL_TEST(T,N) \
+_Atomic(T) d##N; int da##N,dv##N; \
+_Atomic(T) *dp##N(void){da##N++;return &d##N;} \
+T dr##N(void){dv##N++;return 2;} \
+int dc##N(void){d##N=1;T v=(*dp##N()+=dr##N()); \
+if(v!=3||da##N!=1||dv##N!=1)return 1; \
+d##N*=4;d##N/=2;d##N-=1; \
+if(d##N!=5||d##N++!=5||++d##N!=7||d##N--!=7||--d##N!=5)return 2;return 0;}
+DECIMAL_TEST(_Decimal32,0)
+DECIMAL_TEST(_Decimal64,1)
+DECIMAL_TEST(_Decimal128,2)
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_DOWNWARD);
+if(cc0()||cc1()||cc2())return 1;
+if(dc0()||dc1()||dc2())return 2;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO||fegetround()!=FE_DOWNWARD)return 3;
+return 42;
+}
+SRC
+cat >"$work/numeric-threads.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t*,const void*,void*(*)(void*),void*);
+int pthread_join(pthread_t,void**);
+_Atomic int mixed;
+_Atomic float _Complex cf;
+_Atomic double _Complex cd;
+_Atomic long double _Complex cl;
+_Atomic _Decimal32 df;
+_Atomic _Decimal64 dd;
+_Atomic _Decimal128 dl;
+void *worker(void *p){int i=0;while(i<200){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;i++;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,worker,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return mixed==400&&cf==400&&cd==400&&cl==400&&df==400&&dd==400&&dl==400?42:3;}
+SRC
+cat >"$work/atomic-alignment.c" <<'SRC'
+#include <stdint.h>
+struct P {long a,b;};
+char pad;
+_Atomic(struct P) pair;
+char ip=1;
+_Atomic double _Complex initialized=2;
+thread_local char tp;
+thread_local _Atomic(struct P) tls_pair;
+_Atomic(struct P) inferred[]={{1,2},{3,4}};
+struct S {char c;_Atomic(struct P) p;};
+int main(void){
+static char sp;
+static _Atomic(struct P) local_pair={1,2};
+_Atomic(struct P) automatic={3,4};
+struct S s;
+if((uintptr_t)&pair%alignof(_Atomic(struct P)))return 1;
+if((uintptr_t)&initialized%alignof(_Atomic double _Complex))return 2;
+if((uintptr_t)&tls_pair%alignof(_Atomic(struct P)))return 3;
+if((uintptr_t)&local_pair%alignof(_Atomic(struct P)))return 4;
+if((uintptr_t)&automatic%alignof(_Atomic(struct P)))return 5;
+if((uintptr_t)&inferred[1]%alignof(_Atomic(struct P)))return 6;
+if((uintptr_t)&s.p%alignof(_Atomic(struct P)))return 7;
+return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/numeric-update.c" -o "$work/numeric-update"
+    status_is 42 "$work/numeric-update"
+    "$compiler" "$mode" "$work/numeric-threads.c" -lc -o "$work/numeric-threads"
+    status_is 42 "$work/numeric-threads"
+    "$compiler" "$mode" "$work/atomic-alignment.c" -o "$work/atomic-alignment"
+    status_is 42 "$work/atomic-alignment"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/numeric-lib.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t*,const void*,void*(*)(void*),void*);
+int pthread_join(pthread_t,void**);
+_Atomic int mixed;
+_Atomic float _Complex cf;
+_Atomic double _Complex cd;
+_Atomic long double _Complex cl;
+_Atomic _Decimal32 df;
+_Atomic _Decimal64 dd;
+_Atomic _Decimal128 dl;
+void *worker(void *p){int i=0;while(i<200){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;i++;}return p;}
+SRC
+cat >"$work/numeric-gcc.c" <<'SRC'
+#include <pthread.h>
+extern _Atomic int mixed;
+extern _Atomic float _Complex cf;
+extern _Atomic double _Complex cd;
+extern _Atomic long double _Complex cl;
+extern _Atomic _Decimal32 df;
+extern _Atomic _Decimal64 dd;
+extern _Atomic _Decimal128 dl;
+void *worker(void*);
+void *other(void *p){for(int i=0;i<200;i++){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,other,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return mixed==400&&cf==400&&cd==400&&cl==400&&df==400&&dd==400&&dl==400?42:3;}
+SRC
+cat >"$work/numeric-retry.c" <<'SRC'
+#include <complex.h>
+#include <float.h>
+#include <fenv.h>
+_Atomic double _Complex z=CMPLX(DBL_MAX,0);
+_Atomic _Decimal128 d=9.999999999999999999999999999999999E6144DL;
+int addresses,values;
+_Atomic double _Complex *zt(void){addresses++;return &z;}
+double _Complex zv(void){values++;feraiseexcept(FE_UNDERFLOW);return CMPLX(2,0);}
+_Atomic _Decimal128 *dt(void){addresses++;return &d;}
+_Decimal128 dv(void){values++;feraiseexcept(FE_INVALID);return 2.0DL;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+if((*zt()*=zv())!=CMPLX(2,0)||z!=CMPLX(2,0)||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=(FE_DIVBYZERO|FE_UNDERFLOW)||fegetround()!=FE_UPWARD)return 2;
+if((*dt()*=dv())!=2.0DL||d!=2.0DL||addresses!=2||values!=2)return 3;
+if(fetestexcept(FE_ALL_EXCEPT)!=(FE_DIVBYZERO|FE_UNDERFLOW|FE_INVALID)||fegetround()!=FE_UPWARD)return 4;
+return 42;
+}
+SRC
+cat >"$work/numeric-shim.c" <<'SRC'
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#include <complex.h>
+extern _Atomic double _Complex z;
+extern _Atomic _Decimal128 d;
+static int zcalls,dcalls;
+bool retry(size_t,void*,void*,void*,int,int) __asm__("__atomic_compare_exchange");
+bool retry(size_t n,void *p,void *expected,void *desired,int success,int failure){
+(void)success;(void)failure;
+if(p==&z&&!zcalls++){double _Complex v=CMPLX(1,0);memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+if(p==&d&&!dcalls++){_Decimal128 v=1.0DL;memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+memcpy(p,desired,n);return true;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/numeric-lib.c" -o "$work/numeric-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/numeric-gcc.c" "$work/numeric-lib.o" -pthread -latomic -lm -o "$work/numeric-gcc"
+        status_is 42 "$work/numeric-gcc"
+        "$compiler" "$mode" -c "$work/numeric-retry.c" -o "$work/numeric-retry.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/numeric-retry.o" "$work/numeric-shim.c" -latomic -lm -o "$work/numeric-retry"
+        status_is 42 "$work/numeric-retry"
+    done
+fi
+for type in '_Atomic double _Complex' '_Atomic _Decimal128'; do
+    echo "int main(void){$type x=1;x|=1;}" >"$work/broken.c"
+    reject 'invalid' "$work/broken.c"
+done
+for expr in '_Atomic _Decimal128 x=1;x+=1.0;' '_Atomic double x=1;x+=1.0DL;'; do
+    echo "int main(void){$expr}" >"$work/broken.c"
+    reject 'cannot mix decimal and binary floating operands' "$work/broken.c"
+done
+
+cat >"$work/numeric-flags.c" <<'SRC'
+#include <complex.h>
+#include <float.h>
+#include <fenv.h>
+#define DEC_FLAGS(T,N) int dec##N(void){_Atomic(T) x=1;feclearexcept(FE_ALL_EXCEPT);x/=3;if(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 1;x=1;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 2;x=0;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_INVALID)return 3;return 0;}
+DEC_FLAGS(_Decimal32,0)
+DEC_FLAGS(_Decimal64,1)
+DEC_FLAGS(_Decimal128,2)
+int main(void){
+if(dec0()||dec1()||dec2())return 1;
+_Atomic double _Complex z=CMPLX(DBL_MAX,0);
+feclearexcept(FE_ALL_EXCEPT);z*=CMPLX(2,0);
+if((fetestexcept(FE_ALL_EXCEPT)&(FE_OVERFLOW|FE_INEXACT))!=(FE_OVERFLOW|FE_INEXACT))return 2;
+return 42;
+}
+SRC
+cat >"$work/integer-floating.c" <<'SRC'
+#include <fenv.h>
+#include <complex.h>
+_Atomic int x=1;
+_Atomic signed char small=-2;
+_Atomic _BitInt(9) bits=-3;
+_Atomic _Bool flag=0;
+int addresses,values;
+_Atomic int *target(void){addresses++;return &x;}
+double value(void){values++;return 2.5;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);
+if((*target()+=value())!=3||addresses!=1||values!=1)return 1;
+if(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 2;
+small+=3.75L;bits+=4.5DL;flag+=1.5f;
+if(small!=1||bits!=1||flag!=1)return 3;
+x+=CMPLX(2.5,7);if(x!=5)return 4;
+return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/numeric-flags.c" -o "$work/numeric-flags"
+    status_is 42 "$work/numeric-flags"
+    "$compiler" "$mode" "$work/integer-floating.c" -o "$work/integer-floating"
+    status_is 42 "$work/integer-floating"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/integer-retry.c" <<'SRC'
+#include <fenv.h>
+int addresses,values;
+_Atomic int *target(_Atomic int *p){addresses++;return p;}
+double right(void){values++;return 3.0;}
+int run_integer_retry(_Atomic int *p){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+int v=(*target(p)/=right());
+if(v!=1||*p!=1||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO||fegetround()!=FE_UPWARD)return 2;
+return 42;
+}
+SRC
+cat >"$work/integer-shim.c" <<'SRC'
+#define _DEFAULT_SOURCE
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static _Atomic int *object;
+static size_t page_size;
+static volatile sig_atomic_t faults;
+int run_integer_retry(_Atomic int *);
+static void interfere(int sig,siginfo_t *info,void *context){
+(void)sig;(void)context;
+if(info->si_addr!=(void*)object||faults++)_Exit(10);
+if(mprotect((void*)object,page_size,PROT_READ|PROT_WRITE))_Exit(11);
+atomic_store_explicit(object,3,memory_order_relaxed);
+}
+int main(void){
+page_size=(size_t)sysconf(_SC_PAGESIZE);
+object=mmap(0,page_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+if(object==MAP_FAILED)return 12;
+atomic_init(object,2);
+struct sigaction action={0};action.sa_sigaction=interfere;action.sa_flags=SA_SIGINFO;sigemptyset(&action.sa_mask);
+if(sigaction(SIGSEGV,&action,0)||mprotect((void*)object,page_size,PROT_READ))return 13;
+int code=run_integer_retry(object);
+if(faults!=1)return 14;
+munmap((void*)object,page_size);
+return code;
+}
+SRC
+    # A protected page forces one hardware CAS failure after arithmetic.
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/integer-retry.c" -o "$work/integer-retry.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/integer-retry.o" "$work/integer-shim.c" -lm -o "$work/integer-retry"
+        status_is 42 "$work/integer-retry"
+    done
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

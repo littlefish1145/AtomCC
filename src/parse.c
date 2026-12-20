@@ -3246,7 +3246,8 @@ void atomic_floating_update(long t, long op, long post);
  * arithmetic, never the evaluation of either source operand. */
 void atomic_update(long t, long op, long post) {
     long rhs = result;
-    if (floating(t)) {
+    if (t < TY_POINTER && (floating(t) || complex_type(t) || decimal_type(t) ||
+                          floating(rhs) || complex_type(rhs) || decimal_type(rhs))) {
         atomic_floating_update(t, op, post);
         return;
     }
@@ -3465,8 +3466,10 @@ void write_exceptions(long op);
  * environment after its original exception masks have been restored. */
 void atomic_floating_update(long t, long op, long post) {
     long rhs = result;
-    if (!width(rhs) || rhs >= TY_POINTER || aggregate(rhs) || decimal_type(rhs))
+    if (!width(rhs) || rhs >= TY_POINTER || aggregate(rhs) || rhs == TY_NULL || rhs == TY_VA)
         fail("invalid atomic arithmetic");
+    long indirect = atomic_indirect(t);
+    long runtime = atomic_needs_runtime(t);
     long right = reserve_frame(atomic_indirect(rhs) ? rhs : TY_LONG, 0);
     if (atomic_indirect(rhs)) copy_rax_to_frame(width(rhs), right);
     else store_at(8, 1, right);
@@ -3478,10 +3481,10 @@ void atomic_floating_update(long t, long op, long post) {
     long expected = reserve_frame(TY_LONG, 0);
     local_address(old);
     store_at(8, 1, expected);
-    if (t == TY_EXT) atomic_generic_call(0, t, ptr, 0, 0, old);
+    if (runtime) atomic_generic_call(0, t, ptr, 0, 0, old);
     else {
         frame_operand(0x8b48, 2, ptr);
-        load_type(t);
+        load(width(t), 1);
         store_at(width(t), 1, old);
     }
     long env = reserve_frame(TY_LONG, 4);
@@ -3500,34 +3503,32 @@ void atomic_floating_update(long t, long op, long post) {
     bytes(0x95ae0f, 3); /* ldmxcsr [rbp+held] */
     bytes(held, 4);
     long loop = pc;
-    if (t == TY_EXT) local_address(old);
-    else {
-        local_address(old);
-        load_type(t);
-    }
+    local_address(old);
+    if (!indirect) load_type(t);
     push();
     if (atomic_indirect(rhs)) local_address(right);
     else frame_operand(0x8b48, 2, right);
     pop(0x59);
     lower_binary(op, t, rhs);
     convert(t);
-    if (t == TY_EXT) {
-        copy_rax_to_frame(width(t), value);
+    if (indirect) copy_rax_to_frame(width(t), value);
+    else store_at(width(t), 1, value);
+    if (runtime) {
         atomic_generic_call(8, t, ptr, value, expected, 0);
         bytes(0xc085, 2);
     } else {
-        store_at(width(t), 1, value);
+        if (indirect) load(width(t), 1);
         bytes(0xc68948, 3);
         local_address(old);
-        load_type(t);
+        load(width(t), 1);
         push();
         frame_operand(0x8b48, 2, ptr);
         mov_rcx_rax();
         pop(0x58);
         atomic_cas(width(t));
     }
-    long done = jump(t == TY_EXT ? 0x850f : 0x840f);
-    if (t != TY_EXT) store_at(width(t), 1, old);
+    long done = jump(runtime ? 0x850f : 0x840f);
+    if (!runtime) store_at(width(t), 1, old);
     bytes(0xe2db, 2);
     bytes(0x95ae0f, 3);
     bytes(held, 4);
@@ -3540,7 +3541,7 @@ void atomic_floating_update(long t, long op, long post) {
     bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
     write_exceptions(2);
     local_address(post ? old : value);
-    if (t != TY_EXT) load_type(t);
+    if (!indirect) load_type(t);
     result = t;
     lvalue = array_size = 0;
 }
@@ -7396,12 +7397,12 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         return 0;
     }
     if (storage & ST_REGISTER) fail("invalid storage class for global object");
-    t = plain(t);
     if (!width(t)) fail("invalid global declaration");
     long n = declarator_count;
     if (n < -1) fail("variable length array at file scope");
-    long size = width(t);
     long align = object_alignment(t, requested, n ? 1 : 0);
+    t = plain(t);
+    long size = width(t);
     long bytes_count = size;
     if (n > 0) bytes_count = n * size;
     if (previous) {
@@ -7449,7 +7450,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             return 0;
         } else {
             if (g_initialized[g]) fail("duplicate global definition");
-            long arr_align = object_alignment(t, requested, 1);
+            long arr_align = align;
             g_kind[g] = GLOBAL_ARRAY;
             infer_array(t, arr_align, 0, g);
             g_allocated[g] = 1;
