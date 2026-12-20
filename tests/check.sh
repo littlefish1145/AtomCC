@@ -80,6 +80,26 @@ for mode in -O0 -Oz; do
 done
 echo 'int f(void); constexpr int n = 1 ? f() : 2;' > "$work/broken.c"
 reject 'expected a supported integer constant expression' "$work/broken.c"
+
+cat >"$work/logical-branches.c" <<'SRC'
+volatile int calls;
+int step(int x) { calls++; return x; }
+int main(void) {
+    int x = 0;
+    if ((step(x) && step(1)) || !(step(2) || step(0))) return 1;
+    if (calls != 2) return 2;
+    if (step(3) && (step(0) || step(4))) x = 1;
+    if (calls != 5 || x != 1) return 3;
+    do { x++; } while (x < 4 && step(x));
+    if (calls != 7 || (x && 0) || (step(0) || step(7)) != 1) return 4;
+    return (step(x) && step(5)) ? 42 : 5;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/logical-branches.c" -o "$work/logical-branches"
+    status_is 42 "$work/logical-branches"
+done
+
 echo 'constexpr int n = 0 ? missing : 2;' > "$work/broken.c"
 reject 'undeclared object' "$work/broken.c"
 echo 'constexpr int n = 0 ? 2 : 1/0;' > "$work/broken.c"

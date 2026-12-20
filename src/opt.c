@@ -307,5 +307,5 @@ void relax_code(void) {
     }
     branch_count = 0;
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
 }

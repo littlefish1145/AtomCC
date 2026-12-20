@@ -20,6 +20,12 @@ long pending_cc;
 long pending_sib;
 long indexed_symbol;
 long value_modrm;
+/* An unconsumed && or || tail can branch directly from either operand. */
+long logical_shortcut;
+long logical_tail;
+long logical_cc;
+long logical_join;
+long logical_true;
 long direct_load; /* Positive width for a frame load, negative for RIP-relative. */
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
@@ -33,7 +39,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -317,12 +323,30 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = pending_sib = direct_load = value_modrm = 0;
+        pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
     }
     put(code, at, target - at - 4, 4);
 }
 
 long branch(long nonzero) {
+    if (logical_shortcut) {
+        long shortcut = logical_shortcut;
+        /* Only the jump over the shortcut constant is being rewound. */
+        erase_code(logical_tail);
+        branch_count--;
+        last_join = logical_join;
+        pending_cc = logical_cc;
+        if (logical_true == nonzero) {
+            long skip = branch(!nonzero);
+            patch(shortcut, pc);
+            long target = jump(0xe9);
+            patch(skip, pc);
+            return target;
+        }
+        long target = branch(nonzero);
+        patch(shortcut, pc);
+        return target;
+    }
     /* Branch on the flags directly when SETcc has no other consumer. */
     if (optimize && pending_cc) {
         long cc = pending_cc ^ (!nonzero);
@@ -422,6 +446,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
     constant_end = 0;
 }
