@@ -4381,6 +4381,8 @@ _Thread_local int a = 5;
 _Thread_local long b;
 thread_local char c = 7;
 _Thread_local int arr[3] = {1, 2, 3};
+_Thread_local int inferred[] = {8, 13};
+_Thread_local int zero_initialized = {};
 int seven(void) { return 7; }
 _Thread_local int (*fp)(void) = seven;
 _Thread_local int only;
@@ -4390,6 +4392,7 @@ int main(void) {
     if (arr[0] != 1 || arr[1] != 2 || arr[2] != 3) return 2;
     if (aligned != 9 || ((unsigned long)&aligned & 15) != 0) return 3;
     if (only != 0 || fp() != 7) return 4;
+    if (sizeof inferred != 8 || inferred[1] != 13 || zero_initialized) return 9;
     int *p = addr_a();
     if (*p != 5) return 5;
     *p = 9;

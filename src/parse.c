@@ -7686,8 +7686,6 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         if (previous && g_visible_unit[g] == input_unit)
             g_source_type[g] = composite_type(g_source_type[g], t);
         else g_source_type[g] = t;
-    }
-    if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
         if (!previous || g_visible_unit[g] != input_unit || declarator_count > 0 ||
             g_declared_count[g] <= 0)
             g_declared_count[g] = declarator_count;
@@ -7728,14 +7726,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             t = signature_result[signature];
             g_type[g] = t;
         }
-        if (!allow_body) {
-            if (token != ';' && token != ',')
-                fail_frontend(DIAG_FUNCTION_DEFINITION_IS_NOT_ALLOWED_HERE);
-            g_signature[g] = signature + TY_FUNCTION;
-            g_kind[g] = GLOBAL_FUNCTION;
-            return 0;
-        }
-        if (tag_base) return function(g, t, signature + TY_FUNCTION);
+        if (!allow_body && token != ';' && token != ',')
+            fail_frontend(DIAG_FUNCTION_DEFINITION_IS_NOT_ALLOWED_HERE);
+        if (allow_body && tag_base) return function(g, t, signature + TY_FUNCTION);
         g_signature[g] = signature + TY_FUNCTION;
         g_kind[g] = GLOBAL_FUNCTION;
         return 0;
@@ -7751,15 +7744,9 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     long bytes_count = size;
     if (n > 0) bytes_count = n * size;
     if (previous) {
-        if (g_kind[g] != GLOBAL_OBJECT && g_kind[g] != GLOBAL_ARRAY)
+        if (g_kind[g] != (n ? GLOBAL_ARRAY : GLOBAL_OBJECT) ||
+            (n > 0 && g_size[g] && g_size[g] != bytes_count))
             fail_frontend(DIAG_CONFLICTING_GLOBAL_TYPE);
-        if (g_kind[g] == GLOBAL_ARRAY) {
-            if (n == 0) fail_frontend(DIAG_CONFLICTING_GLOBAL_TYPE);
-            if (n > 0 && g_size[g] && g_size[g] != bytes_count)
-                fail_frontend(DIAG_CONFLICTING_GLOBAL_TYPE);
-        } else if (n != 0) {
-            fail_frontend(DIAG_CONFLICTING_GLOBAL_TYPE);
-        }
         if (storage & ST_STATIC) {
             if (!g_static[g]) fail_frontend(DIAG_STATIC_DECLARATION_FOLLOWS_NON_STATIC_DECLARATION);
         } else if (!(storage & ST_EXTERN) && g_static[g]) {
@@ -7795,22 +7782,18 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             return 0;
         } else {
             if (g_initialized[g]) fail_frontend(DIAG_DUPLICATE_GLOBAL_DEFINITION);
-            long arr_align = align;
             g_kind[g] = GLOBAL_ARRAY;
-            infer_array(t, arr_align, 0, g);
+            infer_array(t, align, 0, g);
             g_allocated[g] = 1;
             g_initialized[g] = 1;
             g_tentative[g] = 0;
-            if (tls) {
-                g_tls_decl[g] = 1;
-                if (!g_tls[g]) register_tls(g, g_size[g], arr_align);
-            }
+            if (tls) register_tls(g, g_size[g], align);
             return 0;
         }
     }
     long has_init = accept('=');
     g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
-    if (n >= 0) g_size[g] = bytes_count;
+    g_size[g] = bytes_count;
     if ((storage & ST_EXTERN) && !has_init) return 0;
     if (has_init) {
         if (g_initialized[g]) fail_frontend(DIAG_DUPLICATE_GLOBAL_DEFINITION);
@@ -7820,56 +7803,34 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             g_address[g] = at;
             g_allocated[g] = 1;
             initializer(t, n, at);
-            if (tls) {
-                g_tls_decl[g] = 1;
-                if (!g_tls[g]) register_tls(g, bytes_count, align);
+        } else {
+            long init = 0;
+            if (!empty_initializer()) {
+                if (n || t == TY_VA) fail_frontend(DIAG_STATIC_AGGREGATE_INITIALIZER_REQUIRES_BRACES);
+                init = scalar_constant(floating(t) ? t : 0);
+                if (scalar_base(t) == TY_BOOL) init = init != 0;
             }
-            g_initialized[g] = 1;
-            g_tentative[g] = 0;
-            return 0;
-        }
-        long init = 0;
-        if (!empty_initializer()) {
-            if (n || aggregate(t) || t == TY_VA) fail_frontend(DIAG_STATIC_AGGREGATE_INITIALIZER_REQUIRES_BRACES);
-            if ((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr")) init = 0;
-            else {
-                if (t == TY_NULL) fail_frontend(DIAG_EXPECTED_NULLPTR_T_VALUE);
-                init = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
-                if (t >= TY_POINTER && init) fail_frontend(DIAG_INVALID_IMPLICIT_POINTER_CONVERSION);
+            if (init) {
+                long at = allocate(bytes_count, align, 1);
+                g_address[g] = at;
+                g_allocated[g] = 1;
+                put(data, at - data_base, init, size);
+            } else if (!g_allocated[g]) {
+                g_address[g] = allocate(bytes_count, align, 0);
+                g_allocated[g] = 1;
             }
-            if (scalar_base(t) == TY_BOOL) init = init != 0;
-        }
-        if (init) {
-            long at = allocate(bytes_count, align, 1);
-            g_address[g] = at;
-            g_allocated[g] = 1;
-            if (t == TY_EXT) ext_write(at, init);
-            else if (complex_type(t)) complex_write(at, t, init);
-            else if (decimal_type(t)) decimal_write(at, t, init);
-            else put(data, at - data_base, init, size);
-        } else if (!g_allocated[g]) {
-            long at = allocate(bytes_count, align, 0);
-            g_address[g] = at;
-            g_allocated[g] = 1;
-        }
-        if (tls) {
-            g_tls_decl[g] = 1;
-            if (!g_tls[g]) register_tls(g, bytes_count, align);
         }
         g_initialized[g] = 1;
         g_tentative[g] = 0;
-        return 0;
+    } else {
+        if (g_initialized[g]) return 0;
+        if (!g_allocated[g]) {
+            g_address[g] = allocate(bytes_count, align, 0);
+            g_allocated[g] = 1;
+            g_tentative[g] = 1;
+        }
     }
-    if (g_initialized[g]) return 0;
-    if (!g_allocated[g]) {
-        g_address[g] = allocate(bytes_count, align, 0);
-        g_allocated[g] = 1;
-        g_tentative[g] = 1;
-    }
-    if (tls) {
-        g_tls_decl[g] = 1;
-        if (!g_tls[g]) register_tls(g, bytes_count, align);
-    }
+    if (tls) register_tls(g, bytes_count, align);
     return 0;
 }
 
