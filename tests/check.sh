@@ -913,6 +913,61 @@ reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
 echo '_Pragma("STDC FP_CONTRACT OFF extra")' > "$work/broken.c"
 reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
 
+cat >"$work/memory.c" <<'SRC'
+#include <string.h>
+#include <stdlib.h>
+int main(void) {
+    unsigned char a[96], b[96], expected[96];
+    size_t n=0;
+    while(n<=48) {
+        int delta=-16;
+        while(delta<=16) {
+            size_t i=0;
+            while(i<96) { a[i]=(unsigned char)(i*7);expected[i]=a[i];i++; }
+            unsigned char snapshot[48];
+            i=0;while(i<n){snapshot[i]=expected[24+i];i++;}
+            i=0;while(i<n){expected[24+delta+i]=snapshot[i];i++;}
+            if(memmove(a+24+delta,a+24,n)!=a+24+delta)return 1;
+            if(memcmp(a,expected,96)!=0)return 2;
+            delta++;
+        }
+        if(memset(b,0x1ff,96)!=b)return 3;
+        if(memcpy(b,a,n)!=b || memcmp(b,a,n))return 4;
+        if(n<96 && b[n]!=255)return 5;
+        n++;
+    }
+    unsigned char hi[2]={0x80,0},lo[2]={0x7f,255};
+    if(memcmp(hi,lo,1)<=0 || memcmp(lo,hi,1)>=0)return 6;
+    if(memchr(hi,0x180,2)!=hi || memchr(hi,1,2)!=nullptr)return 7;
+    const unsigned char constant[2]={0x80,0};
+    if(!_Generic(memchr(constant,0x80,2),const void *:1,default:0))return 10;
+    if(!_Generic(memchr(hi,0x80,2),void *:1,default:0))return 11;
+    int count=0;
+    if(memchr((count++,hi),0x80,2)!=hi || count!=1)return 12;
+    void *(*fp)(void *,const void *,size_t)=memcpy;
+    if(fp(b,hi,2)!=b || b[0]!=0x80)return 8;
+    if(memcmp(a,b,0)!=0 || memchr(a,0,0)!=nullptr)return 9;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    PATH=/nonexistent "$compiler" "$mode" "$work/memory.c" -o "$work/memory"
+    status_is 42 "$work/memory"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/memory.c" -o "$work/memory.o"
+    "${REFERENCE_CC:-cc}" "$work/memory.o" -o "$work/memory-linked"
+    status_is 42 "$work/memory-linked"
+fi
+cat >"$work/memory-override.c" <<'SRC'
+#include <string.h>
+int used;
+void *memcpy(void *restrict d,const void *restrict s,size_t n) { used=42;return d; }
+int main(void) { char a,b;memcpy(&a,&b,1);return used; }
+SRC
+"$compiler" "$work/memory-override.c" -o "$work/memory-override"
+status_is 42 "$work/memory-override"
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

@@ -282,7 +282,8 @@ void runtime_translation_unit(long definitions, long definitions_end) {
         }
         fix = fix + 1;
     }
-    if (!runtime_needed && !decimal_runtime_needed) return;
+    long memory_needed = memory_runtime_mask();
+    if (!runtime_needed && !decimal_runtime_needed && !memory_needed) return;
     macro_count = 0;
     parameter_used = 0;
     predefined_count = 0;
@@ -307,6 +308,11 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     long saved_ir = dump_ir;
     dump_ir = 0;
     long start_pos = source_size;
+    long mem = 0;
+    while (mem < 5) {
+        if (memory_needed & (1 << mem)) append_runtime_source(memory_source(mem));
+        mem = mem + 1;
+    }
     if (decimal_runtime_needed) {
         long part = 0;
         append_runtime_source("int __atom_dec_round(void){return __atom_fenv(13)>>10;}\n"

@@ -138,9 +138,7 @@
       "area": "freestanding headers",
       "source": "#include <string.h>\n#include <stdlib.h>\nint main(void){char a[2]={0,0},b[2]={42,0};memcpy(a,b,2);return a[0];}",
       "expect": "run",
-      "exit": 42,
-      "known_gap": "Required freestanding library subset is not yet supplied.",
-      "gap_diagnostic": "cannot open input"
+      "exit": 42
     },
     {
       "id": "minimum-127-parameters",

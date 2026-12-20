@@ -485,6 +485,20 @@ char *builtin_header(char *name) {
             "@va_start(ap,...) __builtin_va_start(ap)\n"
             "@va_arg __builtin_va_arg\n@va_copy __builtin_va_copy\n"
             "@va_end(ap) ((void)(ap))\n#endif\n";
+    if (equal(name, "string.h")) return
+        "#ifndef __ATOM_STRING\n@__ATOM_STRING\n@__STDC_VERSION_STRING_H__ 202311L\n"
+        "#include <stddef.h>\n"
+        "void *memcpy(void *restrict,const void *restrict,size_t);\n"
+        "void *memmove(void *,const void *,size_t);\n"
+        "void *memset(void *,int,size_t);\n"
+        "int memcmp(const void *,const void *,size_t);\n"
+        "void *memchr(const void *,int,size_t);\n"
+        "@memchr(p,c,n) _Generic((1?(p):(void *)1),const void *:(const void *)(memchr)((p),(c),(n)),default:(memchr)((p),(c),(n)))\n#endif\n";
+    if (equal(name, "stdlib.h")) return
+        "#ifndef __ATOM_STDLIB\n@__ATOM_STDLIB\n@__STDC_VERSION_STDLIB_H__ 202311L\n"
+        "#include <stddef.h>\n@EXIT_SUCCESS 0\n@EXIT_FAILURE 1\n"
+        "void *malloc(size_t);void *calloc(size_t,size_t);void *realloc(void *,size_t);void free(void *);\n"
+        "[[noreturn]] void abort(void);[[noreturn]] void exit(int);\n#endif\n";
     if (equal(name, "stdbool.h")) return "@__bool_true_false_are_defined 1\n";
     if (equal(name, "stddef.h")) return
         "#ifndef __ATOM_STDDEF\n@__ATOM_STDDEF\n@__STDC_VERSION_STDDEF_H__ 202311L\n"

@@ -33,7 +33,7 @@ AMD64 System V ABI 和 GCC 双向调用属于平台互操作测试，保留在 t
 ## 已知缺口
 
 - atomic-24-bytes 验证非锁自由聚合原子对象的存储与载入，目前被拒绝。
-- freestanding-library-subset 验证 string.h、stdlib.h 及 memcpy 的独立环境使用，目前头文件未提供。
+freestanding-library-subset 已验证 string.h、stdlib.h 的有限声明和 memcpy 的原生运行。该用例通过只证明这个子集，不代表全部独立环境头文件及库要求已经完成。
 
 这些只是本轮有可执行用例的缺口。不能据此认为其他标准要求已经完成。还需扩大常量表达式和聚合对象访问、限定符传播、声明组合、合法内存序、标准属性位置、浮点环境、全部最低翻译容量和独立环境库要求的覆盖。
 

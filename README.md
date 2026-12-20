@@ -49,6 +49,9 @@ build/stage3 -lc program.c -o program
 
 ## 当前支持范围
 
+- 内置 string.h 的基础内存接口，提供 memcpy、memmove、memset、memcmp 和 memchr。原生独立可执行文件仅为存活引用且尚未定义的函数编译最小实现，使用 AtomCC 自身生成代码；程序提供的定义优先。memchr 的 C23 泛型宏保留返回值的常量性，参数只求值一次，底层函数可取址。ET_REL 和 -lc 模式保留外部引用，交给系统库或应用提供实现。stdlib.h 当前仅提供 size_t、NULL、退出状态常量和少量外部分配／终止函数声明，不提供分配器或完整 libc。全部 freestanding 库要求仍需继续核对。
+
+
 - 有符号和无符号的 `char`、`short`、`int`、`long` 与 `long long`，以及 `void`、`bool`、`_Bool`、指针和固定大小的多维数组。已验证整数提升、混合有符号性转换、无符号比较与运算、`U`／`L`／`LL` 字面量后缀。支持在文件作用域、块作用域及 `for` 初始化中用逗号分隔多个声明符，分别解析指针、数组和初值。支持简单 `typedef`、块作用域、`sizeof`、复合赋值和逗号表达式。控制流支持循环、嵌套 `switch`、`case`、`default`、函数作用域标签和 `goto`。支持 C23 中声明前或块末尾的标签，以及直接位于同一 `switch` 的 `case` 或 `default` 前的 `[[fallthrough]];`。
 - 支持有符号 `_BitInt(2..64)`、无符号 `unsigned _BitInt(1..64)` 及 `wb`、`uwb` 等字面量后缀。存储按 1、2、4、8 字节分档，`__BITINT_MAXWIDTH__` 为 64。暂不支持更宽整数。可用支持 C23 位精确整数的 GCC 运行 `python3 tests/bitint.py build/stage3`，对照两种优化模式下的运算结果。
 - 支持在普通局部变量、全局对象和成员声明开头使用 `alignas` 或 `_Alignas`，接受类型名和整数常量表达式，最大对齐为 16 字节。支持与 `auto` 推导组合。原生 ELF 和可重定位目标文件均保留数据对齐。
@@ -94,15 +97,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 253,840 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 390,783 |
-| AtomCC Stage 2，`-O0` | 654,472 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 93,416 |
+| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 257,936 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 393,407 |
+| AtomCC Stage 2，`-O0` | 660,264 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 94,080 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.2 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 91.9 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz
