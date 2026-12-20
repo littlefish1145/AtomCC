@@ -244,7 +244,8 @@ void write_elf(char *path) {
             if (global_value_defined(dg) && g_kind[dg] != GLOBAL_FUNCTION) {
                 long target = g_address[dg] >= bss_base ? g_address[dg] : g_address[dg] + data_bias;
                 long end = fix_site[i] + 4 + (fix_kind[i] == FIX_RIP_IMM8);
-                if (fix_kind[i] != FIX_INDEXED_OBJECT) target -= text_base + end;
+                if (fix_kind[i] == FIX_INDEXED_OBJECT) target += signed_word(fix_site[i]);
+                else target -= text_base + end;
                 put(code, fix_site[i], target, 4);
             }
         }

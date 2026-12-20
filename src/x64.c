@@ -139,26 +139,65 @@ long rip_object(void);
 void rip_operand(long opcode, long count, long symbol);
 void relocation(long kind, long symbol, long site);
 void scale_index(long reg, long size);
+void erase_code(long end);
 extern long fix_count;
 
-/* A scaled RAX index with a fixed frame or standalone executable base. */
-void indexed_operand(long opcode, long count, long shift, long symbol, long offset) {
+/* A displaced operand based on RAX or a SIB byte. A symbolic base uses
+ * a standalone executable's absolute disp32, with the field offset as addend. */
+void displaced_operand(long opcode, long count, long sib, long symbol, long offset) {
     bytes(opcode, count);
-    long short_disp = !symbol && offset >= -128 && offset <= 127;
-    byte(symbol ? 4 : short_disp ? 0x44 : 0x84);
-    byte(5 + 64 * shift);
+    long disp = 4;
+    long mod = 0;
+    if (!symbol) {
+        if (!offset && (sib & 7) != 5) disp = 0;
+        else if (offset >= -128 && offset <= 127) {
+            disp = 1;
+            mod = 0x40;
+        } else mod = 0x80;
+    }
+    byte(mod + (sib >= 0 ? 4 : 0));
+    if (sib >= 0) byte(sib);
     if (symbol) relocation(FIX_INDEXED_OBJECT, symbol, pc);
-    bytes(offset, short_disp ? 1 : 4);
+    bytes(offset, disp);
+}
+
+void displaced_address(long sib, long symbol, long offset) {
+    address_start = pc;
+    address_offset = offset;
+    displaced_operand(0x8d48, 2, sib, symbol, offset);
+    indexed_symbol = symbol;
+    pending_sib = 257 + sib;
 }
 
 void indexed_home(long size, long symbol, long offset) {
     long shift = size == 8 ? 3 : size == 4 ? 2 : size == 2;
     if (!shift) scale_index(0, size);
-    address_start = pc;
-    address_offset = offset;
-    indexed_operand(0x8d48, 2, shift, symbol, offset);
-    indexed_symbol = symbol;
-    pending_sib = 256 + shift;
+    displaced_address(5 + 64 * shift, symbol, offset);
+}
+
+void offset_address(long offset) {
+    if (!optimize) {
+        insn(0x0548);
+        bytes(offset, 4);
+    } else if (address_end == pc) {
+        offset += address_offset;
+        erase_code(address_start);
+        local_address(offset);
+    } else {
+        long sib = -1;
+        long symbol = 0;
+        if (pending_sib >= 256) {
+            sib = pending_sib - 257;
+            symbol = indexed_symbol;
+            offset += address_offset;
+            if (symbol) fix_count--;
+            pc = address_start;
+        } else if (pending_sib) {
+            sib = pending_sib;
+            pc -= sib == 1 ? 3 : 4;
+        }
+        displaced_address(sib, symbol, offset);
+    }
 }
 
 void load(long width, long uns) {
@@ -183,10 +222,10 @@ void load(long width, long uns) {
         return;
     }
     if (pending_sib >= 256) {
-        long shift = pending_sib - 256;
+        long sib = pending_sib - 257;
         if (indexed_symbol) fix_count--;
         pc = address_start;
-        indexed_operand(opcode, n, shift, indexed_symbol, address_offset);
+        displaced_operand(opcode, n, sib, indexed_symbol, address_offset);
     } else if (pending_sib) {
         /* Fold the address into the load before either register changes. */
         long sib = pending_sib;

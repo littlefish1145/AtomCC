@@ -360,23 +360,34 @@ reject 'sizeof requires a complete object type' "$work/bounds-left.c" "$work/bou
 cat >"$work/index-data.c" <<'SRC'
 volatile long indexed[4] = {1, 2, 3, 4};
 char indexed_bss[4];
+struct Padded { char pad[140]; struct { signed char value; } inner; };
+struct Padded indexed_structs[2] = {{.inner = {-7}}, {.inner = {-3}}};
 SRC
 cat >"$work/index-user.c" <<'SRC'
 extern volatile long indexed[];
 extern char indexed_bss[];
 struct Row { char a[3]; };
+struct Padded { char pad[140]; struct { signed char value; } inner; };
+extern struct Padded indexed_structs[2];
 long next_index(long *n) { return (*n)++; }
 int main(void) {
     struct Row rows[64] = {};
     int small[2] = {11, 22};
     long i = 1;
-    rows[next_index(&i)].a[2] = indexed[next_index(&i)];
+    long row = next_index(&i);
+    long col = next_index(&i);
+    rows[row].a[2] = indexed[col];
     indexed_bss[i] = rows[1].a[2];
     volatile long *p = &indexed[0];
     if (i != 3 || p[2] != 3 || indexed_bss[i] != 3 || small[1] != 22)
         return 1;
     if ((i == 3 ? small : (int *)0)[1] != 22 || 1[small] != 22)
         return 2;
+    struct Padded local[2] = {};
+    struct Padded *alias = indexed_structs;
+    local[i - 2].inner.value = indexed_structs[i - 2].inner.value;
+    if (local[i - 2].inner.value != -3 || alias[i - 3].inner.value != -7)
+        return 3;
     return 42;
 }
 SRC

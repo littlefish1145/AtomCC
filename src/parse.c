@@ -4603,19 +4603,7 @@ void member_access(long arrow) {
     if (!m) fail_frontend(DIAG_UNKNOWN_MEMBER);
     next();
     long offset = field_offset(base, m);
-    if (offset) {
-        if (optimize && address_end == pc) {
-            long frame_offset = address_offset + offset;
-            erase_code(address_start);
-            local_address(frame_offset);
-        } else if (offset <= 127 && optimize) {
-            insn(0xc08348);
-            byte(offset);
-        } else {
-            insn(0x0548);
-            bytes(offset, 4);
-        }
-    }
+    if (offset) offset_address(offset);
     long owner = member_owner[m];
     while (owner != base) {
         long parent = anonymous_parent[owner - TY_AGGREGATE];
