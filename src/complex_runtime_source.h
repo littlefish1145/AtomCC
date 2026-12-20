@@ -153,33 +153,33 @@ void __atom_div_d(double *a, double *b, double *z) {
   double rmin2 = 0x1p-52;
   double rmins = 0x1p52;
   double rmax2 = 0x1.fffffffffffffp970;
-  if (__atom_abs_d(br) < __atom_abs_d(bi)) {
-    if (__atom_abs_d(bi) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
-    if (__atom_abs_d(bi) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    else if (((__atom_abs_d(ar) < rmin) && (__atom_abs_d(ai) < rmax2) && (__atom_abs_d(bi) < rmax2)) || ((__atom_abs_d(ai) < rmin) && (__atom_abs_d(ar) < rmax2) && (__atom_abs_d(bi) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    ratio = br / bi;
-    den = (br * ratio) + bi;
-    if (__atom_abs_d(ratio) > rmin) {
-      qr = ((ar * ratio) + ai) / den;
-      qi = ((ai * ratio) - ar) / den;
-    } else {
-      qr = ((br * (ar / bi)) + ai) / den;
-      qi = ((br * (ai / bi)) - ar) / den;
-    }
-  } else {
-    if (__atom_abs_d(br) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
-    if (__atom_abs_d(br) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    else if (((__atom_abs_d(ar) < rmin) && (__atom_abs_d(ai) < rmax2) && (__atom_abs_d(br) < rmax2)) || ((__atom_abs_d(ai) < rmin) && (__atom_abs_d(ar) < rmax2) && (__atom_abs_d(br) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    ratio = bi / br;
-    den = (bi * ratio) + br;
-    if (__atom_abs_d(ratio) > rmin) {
-      qr = ((ai * ratio) + ar) / den;
-      qi = (ai - (ar * ratio)) / den;
-    } else {
-      qr = (ar + (bi * (ai / br))) / den;
-      qi = (ai - (bi * (ar / br))) / den;
-    }
+  int swap = __atom_abs_d(br) < __atom_abs_d(bi);
+  double lead = swap ? bi : br;
+  if (__atom_abs_d(lead) >= rb) {
+      ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2;
+      lead = swap ? bi : br;
   }
+  double magnitude = __atom_abs_d(lead);
+  if (magnitude < rmin2 ||
+      ((__atom_abs_d(ar) < rmin && __atom_abs_d(ai) < rmax2 && magnitude < rmax2) ||
+       (__atom_abs_d(ai) < rmin && __atom_abs_d(ar) < rmax2 && magnitude < rmax2))) {
+      ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins;
+      lead = swap ? bi : br;
+  }
+  double side = swap ? br : bi;
+  ratio = side / lead;
+  den = (side * ratio) + lead;
+  double x = swap ? ar : ai;
+  double y = swap ? ai : ar;
+  double xr, yi;
+  if (__atom_abs_d(ratio) > rmin) {
+      xr = x * ratio; yi = y * ratio;
+      qr = (xr + y) / den;
+  } else {
+      xr = side * (x / lead); yi = side * (y / lead);
+      qr = (swap ? xr + y : y + xr) / den;
+  }
+  qi = (swap ? yi - x : x - yi) / den;
   if (__atom_isnan_d(qr) && __atom_isnan_d(qi)) {
     if (br == 0.0 && bi == 0.0 && (!__atom_isnan_d(ar) || !__atom_isnan_d(ai))) {
       double sb = __atom_copysign_d(__atom_inf_d(), br);
@@ -204,33 +204,33 @@ void __atom_div_l(long double *a, long double *b, long double *z) {
   long double rmin2 = 0x1p-63L;
   long double rmins = 0x1p63L;
   long double rmax2 = 0x1.fffffffffffffffep16319L;
-  if (__atom_abs_l(br) < __atom_abs_l(bi)) {
-    if (__atom_abs_l(bi) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
-    if (__atom_abs_l(bi) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    else if (((__atom_abs_l(ar) < rmin) && (__atom_abs_l(ai) < rmax2) && (__atom_abs_l(bi) < rmax2)) || ((__atom_abs_l(ai) < rmin) && (__atom_abs_l(ar) < rmax2) && (__atom_abs_l(bi) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    ratio = br / bi;
-    den = (br * ratio) + bi;
-    if (__atom_abs_l(ratio) > rmin) {
-      qr = ((ar * ratio) + ai) / den;
-      qi = ((ai * ratio) - ar) / den;
-    } else {
-      qr = ((br * (ar / bi)) + ai) / den;
-      qi = ((br * (ai / bi)) - ar) / den;
-    }
-  } else {
-    if (__atom_abs_l(br) >= rb) { ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2; }
-    if (__atom_abs_l(br) < rmin2) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    else if (((__atom_abs_l(ar) < rmin) && (__atom_abs_l(ai) < rmax2) && (__atom_abs_l(br) < rmax2)) || ((__atom_abs_l(ai) < rmin) && (__atom_abs_l(ar) < rmax2) && (__atom_abs_l(br) < rmax2))) { ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins; }
-    ratio = bi / br;
-    den = (bi * ratio) + br;
-    if (__atom_abs_l(ratio) > rmin) {
-      qr = ((ai * ratio) + ar) / den;
-      qi = (ai - (ar * ratio)) / den;
-    } else {
-      qr = (ar + (bi * (ai / br))) / den;
-      qi = (ai - (bi * (ar / br))) / den;
-    }
+  int swap = __atom_abs_l(br) < __atom_abs_l(bi);
+  long double lead = swap ? bi : br;
+  if (__atom_abs_l(lead) >= rb) {
+      ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2;
+      lead = swap ? bi : br;
   }
+  long double magnitude = __atom_abs_l(lead);
+  if (magnitude < rmin2 ||
+      ((__atom_abs_l(ar) < rmin && __atom_abs_l(ai) < rmax2 && magnitude < rmax2) ||
+       (__atom_abs_l(ai) < rmin && __atom_abs_l(ar) < rmax2 && magnitude < rmax2))) {
+      ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins;
+      lead = swap ? bi : br;
+  }
+  long double side = swap ? br : bi;
+  ratio = side / lead;
+  den = (side * ratio) + lead;
+  long double x = swap ? ar : ai;
+  long double y = swap ? ai : ar;
+  long double xr, yi;
+  if (__atom_abs_l(ratio) > rmin) {
+      xr = x * ratio; yi = y * ratio;
+      qr = (xr + y) / den;
+  } else {
+      xr = side * (x / lead); yi = side * (y / lead);
+      qr = (swap ? xr + y : y + xr) / den;
+  }
+  qi = (swap ? yi - x : x - yi) / den;
   if (__atom_isnan_l(qr) && __atom_isnan_l(qi)) {
     if (br == 0.0L && bi == 0.0L && (!__atom_isnan_l(ar) || !__atom_isnan_l(ai))) {
       long double sb = __atom_copysign_l(__atom_inf_l(), br);
