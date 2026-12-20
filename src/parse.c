@@ -120,6 +120,7 @@ int member_len[16384];
 int member_type[16384];
 int member_offset[16384];
 char member_shift[16384];
+char member_align[16384];
 char member_bits[16384];
 int member_array[16384];
 int member_next[16384];
@@ -294,8 +295,8 @@ long compatible_type(long a, long b) {
     return scalar_base(a) == scalar_base(b);
 }
 
-/* Recursive cross-unit structures compare coinductively. Same-unit
- * tags retain their distinct identity even when their layouts match. */
+/* C23 permits compatible tagged definitions in one translation unit.
+ * Compare recursive pairs coinductively, retaining anonymous identity. */
 int matching_a[128];
 int matching_b[128];
 long matching_depth;
@@ -303,9 +304,11 @@ long matching_depth;
 long compatible_aggregate(long a, long b) {
     long x = a - TY_AGGREGATE;
     long y = b - TY_AGGREGATE;
-    if (aggregate_unit[x] == aggregate_unit[y] || aggregate_union[x] != aggregate_union[y] ||
+    long local_pair = aggregate_unit[x] == aggregate_unit[y];
+    if ((local_pair && !aggregate_name_len[x]) || aggregate_union[x] != aggregate_union[y] ||
         !same(aggregate_name[x], aggregate_name_len[x], aggregate_name[y], aggregate_name_len[y])) return 0;
-    if (!aggregate_size[x] || !aggregate_size[y]) return 1;
+    if (!aggregate_size[x] || !aggregate_size[y]) return !local_pair;
+    if (aggregate_size[x] != aggregate_size[y] || aggregate_align[x] != aggregate_align[y]) return 0;
     long i = 0;
     while (i < matching_depth) {
         if (matching_a[i] == a && matching_b[i] == b) return 1;
@@ -318,54 +321,55 @@ long compatible_aggregate(long a, long b) {
     long m = aggregate_first[x];
     long n = aggregate_first[y];
     long valid = 1;
-    long count_a = 0;
-    long count_b = 0;
+    long count = 0;
     while (m) {
-        if (aggregate_union[x]) {
+        if (!local_pair && aggregate_union[x]) {
             n = aggregate_first[y];
             while (n && !same(member_name[m], member_len[m], member_name[n], member_len[n]))
                 n = member_next[n];
         }
         if (!n || !same(member_name[m], member_len[m], member_name[n], member_len[n]) ||
             member_array[m] != member_array[n] || member_bits[m] != member_bits[n] ||
+            member_offset[m] != member_offset[n] || member_shift[m] != member_shift[n] ||
+            member_align[m] != member_align[n] ||
             !compatible_type(member_type[m], member_type[n])) {
             valid = 0;
             break;
         }
-        count_a = count_a + 1;
+        count = count + 1;
         m = member_next[m];
         n = member_next[n];
     }
     n = aggregate_first[y];
     while (n) {
-        count_b = count_b + 1;
+        count = count - 1;
         n = member_next[n];
     }
     matching_depth = matching_depth - 1;
-    return valid && count_a == count_b;
+    return valid && !count;
 }
 
 long compatible_enum(long a, long b) {
-    if (enum_unit[a] == enum_unit[b] || enum_underlying[a] != enum_underlying[b] ||
+    if ((enum_unit[a] == enum_unit[b] && !enum_name_len[a]) ||
+        enum_underlying[a] != enum_underlying[b] || enum_fixed[a] != enum_fixed[b] ||
         !same(enum_name[a], enum_name_len[a], enum_name[b], enum_name_len[b])) return 0;
-    if (!enum_defined[a] || !enum_defined[b]) return 1;
+    if (!enum_defined[a] || !enum_defined[b]) return enum_unit[a] != enum_unit[b];
     long x = enum_first[a];
-    long total_a = 0;
-    long total_b = 0;
+    long total = 0;
     while (x) {
         long y = enum_first[b];
         while (y && (!same(enumerator_name[x], enumerator_len[x], enumerator_name[y], enumerator_len[y]) ||
                      enumerator_value[x] != enumerator_value[y])) y = enumerator_next[y];
         if (!y) return 0;
-        total_a = total_a + 1;
+        total = total + 1;
         x = enumerator_next[x];
     }
     x = enum_first[b];
     while (x) {
-        total_b = total_b + 1;
+        total = total - 1;
         x = enumerator_next[x];
     }
-    return total_a == total_b;
+    return !total;
 }
 
 long variable_array(long t) {
@@ -4416,7 +4420,7 @@ long conditional_type(long a, long b, long null_a, long null_b) {
     if (a >= TY_POINTER && b >= TY_POINTER) return pointer_common(a, b);
     if (aggregate(a) || aggregate(b) || a >= TY_POINTER || b >= TY_POINTER ||
         a == TY_NULL || b == TY_NULL || !width(a) || !width(b)) {
-        if (a != b) fail("incompatible conditional operands");
+        if (!compatible_type(a, b)) fail("incompatible conditional operands");
         return a;
     }
     if (decimal_type(a) || decimal_type(b)) {
@@ -5213,12 +5217,15 @@ long aggregate_specifier(long is_union) {
     long tag = 0;
     if (n) tag = lookup_tag(p, n);
     if ((definition || token == ';') && tag < tag_base) tag = 0;
-    long t;
+    long t = 0;
+    long previous = 0;
     if (tag) {
         t = tag_type[tag];
         if (!aggregate(t) || aggregate_union[t - TY_AGGREGATE] != is_union)
             fail("conflicting struct or union tag");
-    } else {
+        if (definition && aggregate_size[t - TY_AGGREGATE]) previous = t;
+    }
+    if (!tag || previous) {
         if (next_aggregate >= TY_FUNCTION) fail("aggregate type capacity exceeded");
         t = next_aggregate;
         next_aggregate = next_aggregate + 1;
@@ -5226,7 +5233,8 @@ long aggregate_specifier(long is_union) {
         aggregate_unit[t - TY_AGGREGATE] = input_unit;
         aggregate_name[t - TY_AGGREGATE] = p;
         aggregate_name_len[t - TY_AGGREGATE] = n;
-        if (n) {
+        if (previous) tag_type[tag] = t;
+        else if (n) {
             if (tag_count >= 4095) fail("tag capacity exceeded");
             tag_count = tag_count + 1;
             tag_name[tag_count] = p;
@@ -5318,6 +5326,7 @@ long aggregate_specifier(long is_union) {
                 field_size = 0;
             } else count = declarator_count;
             long field_align = object_alignment(field, requested, count);
+            member_align[m] = field_align;
             member_array[m] = count;
             if (count > 0) field_size = field_size * count;
             if (field_align > align) align = field_align;
@@ -5344,11 +5353,23 @@ long aggregate_specifier(long is_union) {
     if (!last) fail("struct or union requires a member");
     aggregate_size[index] = (size + align - 1) & -align;
     aggregate_align[index] = align;
+    if (previous) {
+        if (!compatible_type(previous, t)) fail("incompatible struct or union redefinition");
+        tag_type[tag] = previous;
+        t = previous;
+    }
     ascend();
     return t;
 }
 
-void enumerator(long p, long n, long owner, long member, long value) {
+void enumerator(long p, long n, long owner, long member, long value, long repeated) {
+    if (repeated) {
+        long i = enum_first[owner];
+        while (i) {
+            if (same(p, n, enumerator_name[i], enumerator_len[i])) fail("duplicate enumerator name");
+            i = enumerator_next[i];
+        }
+    }
     if (enumerator_count == 16383) fail("enumerator capacity exceeded");
     enumerator_count = enumerator_count + 1;
     enumerator_name[enumerator_count] = p;
@@ -5356,6 +5377,7 @@ void enumerator(long p, long n, long owner, long member, long value) {
     enumerator_value[enumerator_count] = value;
     enumerator_next[enumerator_count] = enum_first[owner];
     enum_first[owner] = enumerator_count;
+    if (repeated) return;
     if (tag_base) {
         long l = add_local(p, n, member, -2);
         l_offset[l] = owner;
@@ -5401,9 +5423,15 @@ long enum_specifier(void) {
             fail("enum definition must repeat its fixed underlying type");
     }
     if (!accept('{')) return owner;
-    if (enum_defined[owner]) fail("duplicate enum definition");
+    long previous = 0;
+    if (enum_defined[owner]) {
+        if (enum_defined[owner] == 2) fail("duplicate enum definition");
+        previous = owner;
+        owner = new_enum(p, 0, base);
+        enum_name_len[owner] = n;
+    }
     if (token == '}') fail("enum definition requires an enumerator");
-    enum_defined[owner] = 1;
+    enum_defined[owner] = 2;
 
     long first_local = local_count + 1;
     long first_global = globals + 1;
@@ -5441,7 +5469,7 @@ long enum_specifier(void) {
                 else member = TY_LONG;
             }
         }
-        enumerator(member_name_pos, member_name_len, owner, member, value);
+        enumerator(member_name_pos, member_name_len, owner, member, value, previous);
         if (!unsigned_type(source_type) && value < 0) {
             negative = 1;
             if (value < minimum) minimum = value;
@@ -5452,15 +5480,17 @@ long enum_specifier(void) {
         else source_type = member;
     } while (accept(',') && token != '}');
     expect('}');
-    if (base) return owner;
-    if (negative) {
+    enum_defined[owner] = 1;
+    if (!base && negative) {
         if (maximum > 9223372036854775807ul) fail("enum has no representable underlying type");
         if (minimum >= -2147483648 && maximum <= 2147483647ul) enum_underlying[owner] = TY_INT;
         else enum_underlying[owner] = TY_LONG;
-    } else if (maximum <= 0xfffffffful) {
+    } else if (!base && maximum <= 0xfffffffful) {
         enum_underlying[owner] = TY_UINT;
-    } else {
-        enum_underlying[owner] = TY_ULONG;
+    } else if (!base) enum_underlying[owner] = TY_ULONG;
+    if (previous) {
+        if (!compatible_enum(previous, owner)) fail("duplicate enum definition is incompatible");
+        return previous;
     }
     if (!fits_int) {
         while (first_local <= local_count) {
@@ -6039,6 +6069,12 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
     if (variable_array(plain(t) % TY_POINTER) && (alias || declarator_count >= 0)) enter_vla(0);
     if (alias) {
+        long old = local(p, n);
+        if (old > scope_start) {
+            if (l_array[old] != -1 || l_type[old] != t || variable_array(plain(t) % TY_POINTER))
+                fail("conflicting typedef declaration");
+            return;
+        }
         add_local(p, n, t, -1);
         return;
     }
@@ -6800,7 +6836,7 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     }
     g_attributes[g] = g_attributes[g] | flags;
     if (alias) {
-        if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
+        if (previous && (g_kind[g] != GLOBAL_TYPEDEF || g_type[g] != t)) fail("conflicting typedef declaration");
         g_kind[g] = GLOBAL_TYPEDEF;
         return 0;
     }

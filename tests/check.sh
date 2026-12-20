@@ -135,6 +135,61 @@ reject 'undeclared object' "$work/types-left.c" "$work/type-leak.c"
 echo 'Local x; int main(void) { return 0; }' >"$work/type-leak.c"
 reject 'expected a supported type' "$work/types-left.c" "$work/type-leak.c"
 
+# C23 allows compatible definitions of a named type in the same scope.
+cat > "$work/repeated-tags.c" <<'SRC'
+struct Node { struct Node *next; int x; };
+typedef struct Node Node;
+struct Node { struct Node *next; int x; };
+union Box { long l; int i; };
+union Box { long l; int i; };
+enum E { A=20, B=A+2 };
+enum E { B=22, A=20 };
+enum F : unsigned char { C=42 };
+enum F : unsigned char { C=42 };
+int get(Node a) {
+ typedef int Value;
+ typedef int Value;
+ typedef int (*Callback)(Value);
+ typedef int (*Callback)(int);
+ struct Node { struct Node *next; int x; };
+ struct Node b = a;
+ Node *p = &b;
+ enum E {A=20,B=22};
+ enum E {B=22,A=20};
+ return (a.x ? *p : b).x + B;
+}
+int main(void) { Node a = {0,A}; return get(a); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/repeated-tags.c" -o "$work/repeated-tags"
+    status_is 42 "$work/repeated-tags"
+done
+for source in \
+    'struct T { int x; }; struct T { int y; };' \
+    'struct T { int x; }; struct T { const int x; };' \
+    'struct T { int a[2]; }; struct T { int a[3]; };' \
+    'struct T { unsigned x:2; }; struct T { unsigned x:3; };' \
+    'struct T { int x; long y; }; struct T { alignas(8) int x; long y; };' \
+    'struct T { struct T *p; int x; }; struct T { struct T *p; long x; };' \
+    'union T { int x; long y; }; union T { long y; int x; };'
+do
+    echo "$source" > "$work/broken.c"
+    reject 'incompatible struct or union redefinition' "$work/broken.c"
+done
+echo 'enum E { A=1, B=2 }; enum E { A=1, B=3 };' > "$work/broken.c"
+reject 'duplicate enum definition' "$work/broken.c"
+echo 'enum E { A=1, B=1 }; enum E { A=1, A=1 };' > "$work/broken.c"
+reject 'duplicate enumerator name' "$work/broken.c"
+echo 'int main(void){ struct {int x;} a; struct {int x;} b; a=b; }' > "$work/broken.c"
+reject 'incompatible aggregate assignment' "$work/broken.c"
+
+echo 'typedef int Row[]; typedef int Row[3];' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+echo 'typedef enum E : unsigned { A } E; typedef unsigned E;' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+echo 'int f(int n){typedef int V[n]; typedef V V; return 0;}' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+
 cat >"$work/tag-left.c" <<'SRC'
 struct Node { struct Node *next; int value; };
 struct Local { int value; };
