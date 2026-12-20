@@ -242,6 +242,7 @@ void call_signature(long symbol, long system_call, long signature) {
     long argc = 0;
     long staged = 0;
     long has_aggregate = 0;
+    long register_last = 0;
     if (token != ')') {
         do {
             if (argc == MAX_ARGS) fail("too many arguments");
@@ -270,13 +271,27 @@ void call_signature(long symbol, long system_call, long signature) {
                 }
             }
             long words = 1;
+            long cls = fp_class(t);
             if (aggregate(t) || t == TY_EXT || complex_type(t) || decimal_type(t)) {
                 has_aggregate = 1;
                 words = arg_words(t);
                 stage_object(width(t), words);
+            } else if (optimize && symbol && argc < 4 && token == ')' &&
+                       !cls && !has_aggregate && !aggregate(signature_result[signature]) &&
+                       (value_modrm || (constant_end == pc && !constant_value))) {
+                /* No later argument can clobber this register. Earlier
+                 * arguments are still in their existing stack slots. */
+                long reg = arg_reg(argc);
+                if (value_modrm) code[value_modrm] |= reg * 8;
+                else {
+                    erase_code(constant_start);
+                    insn(0xc031 + reg * 0x900);
+                }
+                words = 0;
+                register_last = 1;
             } else stage_scalar();
-            args[argc].fp = fp_class(t);
-            if (args[argc].fp) has_aggregate = 1;
+            args[argc].fp = cls;
+            if (cls) has_aggregate = 1;
             args[argc].align = alignment(t);
             args[argc].words = words;
             args[argc].bytes = (int)width(t);
@@ -312,7 +327,7 @@ void call_signature(long symbol, long system_call, long signature) {
     }
     xmm_count = 0;
     if (!has_aggregate && argc <= 6 && !hidden && !indirect) {
-        long i = argc;
+        long i = argc - register_last;
         while (i) {
             i = i - 1;
             pop_argument(i);

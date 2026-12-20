@@ -466,6 +466,35 @@ SRC
 "$compiler" -Oz "$work/call-table-callee.c" "$work/call-table-main.c" -o "$work/call-table"
 status_is 42 "$work/call-table"
 
+cat >"$work/register-tail-argument.c" <<'SRC'
+#include <stdarg.h>
+struct Pair { long a, b; };
+volatile struct Pair values[2] = {{1, 2}, {3, 4}};
+long checks;
+long change(void) { values[1].b = 9; return ++checks; }
+long combine(long a, long b, long c, long d) { return a + 2*b + 3*c + 4*d; }
+long take(volatile long *p) { return *p; }
+long variadic(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    long value = va_arg(ap, long);
+    va_end(ap);
+    return n + value;
+}
+int main(void) {
+    long i = 1;
+    long slots[2] = {7, 8};
+    if (combine(change(), 2, 3, values[i].b) != 50) return 1;
+    if (take(&values[i].b) != 9 || checks != 1) return 2;
+    if (variadic(4, slots[i]) != 12 || combine(1, 2, 3, 0) != 14) return 3;
+    return 42;
+}
+SRC
+for opt in -O0 -Oz; do
+    "$compiler" "$opt" "$work/register-tail-argument.c" -o "$work/register-tail-argument"
+    status_is 42 "$work/register-tail-argument"
+done
+
 echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"

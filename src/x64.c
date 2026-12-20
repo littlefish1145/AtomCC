@@ -19,6 +19,7 @@ long last_join;
 long pending_cc;
 long pending_sib;
 long indexed_symbol;
+long value_modrm;
 long direct_load; /* Positive width for a frame load, negative for RIP-relative. */
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
@@ -32,7 +33,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = pending_sib = direct_load = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -123,6 +124,7 @@ void local_address(long offset) {
     address_offset = offset;
     frame_operand(0x8d48, 2, offset);
     address_end = pc;
+    value_modrm = address_start + 2;
 }
 
 void push(void) {
@@ -155,10 +157,12 @@ void displaced_operand(long opcode, long count, long sib, long symbol, long offs
             mod = 0x40;
         } else mod = 0x80;
     }
+    long operand = pc;
     byte(mod + (sib >= 0 ? 4 : 0));
     if (sib >= 0) byte(sib);
     if (symbol) relocation(FIX_INDEXED_OBJECT, symbol, pc);
     bytes(offset, disp);
+    value_modrm = operand;
 }
 
 void displaced_address(long sib, long symbol, long offset) {
@@ -233,10 +237,12 @@ void load(long width, long uns) {
         bytes(opcode, n);
         byte(4);
         byte(sib);
+        value_modrm = pc - 2;
     } else if (optimize && address_end == pc) {
         pc = address_start;
         frame_operand(opcode, n, address_offset);
         direct_load = width >= 4 ? width : 0;
+        value_modrm = address_start + n;
     } else {
         long symbol = rip_object();
         if (symbol) {
@@ -245,10 +251,12 @@ void load(long width, long uns) {
             address_offset = symbol;
             rip_operand(opcode, n, symbol);
             direct_load = width >= 4 ? -width : 0;
+            value_modrm = pc - 5;
             return;
         }
         bytes(opcode, n);
         byte(0);
+        value_modrm = pc - 1;
     }
 }
 
@@ -309,7 +317,7 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = pending_sib = direct_load = 0;
+        pending_cc = pending_sib = direct_load = value_modrm = 0;
     }
     put(code, at, target - at - 4, 4);
 }
@@ -414,6 +422,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = direct_load = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = 0;
     constant_end = 0;
 }

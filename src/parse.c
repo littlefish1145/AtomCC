@@ -680,7 +680,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = direct_load = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];
@@ -2920,6 +2920,7 @@ void object_address(long symbol, long address) {
             long site = pc;
             bytes(0, 4);
             relocation(26, symbol, site);
+            value_modrm = site - 1;
             return;
         }
         if (optimize && address >= data_base && address < bss_base) {
@@ -2936,6 +2937,7 @@ void object_address(long symbol, long address) {
     long site = pc;
     bytes(0, 4);
     relocation(2, symbol, site);
+    value_modrm = site - 1;
 }
 
 void call(long symbol, long system_call, long signature);
