@@ -4677,7 +4677,14 @@ void postfix(void) {
         next();
         rvalue();
         long left = result;
-        push();
+        long frame_base = optimize && left >= TY_POINTER && address_end == pc;
+        long offset = address_offset;
+        long symbol = !frame_base && left >= TY_POINTER && !object_mode &&
+                      last_join <= pc - 7 ? rip_object() : 0;
+        if (frame_base) erase_code(address_start);
+        else if (symbol) erase_code(pc - 7);
+        else push();
+        long index_start = pc;
         expression_list();
         rvalue();
         expect(']');
@@ -4688,9 +4695,21 @@ void postfix(void) {
         if (!width(index) || floating(index) || complex_type(index) || decimal_type(index) ||
             index >= TY_POINTER || aggregate(index) || index == TY_NULL)
             fail_frontend(DIAG_SUBSCRIPT_REQUIRES_INTEGER_INDEX);
-        pop(0x59);
-        if (reverse) insn(0x9148);
-        index_object(stride(t));
+        long size = stride(t);
+        if (frame_base && size > 0 && size <= 2147483647 &&
+            constant_end == pc && constant_start == index_start &&
+            constant_value >= -1048576 && constant_value <= 1048576 &&
+            constant_value * size + offset == (int)(constant_value * size + offset)) {
+            long displacement = constant_value * size + offset;
+            erase_code(index_start);
+            local_address(displacement);
+        } else if (frame_base || symbol) {
+            indexed_home(size, symbol, frame_base ? offset : 0);
+        } else {
+            pop(0x59);
+            if (reverse) insn(0x9148);
+            index_object(size);
+        }
         indirect(t);
     }
     while (token == INC || token == DEC) {

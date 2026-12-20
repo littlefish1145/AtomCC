@@ -49,5 +49,6 @@
 #define TY_QUAL 16384
 #define TY_POINTER 32768
 #define MAX_ARGS 127
+#define FIX_INDEXED_OBJECT 29
 
 #endif

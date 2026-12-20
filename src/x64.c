@@ -18,6 +18,7 @@ long last_return_end;
 long last_join;
 long pending_cc;
 long pending_sib;
+long indexed_symbol;
 long frame_load;
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
@@ -136,6 +137,29 @@ void pop(long opcode) {
 
 long rip_object(void);
 void rip_operand(long opcode, long count, long symbol);
+void relocation(long kind, long symbol, long site);
+void scale_index(long reg, long size);
+extern long fix_count;
+
+/* A scaled RAX index with a fixed frame or standalone executable base. */
+void indexed_operand(long opcode, long count, long shift, long symbol, long offset) {
+    bytes(opcode, count);
+    long short_disp = !symbol && offset >= -128 && offset <= 127;
+    byte(symbol ? 4 : short_disp ? 0x44 : 0x84);
+    byte(5 + 64 * shift);
+    if (symbol) relocation(FIX_INDEXED_OBJECT, symbol, pc);
+    bytes(offset, short_disp ? 1 : 4);
+}
+
+void indexed_home(long size, long symbol, long offset) {
+    long shift = size == 8 ? 3 : size == 4 ? 2 : size == 2;
+    if (!shift) scale_index(0, size);
+    address_start = pc;
+    address_offset = offset;
+    indexed_operand(0x8d48, 2, shift, symbol, offset);
+    indexed_symbol = symbol;
+    pending_sib = 256 + shift;
+}
 
 void load(long width, long uns) {
     long opcode;
@@ -158,7 +182,12 @@ void load(long width, long uns) {
         fail("cannot read void");
         return;
     }
-    if (pending_sib) {
+    if (pending_sib >= 256) {
+        long shift = pending_sib - 256;
+        if (indexed_symbol) fix_count--;
+        pc = address_start;
+        indexed_operand(opcode, n, shift, indexed_symbol, address_offset);
+    } else if (pending_sib) {
         /* Fold the address into the load before either register changes. */
         long sib = pending_sib;
         pc = pc - (sib == 1 ? 3 : 4);

@@ -356,6 +356,41 @@ reject 'too many arguments' "$work/broken.c"
 echo 'int sizes[3] = {40,2,0};' >"$work/bounds-left.c"
 echo 'extern int sizes[]; int main(void){return sizeof sizes;}' >"$work/bounds-right.c"
 reject 'sizeof requires a complete object type' "$work/bounds-left.c" "$work/bounds-right.c"
+
+cat >"$work/index-data.c" <<'SRC'
+volatile long indexed[4] = {1, 2, 3, 4};
+char indexed_bss[4];
+SRC
+cat >"$work/index-user.c" <<'SRC'
+extern volatile long indexed[];
+extern char indexed_bss[];
+struct Row { char a[3]; };
+long next_index(long *n) { return (*n)++; }
+int main(void) {
+    struct Row rows[64] = {};
+    int small[2] = {11, 22};
+    long i = 1;
+    rows[next_index(&i)].a[2] = indexed[next_index(&i)];
+    indexed_bss[i] = rows[1].a[2];
+    volatile long *p = &indexed[0];
+    if (i != 3 || p[2] != 3 || indexed_bss[i] != 3 || small[1] != 22)
+        return 1;
+    if ((i == 3 ? small : (int *)0)[1] != 22 || 1[small] != 22)
+        return 2;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/index-data.c" "$work/index-user.c" -o "$work/index"
+    status_is 42 "$work/index"
+done
+"$compiler" -Oz -lc "$work/index-data.c" "$work/index-user.c" -o "$work/index"
+status_is 42 "$work/index"
+"$compiler" -Oz -c "$work/index-data.c" -o "$work/index-data.o"
+"$compiler" -Oz -c "$work/index-user.c" -o "$work/index-user.o"
+cc "$work/index-data.o" "$work/index-user.o" -o "$work/index"
+status_is 42 "$work/index"
+
 echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
