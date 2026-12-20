@@ -136,11 +136,11 @@ void change_stack(long amount) {
         amount = -amount;
     }
     if (amount <= 127) {
-        bytes(0x8348, 2);
+        insn(0x8348);
         byte(opcode);
         byte(amount);
     } else {
-        bytes(0x8148, 2);
+        insn(0x8148);
         byte(opcode);
         bytes(amount, 4);
     }
@@ -191,8 +191,8 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
 
 void stage_object(long size, long words) {
     if (optimize && (size == 8 || size == 16)) {
-        if (size == 16) bytes(0x0870ff, 3);
-        bytes(0x30ff, 2);
+        if (size == 16) insn(0x0870ff);
+        insn(0x30ff);
         depth = depth + words;
         return;
     }
@@ -202,11 +202,11 @@ void stage_object(long size, long words) {
         return;
     }
     change_stack(words * 8);
-    bytes(0xc68948, 3);
-    bytes(0xe78948, 3);
+    insn(0xc68948);
+    insn(0xe78948);
     byte(0xb9);
     bytes(size, 4);
-    bytes(0xa4f3, 2);
+    insn(0xa4f3);
     depth = depth + words;
 }
 
@@ -292,7 +292,7 @@ void call_signature(long symbol, long system_call, long signature) {
         pop(0x5e);
         pop(0x5f);
         pop(0x58);
-        bytes(0x050f, 2);
+        insn(0x050f);
         result = TY_LONG;
         return;
     }
@@ -333,7 +333,7 @@ void call_signature(long symbol, long system_call, long signature) {
                 abi_mem(0x8d, 7, 8, 1, args[i].stack * 8);
                 byte(0xb9);
                 bytes(args[i].words, 4);
-                bytes(0xa548f3, 3);
+                insn(0xa548f3);
             }
             i = i + 1;
         }
@@ -367,7 +367,7 @@ void call_signature(long symbol, long system_call, long signature) {
     if (variadic) immediate(xmm_count);
     if (indirect) {
         abi_mem(0x8b, 11, 8, 1, (out + staged) * 8);
-        bytes(0xd3ff41, 3);
+        insn(0xd3ff41);
     } else relocation(4, symbol, jump(0xe8));
     change_stack(-(out + staged + indirect) * 8);
     depth = depth - staged - indirect;
@@ -515,7 +515,7 @@ void save_parameters(long g) {
                 abi_mem(0x8d, 7, 8, 0, offset);
                 byte(0xb9);
                 bytes(width(t), 4);
-                bytes(0xa4f3, 2);
+                insn(0xa4f3);
             } else {
                 abi_mem(0x8b, 0, 8, 0, from);
                 long opcode = 0x89;
@@ -560,7 +560,7 @@ void finish_return(void) {
         abi_mem(0x8b, 1, 8, 0, return_slot);
         copy_object(size);
     } else if (direct_return_size(size)) {
-        if (size == 16) bytes(0x08508b48, 4);
+        if (size == 16) insn(0x08508b48);
         if (size == 16) load(8, 1);
         else load(size, 1);
     } else {
@@ -584,17 +584,17 @@ void va_mixed(long t) {
     long registers = arg_words(t) - (fp_class(t) >= 16);
     long ng = registers - nf;
     long tmp = reserve_frame(TY_LONG, arg_words(t));
-    bytes(0xc18948, 3);
+    insn(0xc18948);
     long gp_overflow = 0;
     if (ng) {
-        bytes(0x018b, 2);
+        insn(0x018b);
         byte(0x3d);
         bytes(48 - ng * 8, 4);
         gp_overflow = jump(0x870f);
     }
     long fp_overflow = 0;
     if (nf) {
-        bytes(0x04418b, 3);
+        insn(0x04418b);
         byte(0x3d);
         bytes(176 - nf * 16, 4);
         fp_overflow = jump(0x870f);
@@ -602,26 +602,26 @@ void va_mixed(long t) {
     long j = 0;
     while (j < registers) {
         long sse = mask & (1 << j);
-        if (sse) bytes(0x04418b, 3);
-        else bytes(0x018b, 2);
-        bytes(0x10410348, 4);
-        bytes(0x108b48, 3);
+        if (sse) insn(0x04418b);
+        else insn(0x018b);
+        insn(0x10410348);
+        insn(0x108b48);
         abi_mem(0x89, 2, 8, 0, tmp + j * 8);
-        if (sse) bytes(0x10044183, 4);
-        else bytes(0x080183, 3);
+        if (sse) insn(0x10044183);
+        else insn(0x080183);
         j = j + 1;
     }
     local_address(tmp);
     long done = jump(0xe9);
     if (gp_overflow) patch(gp_overflow, pc);
     if (fp_overflow) patch(fp_overflow, pc);
-    bytes(0x08418b48, 4);
+    insn(0x08418b48);
     if (alignment(t) > 8) {
-        bytes(0x0fc08348, 4);
-        bytes(0xf0e08348, 4);
-        bytes(0x08418948, 4);
+        insn(0x0fc08348);
+        insn(0xf0e08348);
+        insn(0x08418948);
     }
-    bytes(0x08418148, 4);
+    insn(0x08418148);
     bytes(arg_words(t) * 8, 4);
     copy_rax_to_frame(width(t), tmp);
     patch(done, pc);
@@ -634,15 +634,15 @@ void va_builtin(long op) {
     long t = TY_VOID;
     if (!op) {
         if (!active_function || !va_save) fail("va_start requires a variadic function");
-        bytes(0xc18948, 3);
-        bytes(0x01c7, 2);
+        insn(0xc18948);
+        insn(0x01c7);
         bytes(va_gp, 4);
-        bytes(0x0441c7, 3);
+        insn(0x0441c7);
         bytes(va_fp, 4);
         local_address(va_stack);
-        bytes(0x08418948, 4);
+        insn(0x08418948);
         local_address(va_save);
-        bytes(0x10418948, 4);
+        insn(0x10418948);
         if (accept(',')) {
             long mark[16];
             mark_output(mark);
@@ -664,50 +664,50 @@ void va_builtin(long op) {
             if (aggregate(t) && fp_class(t) >= 8 && fp_class(t) != 12) {
                 va_mixed(t);
             } else if (decimal_type(t) || (aggregate(t) && fp_class(t) == 12)) {
-                bytes(0xc18948, 3);
+                insn(0xc18948);
                 long tmp = reserve_frame(t, 0);
-                bytes(0x04418b, 3);
+                insn(0x04418b);
                 byte(0x3d);
                 bytes(160, 4);
                 long overflow = jump(0x870f);
-                bytes(0x10044183, 4);
-                bytes(0x10410348, 4);
+                insn(0x10044183);
+                insn(0x10410348);
                 copy_rax_to_frame(width(t), tmp);
                 long done_dec = jump(0xe9);
                 patch(overflow, pc);
-                bytes(0x08418b48, 4);
+                insn(0x08418b48);
                 if (alignment(t) > 8) {
-                    bytes(0x0fc08348, 4);
-                    bytes(0xf0e08348, 4);
-                    bytes(0x08418948, 4);
+                    insn(0x0fc08348);
+                    insn(0xf0e08348);
+                    insn(0x08418948);
                 }
-                bytes(0x08418148, 4);
+                insn(0x08418148);
                 bytes(size, 4);
                 copy_rax_to_frame(width(t), tmp);
                 patch(done_dec, pc);
             } else if (complex_type(t)) {
                 long cls = fp_class(t);
-                bytes(0xc18948, 3);
+                insn(0xc18948);
                 long tmp = reserve_frame(t, 0);
                 long ptr = reserve_frame(TY_LONG, 0);
                 if (cls == 3 || cls == 4) {
                     long maxoffset = cls == 4 ? 144 : 160;
-                    bytes(0x04418b, 3);
+                    insn(0x04418b);
                     byte(0x3d);
                     bytes(maxoffset, 4);
                     long overflow = jump(0x870f);
-                    if (cls == 3) bytes(0x10044183, 4);
+                    if (cls == 3) insn(0x10044183);
                     else {
-                        bytes(0x044181, 3);
+                        insn(0x044181);
                         bytes(32, 4);
                     }
-                    bytes(0x10410348, 4);
+                    insn(0x10410348);
                     store_at(8, 1, ptr);
                     frame_operand(0x8b48, 2, ptr);
                     copy_rax_to_frame(8, tmp);
                     if (cls == 4) {
                         frame_operand(0x8b48, 2, ptr);
-                        bytes(0x0548, 2);
+                        insn(0x0548);
                         bytes(16, 4);
                         copy_rax_to_frame(8, tmp + 8);
                     }
@@ -715,45 +715,45 @@ void va_builtin(long op) {
                     done = jump(0xe9);
                     patch(overflow, pc);
                 }
-                bytes(0x08418b48, 4);
+                insn(0x08418b48);
                 if (alignment(t) > 8) {
-                    bytes(0x0fc08348, 4);
-                    bytes(0xf0e08348, 4);
-                    bytes(0x08418948, 4);
+                    insn(0x0fc08348);
+                    insn(0xf0e08348);
+                    insn(0x08418948);
                 }
-                bytes(0x08418148, 4);
+                insn(0x08418148);
                 bytes(size, 4);
                 copy_rax_to_frame(width(t), tmp);
                 if (done) patch(done, pc);
             } else {
-                bytes(0xc18948, 3);
+                insn(0xc18948);
                 if (size <= 16 && fp_class(t) != 2 && fp_class(t) != 7) {
                     if (floating(t)) {
-                        bytes(0x04418b, 3);
+                        insn(0x04418b);
                         byte(0x3d);
                         bytes(160, 4);
                     } else {
-                        bytes(0x018b, 2);
-                        bytes(0xf883, 2);
+                        insn(0x018b);
+                        insn(0xf883);
                         byte(48 - size);
                     }
                     long overflow = jump(0x870f);
-                    if (floating(t)) bytes(0x10044183, 4);
+                    if (floating(t)) insn(0x10044183);
                     else {
-                        bytes(0x0183, 2);
+                        insn(0x0183);
                         byte(size);
                     }
-                    bytes(0x10410348, 4);
+                    insn(0x10410348);
                     done = jump(0xe9);
                     patch(overflow, pc);
                 }
-                bytes(0x08418b48, 4);
+                insn(0x08418b48);
                 if (alignment(t) > 8) {
-                    bytes(0x0fc08348, 4);
-                    bytes(0xf0e08348, 4);
-                    bytes(0x08418948, 4);
+                    insn(0x0fc08348);
+                    insn(0xf0e08348);
+                    insn(0x08418948);
                 }
-                bytes(0x08418148, 4);
+                insn(0x08418148);
                 bytes(size, 4);
                 if (done) patch(done, pc);
                 if (!aggregate(t)) load_type(t);

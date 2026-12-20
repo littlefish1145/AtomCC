@@ -39,17 +39,17 @@ void lower_binary(long op, long lhs, long rhs) {
     if (bitint(result) && uns && op != SHL && op != SHR && lhs != rhs) {
         if (rhs != result) normalize_type(result);
         if (lhs != result) {
-            bytes(0x9148, 2);
+            insn(0x9148);
             normalize_type(result);
-            bytes(0x9148, 2);
+            insn(0x9148);
         }
     }
     if (result == TY_UINT) {
-        bytes(0xc089, 2);
-        bytes(0xc989, 2);
+        insn(0xc089);
+        insn(0xc989);
     }
     if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE) {
-        bytes(0xc13948, 3);
+        insn(0xc13948);
         comparison(op, uns);
         return;
     }
@@ -67,11 +67,11 @@ void lower_binary(long op, long lhs, long rhs) {
             scale_index(1, stride(rhs - TY_POINTER));
             result = rhs;
         } else if (op == '-' && related_objects(lhs, rhs) && stride(lhs - TY_POINTER) && stride(rhs - TY_POINTER)) {
-            bytes(0xc12948, 3);
-            bytes(0xc88948, 3);
+            insn(0xc12948);
+            insn(0xc88948);
             long elem = stride(lhs - TY_POINTER);
             if (elem == 2 || elem == 4 || elem == 8) {
-                bytes(0xf8c148, 3);
+                insn(0xf8c148);
                 if (elem == 8) byte(3);
                 else if (elem == 4) byte(2);
                 else byte(1);
@@ -79,8 +79,8 @@ void lower_binary(long op, long lhs, long rhs) {
                 byte(0xb9);
                 bytes(elem < 0 ? 1 : elem, 4);
                 if (elem < 0) scale_index(1, elem);
-                bytes(0x9948, 2);
-                bytes(0xf9f748, 3);
+                insn(0x9948);
+                insn(0xf9f748);
             }
             result = TY_LONG;
             return;
@@ -88,31 +88,31 @@ void lower_binary(long op, long lhs, long rhs) {
             fail("invalid pointer arithmetic");
         }
     }
-    if (op == '+') bytes(0xc80148, 3);
+    if (op == '+') insn(0xc80148);
     if (op == '-') {
-        bytes(0xc12948, 3);
-        bytes(0xc88948, 3);
+        insn(0xc12948);
+        insn(0xc88948);
     }
-    if (op == '*') bytes(0xc1af0f48, 4);
-    if (op == '&') bytes(0xc82148, 3);
-    if (op == '^') bytes(0xc83148, 3);
-    if (op == '|') bytes(0xc80948, 3);
+    if (op == '*') insn(0xc1af0f48);
+    if (op == '&') insn(0xc82148);
+    if (op == '^') insn(0xc83148);
+    if (op == '|') insn(0xc80948);
     if (op == '/' || op == '%' || op == SHL || op == SHR) {
-        bytes(0x9148, 2);
+        insn(0x9148);
         if (op == '/' || op == '%') {
             if (uns) {
-                bytes(0xd231, 2);
-                bytes(0xf1f748, 3);
+                insn(0xd231);
+                insn(0xf1f748);
             } else {
-                bytes(0x9948, 2);
-                bytes(0xf9f748, 3);
+                insn(0x9948);
+                insn(0xf9f748);
             }
-            if (op == '%') bytes(0xd08948, 3);
+            if (op == '%') insn(0xd08948);
         }
         if (op == SHL || op == SHR) {
-            if (op == SHL) bytes(0xe0d348, 3);
-            else if (uns) bytes(0xe8d348, 3);
-            else bytes(0xf8d348, 3);
+            if (op == SHL) insn(0xe0d348);
+            else if (uns) insn(0xe8d348);
+            else insn(0xf8d348);
         }
     }
     normalize_type(result);

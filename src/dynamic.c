@@ -37,7 +37,7 @@ long import_stub(long g) {
     g_import[g] = imports;
     import_got[imports] = dyn_alloc(8, 8);
     g_stub[g] = pc;
-    bytes(0x25ff, 2);
+    insn(0x25ff);
     bytes(data_base + import_got[imports] - text_base - pc - 4, 4);
     return g_stub[g];
 }

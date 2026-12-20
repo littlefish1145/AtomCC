@@ -146,24 +146,24 @@ void write_elf(char *path) {
         bytes(0, 8);
         byte(0xb8);
         bytes(158, 4);
-        bytes(0x050f, 2);
+        insn(0x050f);
         /* Static TLS uses FS:0 as the self pointer, like a minimal TCB. */
-        bytes(0x368948, 3);
+        insn(0x368948);
     }
     if (arity == 2) {
-        bytes(0x243c8b48, 4);
-        bytes(0x24748d48, 4);
+        insn(0x243c8b48);
+        insn(0x24748d48);
         byte(8);
     }
     patch(jump(0xe8), g_address[m]);
-    bytes(0xc789, 2);
+    insn(0xc789);
     if (libc_mode) {
         patch(jump(0xe8), g_stub[0]);
         dynamic_metadata();
     }
     byte(0xb8);
     bytes(60, 4);
-    bytes(0x050f, 2);
+    insn(0x050f);
 
     long has_data = dc || bss;
     long end = pc;

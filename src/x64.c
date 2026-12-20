@@ -46,6 +46,15 @@ void bytes(long n, long count) {
     }
 }
 
+/* Fixed instruction bytes whose final byte is nonzero. The encoded value
+ * carries its own length, so emission sites need only one argument. */
+void insn(unsigned long encoding) {
+    do {
+        byte(encoding);
+        encoding >>= 8;
+    } while (encoding);
+}
+
 void put(char *buf, long at, long n, long count) {
     while (count) {
         buf[at] = n;
@@ -74,7 +83,7 @@ long allocate(long n, long align, long initialized) {
 void immediate(long n) {
     long begin = pc;
     if (optimize && !n) {
-        bytes(0xc031, 2);
+        insn(0xc031);
     } else if (optimize && n >= -128 && n <= 127) {
         byte(0x6a);
         byte(n);
@@ -83,10 +92,10 @@ void immediate(long n) {
         byte(0xb8);
         bytes(n, 4);
     } else if (optimize && n >= -2147483648 && n < 0) {
-        bytes(0xc0c748, 3);
+        insn(0xc0c748);
         bytes(n, 4);
     } else {
-        bytes(0xb848, 2);
+        insn(0xb848);
         bytes(n, 8);
     }
     constant_start = begin;
@@ -187,8 +196,8 @@ void normalize(long width, long uns) {
         if (width == 2) opcode = opcode + 65536;
         bytes(opcode, 4);
     }
-    if (width == 4 && uns) bytes(0xc089, 2);
-    if (width == 4 && !uns) bytes(0x9848, 2);
+    if (width == 4 && uns) insn(0xc089);
+    if (width == 4 && !uns) insn(0x9848);
 }
 
 void layout_record(long opcode, long size) {
@@ -232,20 +241,20 @@ long branch(long nonzero) {
         pc = pc - 6;
         return jump((cc - 16) * 256 + 15);
     }
-    bytes(0xc08548, 3);
+    insn(0xc08548);
     if (nonzero) return jump(0x850f);
     return jump(0x840f);
 }
 
 void condition(long opcode) {
     bytes(0xc0000f + opcode * 256, 3);
-    bytes(0xc0b60f, 3);
+    insn(0xc0b60f);
     pending_cc = opcode;
 }
 
 void boolean_value(void) {
     if (optimize && pending_cc) return;
-    bytes(0xc08548, 3);
+    insn(0xc08548);
     condition(0x95);
 }
 
@@ -262,29 +271,29 @@ void scale(long reg, long amount) {
 /* RCX + RAX * stride. Use a single scaled address when possible. */
 void indexed_address(long stride) {
     if (optimize && (stride == 2 || stride == 4 || stride == 8)) {
-        bytes(0x048d48, 3);
+        insn(0x048d48);
         long sib = stride == 8 ? 193 : stride * 32 + 1;
         byte(sib);
         pending_sib = sib;
     } else {
         scale(0, stride);
-        bytes(0xc80148, 3);
+        insn(0xc80148);
         if (optimize) pending_sib = 1;
     }
 }
 
 /* Copy an aggregate from RAX to RCX, leaving its destination in RAX. */
 void copy_object(long size) {
-    bytes(0xc68948, 3);
-    bytes(0xcf8948, 3);
-    bytes(0xc88948, 3);
+    insn(0xc68948);
+    insn(0xcf8948);
+    insn(0xc88948);
     byte(0xb9);
     bytes(size, 4);
-    bytes(0xa4f3, 2);
+    insn(0xa4f3);
 }
 
 void ret(void) {
-    bytes(0xc3c9, 2);
+    insn(0xc3c9);
     last_return_end = pc;
 }
 

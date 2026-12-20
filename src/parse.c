@@ -483,7 +483,7 @@ void scale_index(long reg, long size) {
         long n = bound[t - TY_ARRAY];
         if (n > 0) scale(reg, n);
         else {
-            bytes(0xaf0f48, 3); /* imul reg, [rbp + offset] */
+            insn(0xaf0f48); /* imul reg, [rbp + offset] */
             byte(0x85 + 8 * reg);
             bytes(n, 4);
         }
@@ -1122,7 +1122,7 @@ void normalize_type(long t) {
     if (floating(t) || complex_type(t) || decimal_type(t)) return;
     if (bitint(t) && precision(t) != width(t) * 8) {
         long shift = 64 - precision(t);
-        bytes(0xe0c148, 3);
+        insn(0xe0c148);
         byte(shift);
         bytes(unsigned_type(t) ? 0xe8c148 : 0xf8c148, 3);
         byte(shift);
@@ -1139,7 +1139,7 @@ void extract_field(long m) {
     long right = 64 - member_bits[m];
     long left = right - member_shift[m];
     if (left) {
-        bytes(0xe0c148, 3);
+        insn(0xe0c148);
         byte(left);
     }
     if (right) {
@@ -1159,20 +1159,20 @@ void write_field(long m) {
     long size = width(member_type[m]);
     long shift = member_shift[m];
     if (shift) {
-        bytes(0xe0c148, 3);
+        insn(0xe0c148);
         byte(shift);
     }
-    bytes(0xc78948, 3);  /* rdi = shifted input */
-    bytes(0xc88948, 3);
+    insn(0xc78948);  /* rdi = shifted input */
+    insn(0xc88948);
     load(size, 1);
-    bytes(0xc68948, 3);  /* rsi = original unit */
-    bytes(0xf83148, 3);
-    bytes(0xb849, 2);
+    insn(0xc68948);  /* rsi = original unit */
+    insn(0xf83148);
+    insn(0xb849);
     bytes((~0ul >> (64 - member_bits[m])) << shift, 8);
-    bytes(0xc0214c, 3);  /* and rax, r8 */
-    bytes(0xf03148, 3);
+    insn(0xc0214c);  /* and rax, r8 */
+    insn(0xf03148);
     store(size);
-    bytes(0xf88948, 3);
+    insn(0xf88948);
     extract_field(m);
 }
 
@@ -1246,7 +1246,7 @@ void fp_input(long from, long to, long reg, long src) {
         fp_bits(from, 0, 0xc0 + reg * 8 + src);
         if (from != to) {
             byte(fp_prefix(from));
-            bytes(0x5a0f, 2);
+            insn(0x5a0f);
             byte(0xc0 + reg * 9);
         }
     } else {
@@ -1256,20 +1256,20 @@ void fp_input(long from, long to, long reg, long src) {
             bytes(0xc08548 + src * 0x90000, 3);
             long small = jump(0x890f);
             bytes(0xc28948 + src * 0x80000, 3);
-            bytes(0xead148, 3);
-            bytes(0xc0920f41, 4);
-            bytes(0xc20844, 3);
+            insn(0xead148);
+            insn(0xc0920f41);
+            insn(0xc20844);
             byte(fp_prefix(to));
-            bytes(0x2a0f48, 3);
+            insn(0x2a0f48);
             byte(0xc2 + reg * 8);
             byte(fp_prefix(to));
-            bytes(0x580f, 2);
+            insn(0x580f);
             byte(0xc0 + reg * 9);
             finish = jump(0xe9);
             patch(small, pc);
         }
         byte(fp_prefix(to));
-        bytes(0x2a0f48, 3);
+        insn(0x2a0f48);
         byte(0xc0 + reg * 8 + src);
         if (finish) patch(finish, pc);
     }
@@ -1281,7 +1281,7 @@ long reserve_frame(long t, long count);
  * another expression so calls and deep nesting never retain live ST slots. */
 void ext_spill(void) {
     local_address(reserve_frame(TY_EXT, 0));
-    bytes(0x38db, 2); /* fstp tbyte [rax] */
+    insn(0x38db); /* fstp tbyte [rax] */
 }
 
 void ext_load(long t, long left) {
@@ -1293,15 +1293,15 @@ void ext_load(long t, long left) {
     byte(left ? 0x51 : 0x50);
     if (floating(t)) bytes(t == TY_FLOAT ? 0x2404d9 : 0x2404dd, 3);
     else {
-        bytes(0x242cdf, 3); /* fild qword [rsp] */
+        insn(0x242cdf); /* fild qword [rsp] */
         if (unsigned_type(t) && width(t) == 8) {
-            bytes(0x243c8348, 4);
+            insn(0x243c8348);
             byte(0);
             long positive = jump(0x890f);
-            bytes(0x2444c7, 3);
+            insn(0x2444c7);
             byte(4);
-            bytes(0x5f800000, 4); /* 2^64 */
-            bytes(0x042444d8, 4);
+            insn(0x5f800000); /* 2^64 */
+            insn(0x042444d8);
             patch(positive, pc);
         }
     }
@@ -1323,7 +1323,7 @@ void fp_truth(long t) {
     }
     /* Shift out the sign so both zeros are false, including -0. */
     if (t == TY_DOUBLE) byte(0x48);
-    bytes(0xe0d1, 2);
+    insn(0xe0d1);
 }
 
 union RealBits { long bits; double d; float f; };
@@ -1857,31 +1857,31 @@ void ext_truncate(long t) {
     long wide = unsigned_type(t) && width(t) == 8;
     if (wide) {
         byte(0x68);
-        bytes(0x5f000000, 4);
-        bytes(0x2404d9, 3);
+        insn(0x5f000000);
+        insn(0x2404d9);
         byte(0x5a);
-        bytes(0xe9db, 2); /* fucomi st, st(1) */
-        bytes(0xc2960f, 3); /* setbe dl */
+        insn(0xe9db); /* fucomi st, st(1) */
+        insn(0xc2960f); /* setbe dl */
         long small = jump(0x870f);
-        bytes(0xe9de, 2);
+        insn(0xe9de);
         long done = jump(0xe9);
         patch(small, pc);
-        bytes(0xd8dd, 2);
+        insn(0xd8dd);
         patch(done, pc);
     }
     /* Baseline AMD64 lacks SSE3 FISTTP. Temporarily select truncation. */
     byte(0x50);
-    bytes(0x243cd9, 3);     /* fnstcw [rsp] */
-    bytes(0x2404b70f, 4);
-    bytes(0x0ccc80, 3);     /* or ah, 12 */
-    bytes(0x02244489, 4);
-    bytes(0x02246cd9, 4);   /* fldcw [rsp+2] */
-    bytes(0x08247cdf, 4);   /* fistp qword [rsp+8] */
-    bytes(0x242cd9, 3);     /* fldcw [rsp] */
+    insn(0x243cd9);     /* fnstcw [rsp] */
+    insn(0x2404b70f);
+    insn(0x0ccc80);     /* or ah, 12 */
+    insn(0x02244489);
+    insn(0x02246cd9);   /* fldcw [rsp+2] */
+    insn(0x08247cdf);   /* fistp qword [rsp+8] */
+    insn(0x242cd9);     /* fldcw [rsp] */
     byte(0x58);
     if (wide) {
-        bytes(0x3fe2c148, 4);
-        bytes(0x24140948, 4);
+        insn(0x3fe2c148);
+        insn(0x24140948);
     }
 }
 
@@ -1912,11 +1912,11 @@ void fp_convert(long from, long to) {
         if (to == TY_EXT) ext_spill();
         else {
             byte(0x50);
-            if (to == TY_FLOAT) bytes(0x241cd9, 3);
-            else if (to == TY_DOUBLE) bytes(0x241cdd, 3);
+            if (to == TY_FLOAT) insn(0x241cd9);
+            else if (to == TY_DOUBLE) insn(0x241cdd);
             else ext_truncate(to);
             byte(0x58);
-            if (to == TY_FLOAT) bytes(0xc089, 2);
+            if (to == TY_FLOAT) insn(0xc089);
             normalize_type(to);
         }
         return;
@@ -1934,17 +1934,17 @@ void fp_convert(long from, long to) {
     } else {
         fp_bits(from, 0, 0xc0);
         byte(fp_prefix(from));
-        bytes(0xc02c0f48, 4);
+        insn(0xc02c0f48);
         if (unsigned_type(to) && precision(to) == 64) {
-            bytes(0xc08548, 3);
+            insn(0xc08548);
             long small = jump(0x890f);
             immediate(from == TY_FLOAT ? 0x5f000000 : 0x43e0000000000000);
             fp_bits(from, 0, 0xc8);
             byte(fp_prefix(from));
-            bytes(0xc15c0f, 3);
+            insn(0xc15c0f);
             byte(fp_prefix(from));
-            bytes(0xc02c0f48, 4);
-            bytes(0xf8ba0f48, 4);
+            insn(0xc02c0f48);
+            insn(0xf8ba0f48);
             byte(63);
             patch(small, pc);
         }
@@ -1958,7 +1958,7 @@ void fp_compare(long op) {
         bytes(op == EQ ? 0xc0940f : 0xc0950f, 3);
         bytes(op == EQ ? 0xc19b0f : 0xc19a0f, 3);
         bytes(op == EQ ? 0xc820 : 0xc808, 2);
-        bytes(0xc0b60f, 3);
+        insn(0xc0b60f);
     } else if (op == '<' || op == '>') condition(0x97);
     else if (op == LE || op == GE) condition(0x93);
     else fail_frontend(DIAG_INVALID_FLOATING_OPERATOR);
@@ -1970,15 +1970,15 @@ void fp_binary(long op, long lhs, long rhs) {
         ext_load(lhs, 1);
         ext_load(rhs, 0);
         if (op == '+' || op == '-' || op == '*' || op == '/') {
-            if (op == '+') bytes(0xc1de, 2);
-            if (op == '-') bytes(0xe9de, 2);
-            if (op == '*') bytes(0xc9de, 2);
-            if (op == '/') bytes(0xf9de, 2);
+            if (op == '+') insn(0xc1de);
+            if (op == '-') insn(0xe9de);
+            if (op == '*') insn(0xc9de);
+            if (op == '/') insn(0xf9de);
             ext_spill();
             result = TY_EXT;
         } else {
-            if (op != '<' && op != LE) bytes(0xc9d9, 2);
-            bytes(0xd8dde9df, 4); /* fucomip, fstp */
+            if (op != '<' && op != LE) insn(0xc9d9);
+            insn(0xd8dde9df); /* fucomip, fstp */
             fp_compare(op);
         }
         return;
@@ -1999,7 +1999,7 @@ void fp_binary(long op, long lhs, long rhs) {
         return;
     }
     if (t == TY_DOUBLE) byte(0x66);
-    bytes(0x2e0f, 2);
+    insn(0x2e0f);
     byte(op == '<' || op == LE ? 0xc8 : 0xc1);
     fp_compare(op);
 }
@@ -2016,11 +2016,11 @@ void x87_fstp_frame(long offset) {
 }
 
 void mov_rcx_rax(void) {
-    bytes(0xc18948, 3);
+    insn(0xc18948);
 }
 
 void mov_rax_rcx(void) {
-    bytes(0xc88948, 3);
+    insn(0xc88948);
 }
 
 /* Copy [RAX] to [rbp + offset], leaving the destination address in RAX. */
@@ -2037,7 +2037,7 @@ void load_complex_part(long t, long part) {
     long c = complex_part(t);
     long off = part * width(c);
     if (off) {
-        bytes(0x0548, 2);
+        insn(0x0548);
         bytes(off, 4);
     }
     if (c != TY_EXT) load(width(c), c == TY_FLOAT);
@@ -2087,7 +2087,7 @@ void complex_truth_runtime(long t) {
     fp_truth(c);
     mov_rcx_rax();
     frame_operand(0x8b48, 2, tmp);
-    bytes(0xc80948, 3);
+    insn(0xc80948);
     boolean_value();
 }
 
@@ -2120,7 +2120,7 @@ void complex_convert_runtime(long from, long to_cx) {
     if (from != comp) fp_convert(from, comp);
     store_complex_part(to_cx, 0, dest);
     long off = dest + width(comp);
-    bytes(0xc031, 2);
+    insn(0xc031);
     if (comp == TY_FLOAT) store_at(4, 1, off);
     else if (comp == TY_DOUBLE) store_at(8, 1, off);
     else {
@@ -2180,8 +2180,8 @@ void complex_binary(long op, long lhs, long rhs) {
         fp_binary(op, t, t);
         mov_rcx_rax();
         frame_operand(0x8b48, 2, slot);
-        if (op == EQ) bytes(0xc82148, 3);
-        else bytes(0xc80948, 3);
+        if (op == EQ) insn(0xc82148);
+        else insn(0xc80948);
         result = TY_INT;
         return;
     }
@@ -2206,11 +2206,11 @@ void complex_binary(long op, long lhs, long rhs) {
     long pad = depth & 1;
     if (pad) change_stack(8);
     frame_operand(0x8b48, 2, lslot);
-    bytes(0xc78948, 3);
+    insn(0xc78948);
     frame_operand(0x8b48, 2, rslot);
-    bytes(0xc68948, 3);
+    insn(0xc68948);
     local_address(dest);
-    bytes(0xc28948, 3);
+    insn(0xc28948);
     long call_site = jump(0xe8);
     relocation(10, kind, call_site);
     if (pad) change_stack(-8);
@@ -2263,11 +2263,11 @@ long dec_to_int_id(long kind, long uns) {
 }
 
 void mov_rdi_rax(void) {
-    bytes(0xc78948, 3);
+    insn(0xc78948);
 }
 
 void mov_rsi_rax(void) {
-    bytes(0xc68948, 3);
+    insn(0xc68948);
 }
 
 void dec_call(long id) {
@@ -2514,7 +2514,7 @@ void decimal_binary(long op, long lhs, long rhs) {
     if (op == '+' || op == '-' || op == '*' || op == '/') {
         long dest = reserve_frame(TY_DEC32 + kind, 0);
         local_address(dest);
-        bytes(0xc28948, 3);
+        insn(0xc28948);
         dec_call(dec_arith_id(op, kind));
         local_address(dest);
         result = TY_DEC32 + kind;
@@ -2882,7 +2882,7 @@ void relocation(long kind, long symbol, long site) {
 void object_address(long symbol, long address) {
     if (!object_mode) {
         if (symbol > 0) {
-            bytes(0x058d48, 3);
+            insn(0x058d48);
             long site = pc;
             bytes(0, 4);
             relocation(26, symbol, site);
@@ -2898,7 +2898,7 @@ void object_address(long symbol, long address) {
         }
         return;
     }
-    bytes(0x058d48, 3);
+    insn(0x058d48);
     long site = pc;
     bytes(0, 4);
     relocation(2, symbol, site);
@@ -2913,8 +2913,8 @@ long direct_return_size(long size);
 long fp_class(long t);
 
 void function_address(long g) {
-    if (object_mode) bytes(0x058b48, 3);
-    else bytes(0x058d48, 3);
+    if (object_mode) insn(0x058b48);
+    else insn(0x058d48);
     long site = pc;
     bytes(0, 4);
     if (object_mode) relocation(9, g, site);
@@ -3210,15 +3210,15 @@ void cx_conj_builtin(void) {
     frame_operand(0x8b48, 2, src);
     load_complex_part(t, 1);
     if (c == TY_FLOAT) {
-        bytes(0xf8ba0f, 3);
+        insn(0xf8ba0f);
         byte(31);
     } else if (c == TY_DOUBLE) {
         byte(0x48);
-        bytes(0xf8ba0f, 3);
+        insn(0xf8ba0f);
         byte(63);
     } else {
         ext_load(TY_EXT, 0);
-        bytes(0xe0d9, 2);
+        insn(0xe0d9);
         ext_spill();
     }
     store_complex_part(t, 1, dest);
@@ -3272,10 +3272,10 @@ void atomic_cas(long w) {
 }
 
 void atomic_exchange_value(long w, long keep) {
-    if (keep) bytes(0xc28948, 3);
+    if (keep) insn(0xc28948);
     atomic_prefix(w);
     bytes(w == 1 ? 0x0186 : 0x0187, 2);
-    if (keep) bytes(0xd08948, 3);
+    if (keep) insn(0xd08948);
 }
 
 void atomic_floating_update(long t, long op, long post);
@@ -3295,21 +3295,21 @@ void atomic_update(long t, long op, long post) {
         fail_frontend(DIAG_INVALID_ATOMIC_POINTER_ARITHMETIC);
     push();
     long loop = pc;
-    bytes(0x0824448b48, 5);
+    insn(0x0824448b48);
     load_type(t);
     push();
     mov_rcx_rax();
-    bytes(0x0824448b48, 5);
+    insn(0x0824448b48);
     lower_binary(op, t, rhs);
     convert(t);
-    bytes(0xc68948, 3);
+    insn(0xc68948);
     pop(0x58);
-    bytes(0x08244c8b48, 5);
+    insn(0x08244c8b48);
     atomic_cas(w);
     patch(jump(0x850f), loop);
     pop(0x59);
     pop(0x59);
-    if (!post) bytes(0xf08948, 3);
+    if (!post) insn(0xf08948);
     result = t;
     lvalue = array_size = 0;
 }
@@ -3443,27 +3443,27 @@ long atomic_generic_symbol(long op) {
 /* Generic libatomic ABI. All supported orderings use the stronger SC path. */
 void atomic_generic_call(long op, long t, long ptr, long value, long expected, long out) {
     frame_operand(0x8b48, 2, ptr);
-    bytes(0xc68948, 3);
+    insn(0xc68948);
     if (op == 8) {
         frame_operand(0x8b48, 2, expected);
-        bytes(0xc28948, 3);
+        insn(0xc28948);
         local_address(value);
-        bytes(0xc18948, 3);
+        insn(0xc18948);
     } else {
         local_address(op ? value : out);
-        bytes(0xc28948, 3);
+        insn(0xc28948);
         if (op == 2) {
             local_address(out);
-            bytes(0xc18948, 3);
+            insn(0xc18948);
         }
     }
     byte(0xbf);
     bytes(width(t), 4);
     if (op == 2 || op == 8) {
-        bytes(0xb841, 2);
+        insn(0xb841);
         bytes(5, 4);
         if (op == 8) {
-            bytes(0xb941, 2);
+            insn(0xb941);
             bytes(5, 4);
         }
     } else {
@@ -3474,7 +3474,7 @@ void atomic_generic_call(long op, long t, long ptr, long value, long expected, l
     if (pad) change_stack(8);
     relocation(4, atomic_generic_symbol(op), jump(0xe8));
     if (pad) change_stack(-8);
-    if (op == 8) bytes(0xc0b60f, 3);
+    if (op == 8) insn(0xc0b60f);
 }
 
 void atomic_generic_load(long t) {
@@ -3529,16 +3529,16 @@ void atomic_floating_update(long t, long op, long post) {
     long held = reserve_frame(TY_INT, 0);
     long flags = reserve_frame(TY_INT, 0);
     local_address(env);
-    bytes(0x30d9, 2); /* fnstenv [rax] also masks x87 exceptions */
-    bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
-    bytes(0xe2db, 2); /* fnclex */
+    insn(0x30d9); /* fnstenv [rax] also masks x87 exceptions */
+    insn(0x1c58ae0f); /* stmxcsr [rax+28] */
+    insn(0xe2db); /* fnclex */
     frame_operand(0x8b, 1, env + 28);
     byte(0x25);
     bytes(-64, 4);
     byte(0x0d);
     bytes(0x1f80, 4);
     store_at(4, 1, held);
-    bytes(0x95ae0f, 3); /* ldmxcsr [rbp+held] */
+    insn(0x95ae0f); /* ldmxcsr [rbp+held] */
     bytes(held, 4);
     long loop = pc;
     local_address(old);
@@ -3553,10 +3553,10 @@ void atomic_floating_update(long t, long op, long post) {
     else store_at(width(t), 1, value);
     if (runtime) {
         atomic_generic_call(8, t, ptr, value, expected, 0);
-        bytes(0xc085, 2);
+        insn(0xc085);
     } else {
         if (indirect) load(width(t), 1);
-        bytes(0xc68948, 3);
+        insn(0xc68948);
         local_address(old);
         load(width(t), 1);
         push();
@@ -3567,16 +3567,16 @@ void atomic_floating_update(long t, long op, long post) {
     }
     long done = jump(runtime ? 0x850f : 0x840f);
     if (!runtime) store_at(width(t), 1, old);
-    bytes(0xe2db, 2);
-    bytes(0x95ae0f, 3);
+    insn(0xe2db);
+    insn(0x95ae0f);
     bytes(held, 4);
     patch(jump(0xe9), loop);
     patch(done, pc);
     read_exceptions(flags);
-    bytes(0xc189, 2);
+    insn(0xc189);
     local_address(env);
-    bytes(0x20d9, 2); /* fldenv [rax] */
-    bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+    insn(0x20d9); /* fldenv [rax] */
+    insn(0x1c50ae0f); /* ldmxcsr [rax+28] */
     write_exceptions(2);
     local_address(post ? old : value);
     if (!indirect) load_type(t);
@@ -3594,23 +3594,23 @@ void atomic_value_cas(long t, long ptr, long value, long expected, long mask) {
     atomic_generic_call(0, t, ptr, 0, 0, observed);
     long compare = pc;
     object_address(data_base - mask - 1, mask);
-    bytes(0xc08949, 3); /* r8 = mask */
+    insn(0xc08949); /* r8 = mask */
     local_address(observed);
-    bytes(0xc28948, 3);
+    insn(0xc28948);
     frame_operand(0x8b48, 2, expected);
-    bytes(0xc78948, 3);
-    bytes(0xf631, 2);
+    insn(0xc78948);
+    insn(0xf631);
     long loop = pc;
-    bytes(0x32048a, 3); /* al = observed[rsi] */
-    bytes(0x370432, 3); /* al ^= expected[rsi] */
-    bytes(0x30048441, 4); /* test al, mask[rsi] */
+    insn(0x32048a); /* al = observed[rsi] */
+    insn(0x370432); /* al ^= expected[rsi] */
+    insn(0x30048441); /* test al, mask[rsi] */
     long mismatch = jump(0x850f);
-    bytes(0xc6ff48, 3);
-    bytes(0xfe8148, 3);
+    insn(0xc6ff48);
+    insn(0xfe8148);
     bytes(width(t), 4);
     patch(jump(0x820f), loop);
     atomic_generic_call(8, t, ptr, value, observed_ptr, 0);
-    bytes(0xc085, 2);
+    insn(0xc085);
     long success = jump(0x850f);
     patch(jump(0xe9), compare);
     patch(mismatch, pc);
@@ -3714,7 +3714,7 @@ void atomic_builtin(long op) {
     expect('(');
     if (op == 9) {
         expect(')');
-        bytes(0xf0ae0f, 3);
+        insn(0xf0ae0f);
         result = TY_VOID;
         lvalue = array_size = 0;
         return;
@@ -3754,10 +3754,10 @@ void atomic_builtin(long op) {
         expect(',');
         expression(1);
         atomic_operand(t);
-        bytes(0xc68948, 3);
+        insn(0xc68948);
         pop(0x5f);
         pop(0x59);
-        bytes(0xf88948, 3);
+        insn(0xf88948);
         load(w, 1);
         long mask = atomic_value_mask(t);
         if (mask) {
@@ -3765,23 +3765,23 @@ void atomic_builtin(long op) {
             atomic_cas(w);
             long success = jump(0x840f);
             push();
-            bytes(0xf88948, 3);
+            insn(0xf88948);
             load(w, 1);
-            bytes(0xc28948, 3);
+            insn(0xc28948);
             pop(0x58);
-            bytes(0xc23148, 3);
+            insn(0xc23148);
             unsigned long bits = 0;
             long i = 0;
             while (i < w) {
                 bits = bits | ((unsigned long)(unsigned char)data[mask - data_base + i] << (i * 8));
                 i = i + 1;
             }
-            bytes(0xb849, 2);
+            insn(0xb849);
             bytes(bits, 8);
-            bytes(0xc2214c, 3);
-            bytes(0xd28548, 3);
+            insn(0xc2214c);
+            insn(0xd28548);
             patch(jump(0x840f), again);
-            bytes(0xf98948, 3);
+            insn(0xf98948);
             store(w);
             immediate(0);
             long end = jump(0xe9);
@@ -3790,12 +3790,12 @@ void atomic_builtin(long op) {
             patch(end, pc);
         } else {
             atomic_cas(w);
-            bytes(0xc2940f, 3);
+            insn(0xc2940f);
             long success = jump(0x840f);
-            bytes(0xf98948, 3);
+            insn(0xf98948);
             store(w);
             patch(success, pc);
-            bytes(0xc2b60f, 3);
+            insn(0xc2b60f);
         }
         result = TY_BOOL;
     } else if (op <= 2) {
@@ -3818,7 +3818,7 @@ void atomic_builtin(long op) {
             convert(TY_LONG);
         } else convert(t);
         pop(0x59);
-        if (op == 4) bytes(0xd8f748, 3);
+        if (op == 4) insn(0xd8f748);
         byte(0xf0);
         atomic_prefix(w);
         bytes(w == 1 ? 0x01c00f : 0x01c10f, 3);
@@ -3839,33 +3839,33 @@ void fenv_round(long set) {
     if (set) {
         expression(1);
         convert(TY_INT);
-        bytes(0xc189, 2);
+        insn(0xc189);
         byte(0x25);
-        bytes(0xfffff3ff, 4);
-        bytes(0xc085, 2);
+        insn(0xfffff3ff);
+        insn(0xc085);
         invalid = jump(0x850f);
     }
     expect(')');
     long slot = reserve_frame(TY_LONG, 0);
-    bytes(0xbdd9, 2); /* fnstcw [rbp+disp32] */
+    insn(0xbdd9); /* fnstcw [rbp+disp32] */
     bytes(slot, 4);
     frame_operand(0xb70f, 2, slot);
     if (set) {
         byte(0x25);
         bytes(0xf3ff, 4);
-        bytes(0xc809, 2);
+        insn(0xc809);
         store_at(2, 1, slot);
-        bytes(0xadd9, 2); /* fldcw */
+        insn(0xadd9); /* fldcw */
         bytes(slot, 4);
-        bytes(0x9dae0f, 3); /* stmxcsr */
+        insn(0x9dae0f); /* stmxcsr */
         bytes(slot + 4, 4);
         frame_operand(0x8b, 1, slot + 4);
         byte(0x25);
-        bytes(0xffff9fff, 4);
-        bytes(0x03e1c1, 3);
-        bytes(0xc809, 2);
+        insn(0xffff9fff);
+        insn(0x03e1c1);
+        insn(0xc809);
         store_at(4, 1, slot + 4);
-        bytes(0x95ae0f, 3); /* ldmxcsr */
+        insn(0x95ae0f); /* ldmxcsr */
         bytes(slot + 4, 4);
         immediate(0);
         long done = jump(0xe9);
@@ -3882,33 +3882,33 @@ void fenv_round(long set) {
 
 /* The standard flags occupy the same low bits in x87 SW and MXCSR. */
 void read_exceptions(long slot) {
-    bytes(0xe0df, 2); /* fnstsw ax */
-    bytes(0x9dae0f, 3);
+    insn(0xe0df); /* fnstsw ax */
+    insn(0x9dae0f);
     bytes(slot, 4);
     frame_operand(0x0b, 1, slot);
-    bytes(0x3de083, 3);
+    insn(0x3de083);
 }
 
 /* ECX selects the flags. Keep non-raising writes in MXCSR so that
  * restoring the x87 environment cannot introduce a pending trap. */
 void write_exceptions(long op) {
     change_stack(32);
-    bytes(0x2434d9, 3); /* fnstenv [rsp] */
-    bytes(0x1c245cae0f, 5);
-    if (op == 2) bytes(0x04244c0966, 5); /* or [rsp+4],cx */
-    else if (op == 6) bytes(0x1c244c09, 4);
+    insn(0x2434d9); /* fnstenv [rsp] */
+    insn(0x1c245cae0f);
+    if (op == 2) insn(0x04244c0966); /* or [rsp+4],cx */
+    else if (op == 6) insn(0x1c244c09);
     else {
         if (op == 4) {
-            bytes(0x02b70f, 3); /* movzx eax,word [rdx] */
-            bytes(0xc821, 2);
+            insn(0x02b70f); /* movzx eax,word [rdx] */
+            insn(0xc821);
         }
-        bytes(0xd1f7, 2);
-        bytes(0x04244c2166, 5);
-        bytes(0x1c244c21, 4);
-        if (op == 4) bytes(0x1c244409, 4);
+        insn(0xd1f7);
+        insn(0x04244c2166);
+        insn(0x1c244c21);
+        if (op == 4) insn(0x1c244409);
     }
-    bytes(0x2424d9, 3); /* fldenv [rsp] */
-    bytes(0x1c2454ae0f, 5);
+    insn(0x2424d9); /* fldenv [rsp] */
+    insn(0x1c2454ae0f);
     change_stack(-32);
     if (op == 2) byte(0x9b);
 }
@@ -3929,13 +3929,13 @@ void fenv_flags(long op) {
     convert(TY_INT);
     expect(')');
     if (flag) pop(0x5a);
-    bytes(0x3de083, 3);
-    bytes(0xc189, 2);
+    insn(0x3de083);
+    insn(0xc189);
     if (op == 0 || op == 3 || op == 5) {
-        if (op == 5) bytes(0x02b70f, 3);
+        if (op == 5) insn(0x02b70f);
         else read_exceptions(reserve_frame(TY_INT, 0));
-        bytes(0xc821, 2);
-        if (op == 3) bytes(0x028966, 3);
+        insn(0xc821);
+        if (op == 3) insn(0x028966);
     } else write_exceptions(op);
     if (op != 0 && op != 5) immediate(0);
     result = TY_INT;
@@ -3969,64 +3969,64 @@ void fenv_builtin(void) {
     expect(')');
     long slot = reserve_frame(TY_LONG, 0);
     if (op == 4) {
-        bytes(0x38d9, 2); /* fnstcw [rax] */
-        bytes(0x0458ae0f, 4);
+        insn(0x38d9); /* fnstcw [rax] */
+        insn(0x0458ae0f);
     } else if (op == 5) {
-        bytes(0xfff88348, 4);
+        insn(0xfff88348);
         long defaults = jump(0x840f);
-        bytes(0x28d9, 2); /* fldcw [rax] */
-        bytes(0x04408b, 3);
+        insn(0x28d9); /* fldcw [rax] */
+        insn(0x04408b);
         long merge = jump(0xe9);
         patch(defaults, pc);
         immediate(0x37f);
         store_at(2, 1, slot);
-        bytes(0xadd9, 2);
+        insn(0xadd9);
         bytes(slot, 4);
         immediate(0x1f80);
         patch(merge, pc);
-        bytes(0xc0e083, 3);
-        bytes(0x9dae0f, 3);
+        insn(0xc0e083);
+        insn(0x9dae0f);
         bytes(slot, 4);
-        bytes(0xa583, 2);
+        insn(0xa583);
         bytes(slot, 4);
         byte(63);
         frame_operand(0x09, 1, slot);
-        bytes(0x95ae0f, 3);
+        insn(0x95ae0f);
         bytes(slot, 4);
     } else if (op & 1) {
         if (op == 3) {
             push();
             read_exceptions(slot);
-            bytes(0xc189, 2);
+            insn(0xc189);
             pop(0x58);
         }
-        bytes(0xfff88348, 4);
+        insn(0xfff88348);
         long defaults = jump(0x840f);
-        bytes(0x20d9, 2); /* fldenv [rax] */
-        bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+        insn(0x20d9); /* fldenv [rax] */
+        insn(0x1c50ae0f); /* ldmxcsr [rax+28] */
         long done = jump(0xe9);
         patch(defaults, pc);
-        bytes(0xe3db, 2); /* fninit */
+        insn(0xe3db); /* fninit */
         immediate(0x1f80);
         store_at(4, 1, slot);
-        bytes(0x95ae0f, 3);
+        insn(0x95ae0f);
         bytes(slot, 4);
         patch(done, pc);
         if (op == 3) write_exceptions(2);
     } else {
-        bytes(0x30d9, 2); /* fnstenv [rax], masks x87 exceptions */
-        bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
-        if (!op) bytes(0x20d9, 2); /* restore original masks */
+        insn(0x30d9); /* fnstenv [rax], masks x87 exceptions */
+        insn(0x1c58ae0f); /* stmxcsr [rax+28] */
+        if (!op) insn(0x20d9); /* restore original masks */
         else {
-            bytes(0xe2db, 2); /* fnclex */
-            bytes(0x1c488b, 3);
-            bytes(0xe181, 2);
-            bytes(0xffffffc0, 4);
-            bytes(0xc981, 2);
+            insn(0xe2db); /* fnclex */
+            insn(0x1c488b);
+            insn(0xe181);
+            insn(0xffffffc0);
+            insn(0xc981);
             bytes(0x1f80, 4);
-            bytes(0xc889, 2);
+            insn(0xc889);
             store_at(4, 1, slot);
-            bytes(0x95ae0f, 3);
+            insn(0x95ae0f);
             bytes(slot, 4);
         }
     }
@@ -4039,9 +4039,9 @@ void global_address(long g) {
     if (g_tls[g] || g_tls_decl[g]) {
         byte(0x64);
         byte(0x48);
-        bytes(0x25048b, 3);
+        insn(0x25048b);
         bytes(0, 4);
-        bytes(0x0548, 2);
+        insn(0x0548);
         long site = pc;
         bytes(0, 4);
         relocation(23, g, site);
@@ -4132,41 +4132,41 @@ void checked_arithmetic(long op) {
     expect(')');
 
     /* Keep the destination in rdi and compute the exact result in rdx:rax. */
-    bytes(0xc78948, 3); /* mov rdi, rax */
+    insn(0xc78948); /* mov rdi, rax */
     pop(0x59);
     pop(0x58);
-    if (left_unsigned) bytes(0xd231, 2); /* xor edx, edx */
-    else bytes(0x9948, 2); /* cqo */
-    if (right_unsigned) bytes(0xc03145, 3); /* xor r8d, r8d */
+    if (left_unsigned) insn(0xd231); /* xor edx, edx */
+    else insn(0x9948); /* cqo */
+    if (right_unsigned) insn(0xc03145); /* xor r8d, r8d */
     else {
-        bytes(0xc88949, 3); /* mov r8, rcx */
-        bytes(0x3ff8c149, 4); /* sar r8, 63 */
+        insn(0xc88949); /* mov r8, rcx */
+        insn(0x3ff8c149); /* sar r8, 63 */
     }
     if (op == '*') {
         /* Correct unsigned MUL's high word for sign-extended operands. */
-        bytes(0xc02149, 3); /* and r8, rax */
-        bytes(0xca2148, 3); /* and rdx, rcx */
-        bytes(0xd00149, 3); /* add r8, rdx */
-        bytes(0xe1f748, 3); /* mul rcx */
-        bytes(0xc2294c, 3); /* sub rdx, r8 */
+        insn(0xc02149); /* and r8, rax */
+        insn(0xca2148); /* and rdx, rcx */
+        insn(0xd00149); /* add r8, rdx */
+        insn(0xe1f748); /* mul rcx */
+        insn(0xc2294c); /* sub rdx, r8 */
     } else if (op == '+') {
-        bytes(0xc80148, 3); /* add rax, rcx */
-        bytes(0xc2114c, 3); /* adc rdx, r8 */
+        insn(0xc80148); /* add rax, rcx */
+        insn(0xc2114c); /* adc rdx, r8 */
     } else {
-        bytes(0xc82948, 3); /* sub rax, rcx */
-        bytes(0xc2194c, 3); /* sbb rdx, r8 */
+        insn(0xc82948); /* sub rax, rcx */
+        insn(0xc2194c); /* sbb rdx, r8 */
     }
-    bytes(0xc08949, 3); /* mov r8, rax */
+    insn(0xc08949); /* mov r8, rax */
     normalize_type(t);
-    bytes(0xf98948, 3); /* mov rcx, rdi */
+    insn(0xf98948); /* mov rcx, rdi */
     store(width(t));
     if (!unsigned_type(t)) {
-        bytes(0xc18948, 3); /* mov rcx, rax */
-        bytes(0x3ff9c148, 4); /* sar rcx, 63 */
-        bytes(0xca3148, 3); /* xor rdx, rcx */
+        insn(0xc18948); /* mov rcx, rax */
+        insn(0x3ff9c148); /* sar rcx, 63 */
+        insn(0xca3148); /* xor rdx, rcx */
     }
-    bytes(0xc0314c, 3); /* xor rax, r8 */
-    bytes(0xd00948, 3); /* or rax, rdx */
+    insn(0xc0314c); /* xor rax, r8 */
+    insn(0xd00948); /* or rax, rdx */
     condition(0x95);
     result = TY_BOOL;
     lvalue = array_size = 0;
@@ -4394,21 +4394,21 @@ void increment(long op, long post) {
     }
     if (floating(result)) {
         long t = result;
-        bytes(0xc18948, 3);
+        insn(0xc18948);
         if (t == TY_EXT) {
             ext_load(t, 0);
             if (post) {
-                bytes(0xc0d9, 2);
+                insn(0xc0d9);
                 ext_spill();
             }
-            bytes(0xe8d9, 2);
+            insn(0xe8d9);
             bytes(op == INC ? 0xc1de : 0xe9de, 2);
-            bytes(0x39db, 2);
+            insn(0x39db);
             lvalue = 0;
             return;
         }
         load_type(t);
-        if (post) bytes(0xc28948, 3);
+        if (post) insn(0xc28948);
         fp_bits(t, 0, 0xc0);
         immediate(1);
         fp_input(TY_INT, t, 1, 0);
@@ -4416,7 +4416,7 @@ void increment(long op, long post) {
         bytes(op == INC ? 0xc1580f : 0xc15c0f, 3);
         fp_bits(t, 1, 0xc0);
         store(width(t));
-        if (post) bytes(0xd08948, 3);
+        if (post) insn(0xd08948);
         lvalue = 0;
         return;
     }
@@ -4425,20 +4425,20 @@ void increment(long op, long post) {
     long dynamic = amount < 0;
     if (!amount) fail_frontend(DIAG_ARITHMETIC_ON_VOID_POINTER);
     if (op == DEC) amount = -amount;
-    bytes(0xc18948, 3);
+    insn(0xc18948);
     if (field) read_field(field);
     else load_type(result);
-    if (post) bytes(0xc28948, 3);
+    if (post) insn(0xc28948);
     if (dynamic) {
         bytes(0xbe, 1); /* esi = 1 */
         bytes(1, 4);
         scale_index(6, stride(result - TY_POINTER));
         bytes(op == INC ? 0xf00148 : 0xf02948, 3);
     } else if (amount >= -128 && amount <= 127) {
-        bytes(0xc08348, 3);
+        insn(0xc08348);
         byte(amount);
     } else {
-        bytes(0x0548, 2);
+        insn(0x0548);
         bytes(amount, 4);
     }
     if (scalar_base(result) == TY_BOOL) {
@@ -4446,7 +4446,7 @@ void increment(long op, long post) {
     } else normalize_type(result);
     if (field) write_field(field);
     else store(width(result));
-    if (post) bytes(0xd08948, 3);
+    if (post) insn(0xd08948);
     lvalue = 0;
 }
 
@@ -4575,10 +4575,10 @@ void member_access(long arrow) {
             erase_code(address_start);
             local_address(frame_offset);
         } else if (offset <= 127 && optimize) {
-            bytes(0xc08348, 3);
+            insn(0xc08348);
             byte(offset);
         } else {
-            bytes(0x0548, 2);
+            insn(0x0548);
             bytes(offset, 4);
         }
     }
@@ -4655,7 +4655,7 @@ void postfix(void) {
             index >= TY_POINTER || aggregate(index) || index == TY_NULL)
             fail_frontend(DIAG_SUBSCRIPT_REQUIRES_INTEGER_INDEX);
         pop(0x59);
-        if (reverse) bytes(0x9148, 2);
+        if (reverse) insn(0x9148);
         index_object(stride(t));
         indirect(t);
     }
@@ -4901,7 +4901,7 @@ void unary_inner(void) {
             }
             if (op == '!') {
                 decimal_truth_runtime(t);
-                bytes(0xc08548, 3);
+                insn(0xc08548);
                 condition(0x94);
                 result = TY_INT;
                 return;
@@ -4912,20 +4912,20 @@ void unary_inner(void) {
             copy_rax_to_frame(width(t), dest);
             if (t == TY_DEC32) {
                 load(4, 1);
-                bytes(0xf8ba0f, 3);
+                insn(0xf8ba0f);
                 byte(31);
                 store_at(4, 1, dest);
             } else if (t == TY_DEC64) {
                 load(8, 0);
                 byte(0x48);
-                bytes(0xf8ba0f, 3);
+                insn(0xf8ba0f);
                 byte(63);
                 store_at(8, 1, dest);
             } else {
                 local_address(dest + 8);
                 load(8, 0);
                 byte(0x48);
-                bytes(0xf8ba0f, 3);
+                insn(0xf8ba0f);
                 byte(63);
                 store_at(8, 1, dest + 8);
             }
@@ -4961,7 +4961,7 @@ void unary_inner(void) {
             }
             if (op == '!') {
                 complex_truth_runtime(t);
-                bytes(0xc08548, 3);
+                insn(0xc08548);
                 condition(0x94);
                 result = TY_INT;
                 return;
@@ -4977,15 +4977,15 @@ void unary_inner(void) {
                 load_complex_part(t, part);
                 if (!(op == '~' && part == 0)) {
                     if (c == TY_FLOAT) {
-                        bytes(0xf8ba0f, 3);
+                        insn(0xf8ba0f);
                         byte(31);
                     } else if (c == TY_DOUBLE) {
                         byte(0x48);
-                        bytes(0xf8ba0f, 3);
+                        insn(0xf8ba0f);
                         byte(63);
                     } else {
                         ext_load(TY_EXT, 0);
-                        bytes(0xe0d9, 2);
+                        insn(0xe0d9);
                         ext_spill();
                     }
                 }
@@ -5008,7 +5008,7 @@ void unary_inner(void) {
                 }
                 else {
                     ext_load(result, 0);
-                    bytes(0xe0d9, 2);
+                    insn(0xe0d9);
                     ext_spill();
                 }
             } else if (op == '-' && constant_end == pc) {
@@ -5017,7 +5017,7 @@ void unary_inner(void) {
                 immediate(negated);
             } else if (op == '-') {
                 if (result == TY_DOUBLE) byte(0x48);
-                bytes(0xf8ba0f, 3);
+                insn(0xf8ba0f);
                 byte(result == TY_DOUBLE ? 63 : 31);
             }
             if (op == '!') {
@@ -5029,7 +5029,7 @@ void unary_inner(void) {
                     result = TY_INT;
                     return;
                 }
-                bytes(0xc08548, 3);
+                insn(0xc08548);
                 condition(0x94);
                 result = TY_INT;
             }
@@ -5053,13 +5053,13 @@ void unary_inner(void) {
             return;
         }
         if (op == '!') {
-            bytes(0xc08548, 3);
+            insn(0xc08548);
             condition(0x94);
             result = TY_INT;
         } else {
             result = promote(result);
-            if (op == '-') bytes(0xd8f748, 3);
-            if (op == '~') bytes(0xd0f748, 3);
+            if (op == '-') insn(0xd8f748);
+            if (op == '~') insn(0xd0f748);
             normalize_type(result);
         }
         return;
@@ -6261,7 +6261,7 @@ void init_address(long at) {
     else {
         frame_operand(0x8b48, 2, init_slot);
         if (at) {
-            bytes(0x0548, 2);
+            insn(0x0548);
             bytes(at, 4);
         }
     }
@@ -6270,7 +6270,7 @@ void init_address(long at) {
 void init_destination(long at) {
     push();
     init_address(at);
-    bytes(0xc18948, 3);
+    insn(0xc18948);
     pop(0x58);
 }
 
@@ -6298,11 +6298,11 @@ void zero_object(long at, long size) {
         }
     } else {
         init_address(at);
-        bytes(0xc78948, 3);
+        insn(0xc78948);
         immediate(size);
-        bytes(0xc18948, 3);
-        bytes(0xc031, 2);
-        bytes(0xaaf3, 2);
+        insn(0xc18948);
+        insn(0xc031);
+        insn(0xaaf3);
     }
 }
 
@@ -6515,7 +6515,7 @@ void initialize_string(long at, long count, long offset) {
         long copy = total < size ? total : size;
         if (total > copy) zero_object(at + copy, total - copy);
         init_address(at);
-        bytes(0xc18948, 3);
+        insn(0xc18948);
         long address = data_base + merge_literal(offset);
         object_address(data_base - address - 1, address);
         copy_object(copy);
@@ -6650,16 +6650,16 @@ long infer_array(long t, long align, long l, long g) {
         if (l) {
             init_slot = reserve_frame(TY_LONG, 0);
             if (l > 0) l_offset[l] = init_slot;
-            bytes(0x858d48, 3);  /* lea rax, [rbp + offset] */
+            insn(0x858d48);  /* lea rax, [rbp + offset] */
             base_site = pc;
             bytes(0, 4);
             store_at(8, 1, init_slot);
-            bytes(0xc78948, 3);
+            insn(0xc78948);
             byte(0xb9);
             size_site = pc;
             bytes(0, 4);
-            bytes(0xc031, 2);
-            bytes(0xaaf3, 2);
+            insn(0xc031);
+            insn(0xaaf3);
         }
         count = initializer_list(t, -1, at, 0, 0);
         expect('}');
@@ -6701,7 +6701,7 @@ void unwind_vla(long from, long target) {
         from = vla_parent[from];
     }
     if (!saved) return;
-    bytes(0xa58b48, 3);  /* mov rsp, [rbp + saved] */
+    insn(0xa58b48);  /* mov rsp, [rbp + saved] */
     bytes(saved, 4);
 }
 
@@ -6723,22 +6723,22 @@ void local_vla(long p, long n, long t, long count) {
     long saved = reserve_frame(TY_LONG, 0);
     l_offset[i] = reserve_frame(TY_LONG, 0);
     enter_vla(saved);
-    bytes(0xa58948, 3);  /* mov [rbp + saved], rsp */
+    insn(0xa58948);  /* mov [rbp + saved], rsp */
     bytes(saved, 4);
     runtime_size(count);
     long zero = accept('=');
     if (zero) {
         if (!accept('{') || !accept('}')) fail_frontend(DIAG_VARIABLE_LENGTH_ARRAY_REQUIRES_EMPTY_INITIALIZER);
-        bytes(0xc18948, 3);  /* rcx = byte count */
+        insn(0xc18948);  /* rcx = byte count */
     }
-    bytes(0xc42948, 3);  /* sub rsp, rax */
-    bytes(0xf0e48348, 4); /* align for calls */
-    bytes(0xe08948, 3);
+    insn(0xc42948);  /* sub rsp, rax */
+    insn(0xf0e48348); /* align for calls */
+    insn(0xe08948);
     store_at(8, 1, l_offset[i]);
     if (zero) {
-        bytes(0xc78948, 3);
-        bytes(0xc031, 2);
-        bytes(0xaaf3, 2);
+        insn(0xc78948);
+        insn(0xc031);
+        insn(0xaaf3);
     }
 }
 
@@ -7193,7 +7193,7 @@ void switch_statement(void) {
         long value = case_value[i];
         if (optimize && value >= -128 && value <= 127) {
             if (wide) byte(0x48);
-            bytes(0xf883, 2);
+            insn(0xf883);
             byte(value);
         } else if (!wide || (optimize && value >= -2147483648 && value <= 2147483647)) {
             if (wide) byte(0x48);
@@ -7204,10 +7204,10 @@ void switch_statement(void) {
                 byte(0xb9);
                 bytes(value, 4);
             } else {
-                bytes(0xb948, 2);
+                insn(0xb948);
                 bytes(value, 8);
             }
-            bytes(0xc83948, 3);
+            insn(0xc83948);
         }
         patch(jump(0x840f), case_target[i]);
         i = i + 1;
@@ -7258,16 +7258,16 @@ void statement_inner(void) {
                         load(8, 0);
                         fp_bits(TY_DOUBLE, 0, 0xc0);
                         frame_operand(0x8b48, 2, ptr);
-                        bytes(0x0548, 2);
+                        insn(0x0548);
                         bytes(8, 4);
                         load(8, 0);
                         fp_bits(TY_DOUBLE, 0, 0xc8);
                     } else {
-                        bytes(0x28db, 2);
-                        bytes(0x0548, 2);
+                        insn(0x28db);
+                        insn(0x0548);
                         bytes(16, 4);
-                        bytes(0x28db, 2);
-                        bytes(0xc9d9, 2);
+                        insn(0x28db);
+                        insn(0xc9d9);
                     }
                 }
                 else if (return_type == TY_EXT) ext_load(return_type, 0);
@@ -7460,9 +7460,9 @@ long function(long g, long t, long signature) {
     g_body_unit[g] = input_unit;
     g_defined[g] = 1;
     g_address[g] = pc;
-    bytes(0xe5894855, 4);
+    insn(0xe5894855);
     layout_record(0, 7);
-    bytes(0xec8148, 3);
+    insn(0xec8148);
     long frame_site = pc;
     bytes(0, 4);
     return_slot = 0;
