@@ -8,6 +8,7 @@ int code_map[1048576];
  * homes of its most frequently accessed scalar objects. Count retained
  * qword reads and writes, independently of symbol names. */
 #define ANCHORED_OPERAND 1
+#define ANCHORED_IMM8 2
 #define FIX_ANCHORED_OBJECT 27
 #define BSS_ANCHORS 3
 #define BSS_ANCHOR_SPAN 256
@@ -15,13 +16,13 @@ long bss_anchor[BSS_ANCHORS];
 int object_accesses[8192];
 
 long qword_object_fix(long i) {
-    if (fix_kind[i] != 26) return 0;
+    if (fix_kind[i] != 26 && fix_kind[i] != FIX_RIP_IMM8) return 0;
     long g = fix_symbol[i];
     long site = fix_site[i];
     if (!g_allocated[g] || g_address[g] < bss_base || site < 3 ||
-        code[site-3] != 0x48 || code[site-1] != 5) return 0;
+        code[site-3] != 0x48 || (code[site-1] & 0xc7) != 5) return 0;
     long op = code[site-2] & 255;
-    return op == 0x8b || op == 0x89 ? g : 0;
+    return op == 0x8b || op == 0x89 || op == 0x83 ? g : 0;
 }
 
 void choose_bss_anchors(void) {
@@ -69,7 +70,8 @@ void choose_bss_anchors(void) {
             if (g && g_address[g] - base >= -128 && g_address[g] - base <= 127) {
                 long site = fix_site[i];
                 code[site-3] = 0x49;
-                code[site-1] = 0x45 + slot;
+                code[site-1] = (code[site-1] & 0x38) | (0x45 + slot);
+                if (fix_kind[i] == FIX_RIP_IMM8) code[site+1] = code[site+4];
                 code[site] = g_address[g] - base;
                 fix_kind[i] = FIX_ANCHORED_OBJECT;
                 chosen++;
@@ -96,8 +98,9 @@ void choose_bss_anchors(void) {
         }
         write--;
         branch_position[write] = position;
-        branch_opcode[write] = ANCHORED_OPERAND;
-        branch_width[write] = 4;
+        long extra = (code[position+1] & 255) == 0x83;
+        branch_opcode[write] = ANCHORED_OPERAND + extra;
+        branch_width[write] = 4 + extra;
         chosen--;
     }
     branch_count = total;
@@ -105,6 +108,7 @@ void choose_bss_anchors(void) {
 
 long original_width(long index) {
     if (!branch_opcode[index] || branch_opcode[index] == ANCHORED_OPERAND) return 7;
+    if (branch_opcode[index] == ANCHORED_IMM8) return 8;
     if ((branch_opcode[index] & 255) == 0xeb) return 5;
     return 6;
 }
@@ -140,7 +144,7 @@ void relax_code(void) {
             long offset = branch_position[i];
             long width = branch_width[i];
             long size = original_width(i);
-            if (branch_opcode[i] == ANCHORED_OPERAND) {
+            if (branch_opcode[i] == ANCHORED_OPERAND || branch_opcode[i] == ANCHORED_IMM8) {
                 i++;
                 continue;
             }
@@ -179,9 +183,9 @@ void relax_code(void) {
             long size = original_width(index);
             long width = branch_width[index];
             long opcode = branch_opcode[index] & 255;
-            if (opcode == ANCHORED_OPERAND) {
+            if (opcode == ANCHORED_OPERAND || opcode == ANCHORED_IMM8) {
                 long j = 0;
-                while (j < 4) {
+                while (j < width) {
                     code[write+j] = code[read+j];
                     j++;
                 }

@@ -660,6 +660,8 @@ int union_at[16384];
 short union_field[16384];
 long union_count;
 
+long discardable_store_end;
+
 void mark_output(long *mark) {
     mark[0] = pc;
     mark[1] = dc;
@@ -672,6 +674,7 @@ void mark_output(long *mark) {
 }
 
 void discard_output(long *mark) {
+    discardable_store_end = 0;
     while (pc > mark[0]) {
         pc = pc - 1;
         code[pc] = 0;
@@ -2887,6 +2890,9 @@ extern long libc_mode;
 
 /* Consume the relocation of an immediately preceding LEA of a data
  * symbol. Dynamic imports may require an extra GOT load. */
+/* Native RIP displacement followed by one immediate byte. */
+#define FIX_RIP_IMM8 28
+
 long rip_object(void) {
     if (!optimize || libc_mode || !fix_count || pc < 7 ||
         code[pc-7] != 0x48 || (code[pc-6] & 255) != 0x8d || code[pc-5] != 5) return 0;
@@ -5255,6 +5261,60 @@ void conditional_expression(long p) {
     result = common;
 }
 
+
+/* Fuse an unused qword assignment of the form x = x +/- imm8. Only a
+ * matching load, immediate ALU operation and nonvolatile store qualify. */
+void compact_discarded_store(long begin) {
+    if (!optimize || pc != discardable_store_end || pc - begin < 12) return;
+    long size = 0;
+    long frame = 0;
+    if (code[pc-4] == 0x48 && (code[pc-3] & 255) == 0x89 && code[pc-2] == 0x45) {
+        size = 4;
+        frame = 1;
+    } else if (pc - begin >= 18 && code[pc-7] == 0x48 && (code[pc-6] & 255) == 0x89) {
+        if ((code[pc-5] & 255) == 0x85) {
+            size = 7;
+            frame = 1;
+        } else if (!object_mode && code[pc-5] == 5) size = 7;
+    }
+    if (!size) return;
+    long start = pc - 2 * size - 4;
+    long alu = start + size;
+    long dest = alu + 4;
+    if (last_join > start || code[start] != 0x48 || (code[start+1] & 255) != 0x8b ||
+        code[alu] != 0x48 || (code[alu+1] & 255) != 0x83) return;
+    long op = code[alu+2] & 255;
+    if (op != 0xc0 && op != 0xe8) return;
+    long imm = code[alu+3];
+    if (frame) {
+        if (fix_count && fix_site[fix_count-1] >= start) return;
+        long i = 2;
+        while (i < size && code[start+i] == code[dest+i]) i++;
+        if (i != size) return;
+        long offset = size == 4 ? code[start+3] : signed_word(start+3);
+        erase_code(start);
+        insn(0x8348);
+        long modrm = (size == 4 ? 0x45 : 0x85) + (op & 0x38);
+        byte(modrm);
+        bytes(offset, size - 3);
+        byte(imm);
+    } else {
+        long i = fix_count - 2;
+        if (i < 0 || fix_kind[i] != 26 || fix_kind[i+1] != 26 ||
+            fix_site[i] != start+3 || fix_site[i+1] != dest+3 ||
+            fix_symbol[i] != fix_symbol[i+1] || code[start+2] != 5) return;
+        long symbol = fix_symbol[i];
+        fix_count = i;
+        erase_code(start);
+        insn(0x8348);
+        byte(5 + (op & 0x38));
+        long site = pc;
+        bytes(0, 4);
+        byte(imm);
+        relocation(FIX_RIP_IMM8, symbol, site);
+    }
+}
+
 void expression_inner(long min) {
     unary();
     long op = token;
@@ -5291,6 +5351,7 @@ void expression_inner(long min) {
                     atomic_update(lhs, op - COMPOUND, 0);
                 }
             } else {
+                long nonvolatile = !(qualifiers(lhs) & 2);
                 lhs = plain(lhs);
                 long plain_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
                                    !field && optimize && op == '=' && !aggregate(lhs);
@@ -5330,6 +5391,7 @@ void expression_inner(long min) {
                     else if (lhs == TY_EXT) copy_object(10);
                     else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
                     else store_at(width(lhs), direct_store, offset);
+                    discardable_store_end = nonvolatile && (direct_store || symbol) && width(lhs) == 8 ? pc : 0;
                 }
             }
         } else if (op == '?') {
@@ -7418,9 +7480,12 @@ void statement_inner(void) {
         patch(jump(0xe9), loop_target);
     } else if (!accept(';')) {
         discarded_call = token == ID ? start : -1;
+        long begin = pc;
+        discardable_store_end = 0;
         expression_list();
         discarded_call = -1;
         rvalue();
+        compact_discarded_store(begin);
         expect(';');
     }
 }
