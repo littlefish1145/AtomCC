@@ -1512,102 +1512,6 @@ long double fold_abs_l(long double x) { union { long double f; unsigned long w[2
 long double fold_mono_l(long double x) { if (fold_isinf_l(x)) return fold_copysign_l(1.0L, x); return fold_copysign_l(0.0L, x); }
 long double fold_pow2_l(int k) { union { long double f; unsigned long w[2]; } v; v.w[0] = 0x8000000000000000UL; v.w[1] = (unsigned long)(k + 16383); return v.f; }
 int fold_ilogb_l(long double x) { union { long double f; unsigned long w[2]; } v; v.f = x; int e = (int)(v.w[1] & 0x7fffUL); if (!e) return -16382; e = e - 16383; if (e > 16382) e = 16382; return e; }
-void fold_mul_f(float ar, float ai, float br, float bi, float *pr, float *pi) {
-    float ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
-    float x = ac - bd, y = ad + bc;
-    int recalc = 0;
-    if (fold_isnan_f(x) && fold_isnan_f(y)) {
-        if (fold_isinf_f(ar) || fold_isinf_f(ai)) {
-            ar = fold_mono_f(ar); ai = fold_mono_f(ai);
-            if (fold_isnan_f(br)) br = fold_copysign_f(0.0F, br);
-            if (fold_isnan_f(bi)) bi = fold_copysign_f(0.0F, bi);
-            recalc = 1;
-        }
-        if (fold_isinf_f(br) || fold_isinf_f(bi)) {
-            br = fold_mono_f(br); bi = fold_mono_f(bi);
-            if (fold_isnan_f(ar)) ar = fold_copysign_f(0.0F, ar);
-            if (fold_isnan_f(ai)) ai = fold_copysign_f(0.0F, ai);
-            recalc = 1;
-        }
-        if (!recalc && (fold_isinf_f(ac) || fold_isinf_f(bd) || fold_isinf_f(ad) || fold_isinf_f(bc))) {
-            if (fold_isnan_f(ar)) ar = fold_copysign_f(0.0F, ar);
-            if (fold_isnan_f(ai)) ai = fold_copysign_f(0.0F, ai);
-            if (fold_isnan_f(br)) br = fold_copysign_f(0.0F, br);
-            if (fold_isnan_f(bi)) bi = fold_copysign_f(0.0F, bi);
-            recalc = 1;
-        }
-        if (recalc) {
-            float infv = fold_inf_f();
-            x = infv * (ar * br - ai * bi);
-            y = infv * (ar * bi + ai * br);
-        }
-    }
-    *pr = x; *pi = y;
-}
-void fold_mul_d(double ar, double ai, double br, double bi, double *pr, double *pi) {
-    double ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
-    double x = ac - bd, y = ad + bc;
-    int recalc = 0;
-    if (fold_isnan_d(x) && fold_isnan_d(y)) {
-        if (fold_isinf_d(ar) || fold_isinf_d(ai)) {
-            ar = fold_mono_d(ar); ai = fold_mono_d(ai);
-            if (fold_isnan_d(br)) br = fold_copysign_d(0.0, br);
-            if (fold_isnan_d(bi)) bi = fold_copysign_d(0.0, bi);
-            recalc = 1;
-        }
-        if (fold_isinf_d(br) || fold_isinf_d(bi)) {
-            br = fold_mono_d(br); bi = fold_mono_d(bi);
-            if (fold_isnan_d(ar)) ar = fold_copysign_d(0.0, ar);
-            if (fold_isnan_d(ai)) ai = fold_copysign_d(0.0, ai);
-            recalc = 1;
-        }
-        if (!recalc && (fold_isinf_d(ac) || fold_isinf_d(bd) || fold_isinf_d(ad) || fold_isinf_d(bc))) {
-            if (fold_isnan_d(ar)) ar = fold_copysign_d(0.0, ar);
-            if (fold_isnan_d(ai)) ai = fold_copysign_d(0.0, ai);
-            if (fold_isnan_d(br)) br = fold_copysign_d(0.0, br);
-            if (fold_isnan_d(bi)) bi = fold_copysign_d(0.0, bi);
-            recalc = 1;
-        }
-        if (recalc) {
-            double infv = fold_inf_d();
-            x = infv * (ar * br - ai * bi);
-            y = infv * (ar * bi + ai * br);
-        }
-    }
-    *pr = x; *pi = y;
-}
-void fold_mul_l(long double ar, long double ai, long double br, long double bi, long double *pr, long double *pi) {
-    long double ac = ar * br, bd = ai * bi, ad = ar * bi, bc = ai * br;
-    long double x = ac - bd, y = ad + bc;
-    int recalc = 0;
-    if (fold_isnan_l(x) && fold_isnan_l(y)) {
-        if (fold_isinf_l(ar) || fold_isinf_l(ai)) {
-            ar = fold_mono_l(ar); ai = fold_mono_l(ai);
-            if (fold_isnan_l(br)) br = fold_copysign_l(0.0L, br);
-            if (fold_isnan_l(bi)) bi = fold_copysign_l(0.0L, bi);
-            recalc = 1;
-        }
-        if (fold_isinf_l(br) || fold_isinf_l(bi)) {
-            br = fold_mono_l(br); bi = fold_mono_l(bi);
-            if (fold_isnan_l(ar)) ar = fold_copysign_l(0.0L, ar);
-            if (fold_isnan_l(ai)) ai = fold_copysign_l(0.0L, ai);
-            recalc = 1;
-        }
-        if (!recalc && (fold_isinf_l(ac) || fold_isinf_l(bd) || fold_isinf_l(ad) || fold_isinf_l(bc))) {
-            if (fold_isnan_l(ar)) ar = fold_copysign_l(0.0L, ar);
-            if (fold_isnan_l(ai)) ai = fold_copysign_l(0.0L, ai);
-            if (fold_isnan_l(br)) br = fold_copysign_l(0.0L, br);
-            if (fold_isnan_l(bi)) bi = fold_copysign_l(0.0L, bi);
-            recalc = 1;
-        }
-        if (recalc) {
-            long double infv = fold_inf_l();
-            x = infv * (ar * br - ai * bi);
-            y = infv * (ar * bi + ai * br);
-        }
-    }
-    *pr = x; *pi = y;
-}
 void fold_div_f(float ar, float ai, float br, float bi, float *pr, float *pi) {
     double da = ar, db = ai, dcc = br, dd = bi;
     double den = (dcc * dcc) + (dd * dd);
@@ -1629,42 +1533,179 @@ void fold_div_f(float ar, float ai, float br, float bi, float *pr, float *pi) {
     }
     *pr = qr; *pi = qi;
 }
-void fold_div_d(double ar, double ai, double br, double bi, double *pr, double *pi) {
-    double den, ratio, qr, qi;
-    double rb = 0x1.fffffffffffffp1022;
-    double rmin = 0x1p-1022;
-    double rmin2 = 0x1p-52;
-    double rmins = 0x1p52;
-    double rmax2 = 0x1.fffffffffffffp970;
-    int swap = fold_abs_d(br) < fold_abs_d(bi);
-    double lead = swap ? bi : br;
-    if (fold_abs_d(lead) >= rb) {
-        ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2;
-        lead = swap ? bi : br;
-    }
-    double magnitude = fold_abs_d(lead);
-    if (magnitude < rmin2 ||
-        ((fold_abs_d(ar) < rmin && fold_abs_d(ai) < rmax2 && magnitude < rmax2) ||
-         (fold_abs_d(ai) < rmin && fold_abs_d(ar) < rmax2 && magnitude < rmax2))) {
-        ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins;
-        lead = swap ? bi : br;
-    }
-    double side = swap ? br : bi;
-    ratio = side / lead;
-    den = (side * ratio) + lead;
-    double x = swap ? ar : ai;
-    double y = swap ? ai : ar;
-    double xr, yi;
-    if (fold_abs_d(ratio) > rmin) {
-        xr = x * ratio;
-        qr = (xr + y) / den;
-        yi = y * ratio;
+/* The scaled double and extended algorithms have the same control flow.
+ * Keep each arithmetic operation in its original floating type. */
+union FoldValue {
+    float f;
+    double d;
+    long double l;
+};
+
+enum {
+    FOLD_AR, FOLD_AI, FOLD_BR, FOLD_BI, FOLD_SCALE, FOLD_RATIO,
+    FOLD_DEN, FOLD_XR, FOLD_YI, FOLD_QR, FOLD_QI, FOLD_SLOTS
+};
+
+enum { FOLD_ADD, FOLD_SUB, FOLD_MUL, FOLD_DIV };
+
+#define FOLD_EVAL(member)                                                     \
+    if (op == FOLD_ADD) v[out].member = v[a].member + v[b].member;              \
+    else if (op == FOLD_SUB) v[out].member = v[a].member - v[b].member;         \
+    else if (op == FOLD_MUL) v[out].member = v[a].member * v[b].member;         \
+    else v[out].member = v[a].member / v[b].member
+
+void fold_eval(long t, union FoldValue *v, unsigned long args) {
+    long op = args >> 12;
+    long out = (args >> 8) & 15;
+    long a = (args >> 4) & 15;
+    long b = args & 15;
+    if (t == TY_FLOAT) {
+        FOLD_EVAL(f);
+    } else if (t == TY_DOUBLE) {
+        FOLD_EVAL(d);
     } else {
-        xr = side * (x / lead);
-        qr = (swap ? xr + y : y + xr) / den;
-        yi = side * (y / lead);
+        FOLD_EVAL(l);
     }
-    qi = (swap ? yi - x : x - yi) / den;
+}
+#undef FOLD_EVAL
+
+#define EVAL(op, out, a, b) fold_eval(t, v, ((op) << 12) | ((out) << 8) | ((a) << 4) | (b))
+
+long double fold_magnitude(long t, union FoldValue *v) {
+    if (t == TY_DOUBLE) return fold_abs_d(v->d);
+    return fold_abs_l(v->l);
+}
+
+void fold_scale_inputs(long t, union FoldValue *v, long down) {
+    if (t == TY_DOUBLE) v[FOLD_SCALE].d = down ? 2.0 : 0x1p52;
+    else v[FOLD_SCALE].l = down ? 2.0L : 0x1p63L;
+    long i = FOLD_AR;
+    while (i <= FOLD_BI) {
+        EVAL(down ? FOLD_DIV : FOLD_MUL, i, i, FOLD_SCALE);
+        i++;
+    }
+}
+
+void fold_div_scaled(long t, union FoldValue *v) {
+    long double rb = t == TY_DOUBLE ? 0x1.fffffffffffffp1022L : 0x1.fffffffffffffffep16382L;
+    long double rmin = t == TY_DOUBLE ? 0x1p-1022L : 0x1p-16382L;
+    long double rmin2 = t == TY_DOUBLE ? 0x1p-52L : 0x1p-63L;
+    long double rmax2 = t == TY_DOUBLE ? 0x1.fffffffffffffp970L : 0x1.fffffffffffffffep16319L;
+    long swap = fold_magnitude(t, v + FOLD_BR) < fold_magnitude(t, v + FOLD_BI);
+    long lead = swap ? FOLD_BI : FOLD_BR;
+    long side = swap ? FOLD_BR : FOLD_BI;
+    if (fold_magnitude(t, v + lead) >= rb) fold_scale_inputs(t, v, 1);
+    long double magnitude = fold_magnitude(t, v + lead);
+    if (magnitude < rmin2 ||
+        (magnitude < rmax2 &&
+         ((fold_magnitude(t, v + FOLD_AR) < rmin && fold_magnitude(t, v + FOLD_AI) < rmax2) ||
+          (fold_magnitude(t, v + FOLD_AI) < rmin && fold_magnitude(t, v + FOLD_AR) < rmax2))))
+        fold_scale_inputs(t, v, 0);
+    EVAL(FOLD_DIV, FOLD_RATIO, side, lead);
+    EVAL(FOLD_MUL, FOLD_DEN, side, FOLD_RATIO);
+    EVAL(FOLD_ADD, FOLD_DEN, FOLD_DEN, lead);
+    long x = swap ? FOLD_AR : FOLD_AI;
+    long y = swap ? FOLD_AI : FOLD_AR;
+    if (fold_magnitude(t, v + FOLD_RATIO) > rmin) {
+        EVAL(FOLD_MUL, FOLD_XR, x, FOLD_RATIO);
+        EVAL(FOLD_ADD, FOLD_QR, FOLD_XR, y);
+        EVAL(FOLD_MUL, FOLD_YI, y, FOLD_RATIO);
+    } else {
+        EVAL(FOLD_DIV, FOLD_XR, x, lead);
+        EVAL(FOLD_MUL, FOLD_XR, side, FOLD_XR);
+        if (swap) EVAL(FOLD_ADD, FOLD_QR, FOLD_XR, y);
+        else EVAL(FOLD_ADD, FOLD_QR, y, FOLD_XR);
+        EVAL(FOLD_DIV, FOLD_YI, y, lead);
+        EVAL(FOLD_MUL, FOLD_YI, side, FOLD_YI);
+    }
+    EVAL(FOLD_DIV, FOLD_QR, FOLD_QR, FOLD_DEN);
+    if (swap) EVAL(FOLD_SUB, FOLD_QI, FOLD_YI, x);
+    else EVAL(FOLD_SUB, FOLD_QI, x, FOLD_YI);
+    EVAL(FOLD_DIV, FOLD_QI, FOLD_QI, FOLD_DEN);
+}
+void fold_store(long t, union FoldValue *v, long double x) {
+    if (t == TY_FLOAT) v->f = (float)x;
+    else if (t == TY_DOUBLE) v->d = (double)x;
+    else v->l = x;
+}
+
+long double fold_read(long t, const union FoldValue *v) {
+    if (t == TY_FLOAT) return v->f;
+    if (t == TY_DOUBLE) return v->d;
+    return v->l;
+}
+
+/* A pair is normalized to signed ones and zeros when it contains an
+ * infinity. Otherwise only its NaNs need replacing with signed zero. */
+long fold_class(long t, const union FoldValue *v) {
+    if (t == TY_FLOAT) return fold_isnan_f(v->f) ? 2 : fold_isinf_f(v->f);
+    if (t == TY_DOUBLE) return fold_isnan_d(v->d) ? 2 : fold_isinf_d(v->d);
+    return fold_isnan_l(v->l) ? 2 : fold_isinf_l(v->l);
+}
+
+void fold_normalize(long t, union FoldValue *v, int kind, long mono) {
+    if (!mono && kind != 2) return;
+    long one = kind == 1;
+    if (t == TY_FLOAT) v->f = fold_copysign_f(one ? 1.0F : 0.0F, v->f);
+    else if (t == TY_DOUBLE) v->d = fold_copysign_d(one ? 1.0 : 0.0, v->d);
+    else v->l = fold_copysign_l(one ? 1.0L : 0.0L, v->l);
+}
+
+void fold_mul_parts(long t, union FoldValue *v) {
+    EVAL(FOLD_MUL, FOLD_DEN, FOLD_AR, FOLD_BR);
+    EVAL(FOLD_MUL, FOLD_RATIO, FOLD_AI, FOLD_BI);
+    EVAL(FOLD_MUL, FOLD_XR, FOLD_AR, FOLD_BI);
+    EVAL(FOLD_MUL, FOLD_YI, FOLD_AI, FOLD_BR);
+    EVAL(FOLD_SUB, FOLD_QR, FOLD_DEN, FOLD_RATIO);
+    EVAL(FOLD_ADD, FOLD_QI, FOLD_XR, FOLD_YI);
+}
+
+long fold_mul_const(long t, long c, long double ar, long double ai, long double br, long double bi) {
+    union FoldValue v[FOLD_SLOTS];
+    fold_store(t, v + FOLD_AR, ar);
+    fold_store(t, v + FOLD_AI, ai);
+    fold_store(t, v + FOLD_BR, br);
+    fold_store(t, v + FOLD_BI, bi);
+    fold_mul_parts(t, v);
+    if (fold_class(t, v + FOLD_QR) == 2 && fold_class(t, v + FOLD_QI) == 2) {
+        int a = fold_class(t, v + FOLD_AR);
+        int b = fold_class(t, v + FOLD_AI);
+        int d = fold_class(t, v + FOLD_BR);
+        int e = fold_class(t, v + FOLD_BI);
+        if (a == 1 || b == 1 || d == 1 || e == 1 ||
+            fold_class(t, v + FOLD_DEN) == 1 || fold_class(t, v + FOLD_RATIO) == 1 ||
+            fold_class(t, v + FOLD_XR) == 1 || fold_class(t, v + FOLD_YI) == 1) {
+            long mono_a = a == 1 || b == 1;
+            long mono_b = d == 1 || e == 1;
+            fold_normalize(t, v + FOLD_AR, a, mono_a);
+            fold_normalize(t, v + FOLD_AI, b, mono_a);
+            fold_normalize(t, v + FOLD_BR, d, mono_b);
+            fold_normalize(t, v + FOLD_BI, e, mono_b);
+            fold_mul_parts(t, v);
+            if (t == TY_FLOAT) v[FOLD_SCALE].f = fold_inf_f();
+            else if (t == TY_DOUBLE) v[FOLD_SCALE].d = fold_inf_d();
+            else v[FOLD_SCALE].l = fold_inf_l();
+            EVAL(FOLD_MUL, FOLD_QR, FOLD_SCALE, FOLD_QR);
+            EVAL(FOLD_MUL, FOLD_QI, FOLD_SCALE, FOLD_QI);
+        }
+    }
+    return complex_pack(c, fold_read(t, v + FOLD_QR), fold_read(t, v + FOLD_QI));
+}
+#undef EVAL
+
+void fold_div_d(double ar, double ai, double br, double bi, double *pr, double *pi) {
+    union FoldValue v[FOLD_SLOTS];
+    v[FOLD_AR].d = ar;
+    v[FOLD_AI].d = ai;
+    v[FOLD_BR].d = br;
+    v[FOLD_BI].d = bi;
+    fold_div_scaled(TY_DOUBLE, v);
+    ar = v[FOLD_AR].d;
+    ai = v[FOLD_AI].d;
+    br = v[FOLD_BR].d;
+    bi = v[FOLD_BI].d;
+    double qr = v[FOLD_QR].d;
+    double qi = v[FOLD_QI].d;
     if (fold_isnan_d(qr) && fold_isnan_d(qi)) {
         if (br == 0.0 && bi == 0.0 && (!fold_isnan_d(ar) || !fold_isnan_d(ai))) {
             double sb = fold_copysign_d(fold_inf_d(), br);
@@ -1682,41 +1723,18 @@ void fold_div_d(double ar, double ai, double br, double bi, double *pr, double *
     *pr = qr; *pi = qi;
 }
 void fold_div_l(long double ar, long double ai, long double br, long double bi, long double *pr, long double *pi) {
-    long double den, ratio, qr, qi;
-    long double rb = 0x1.fffffffffffffffep16382L;
-    long double rmin = 0x1p-16382L;
-    long double rmin2 = 0x1p-63L;
-    long double rmins = 0x1p63L;
-    long double rmax2 = 0x1.fffffffffffffffep16319L;
-    int swap = fold_abs_l(br) < fold_abs_l(bi);
-    long double lead = swap ? bi : br;
-    if (fold_abs_l(lead) >= rb) {
-        ar = ar / 2; ai = ai / 2; br = br / 2; bi = bi / 2;
-        lead = swap ? bi : br;
-    }
-    long double magnitude = fold_abs_l(lead);
-    if (magnitude < rmin2 ||
-        ((fold_abs_l(ar) < rmin && fold_abs_l(ai) < rmax2 && magnitude < rmax2) ||
-         (fold_abs_l(ai) < rmin && fold_abs_l(ar) < rmax2 && magnitude < rmax2))) {
-        ar = ar * rmins; ai = ai * rmins; br = br * rmins; bi = bi * rmins;
-        lead = swap ? bi : br;
-    }
-    long double side = swap ? br : bi;
-    ratio = side / lead;
-    den = (side * ratio) + lead;
-    long double x = swap ? ar : ai;
-    long double y = swap ? ai : ar;
-    long double xr, yi;
-    if (fold_abs_l(ratio) > rmin) {
-        xr = x * ratio;
-        qr = (xr + y) / den;
-        yi = y * ratio;
-    } else {
-        xr = side * (x / lead);
-        qr = (swap ? xr + y : y + xr) / den;
-        yi = side * (y / lead);
-    }
-    qi = (swap ? yi - x : x - yi) / den;
+    union FoldValue v[FOLD_SLOTS];
+    v[FOLD_AR].l = ar;
+    v[FOLD_AI].l = ai;
+    v[FOLD_BR].l = br;
+    v[FOLD_BI].l = bi;
+    fold_div_scaled(TY_EXT, v);
+    ar = v[FOLD_AR].l;
+    ai = v[FOLD_AI].l;
+    br = v[FOLD_BR].l;
+    bi = v[FOLD_BI].l;
+    long double qr = v[FOLD_QR].l;
+    long double qi = v[FOLD_QI].l;
     if (fold_isnan_l(qr) && fold_isnan_l(qi)) {
         if (br == 0.0L && bi == 0.0L && (!fold_isnan_l(ar) || !fold_isnan_l(ai))) {
             long double sb = fold_copysign_l(fold_inf_l(), br);
@@ -1746,6 +1764,7 @@ long complex_fold_binary(long op, long at, long av, long bt, long bv, long *out_
     long double ai0 = complex_operand_imag(at, av);
     long double br0 = complex_operand_real(bt, bv);
     long double bi0 = complex_operand_imag(bt, bv);
+    if (op == '*') return fold_mul_const(t, c, ar0, ai0, br0, bi0);
     if (t == TY_FLOAT) {
         float ar = (float)ar0;
         float ai = (float)ai0;
@@ -1756,8 +1775,7 @@ long complex_fold_binary(long op, long at, long av, long bt, long bv, long *out_
         if (op == '+') return complex_pack(c, ar + br, ai + bi);
         if (op == '-') return complex_pack(c, ar - br, ai - bi);
         float rr, ri;
-        if (op == '*') fold_mul_f(ar, ai, br, bi, &rr, &ri);
-        else fold_div_f(ar, ai, br, bi, &rr, &ri);
+        fold_div_f(ar, ai, br, bi, &rr, &ri);
         return complex_pack(c, rr, ri);
     }
     if (t == TY_DOUBLE) {
@@ -1770,8 +1788,7 @@ long complex_fold_binary(long op, long at, long av, long bt, long bv, long *out_
         if (op == '+') return complex_pack(c, ar + br, ai + bi);
         if (op == '-') return complex_pack(c, ar - br, ai - bi);
         double rr, ri;
-        if (op == '*') fold_mul_d(ar, ai, br, bi, &rr, &ri);
-        else fold_div_d(ar, ai, br, bi, &rr, &ri);
+        fold_div_d(ar, ai, br, bi, &rr, &ri);
         return complex_pack(c, rr, ri);
     }
     if (op == EQ) return ar0 == br0 && ai0 == bi0;
@@ -1779,8 +1796,7 @@ long complex_fold_binary(long op, long at, long av, long bt, long bv, long *out_
     if (op == '+') return complex_pack(c, ar0 + br0, ai0 + bi0);
     if (op == '-') return complex_pack(c, ar0 - br0, ai0 - bi0);
     long double rr, ri;
-    if (op == '*') fold_mul_l(ar0, ai0, br0, bi0, &rr, &ri);
-    else fold_div_l(ar0, ai0, br0, bi0, &rr, &ri);
+    fold_div_l(ar0, ai0, br0, bi0, &rr, &ri);
     return complex_pack(c, rr, ri);
 }
 

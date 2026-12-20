@@ -3926,9 +3926,18 @@ static_assert(creal(qbig) == 1.0 && cimag(qbig) == 0.0, "qbig");
 constexpr long double complex lbig = 1e4000L + 1e4000Li;
 constexpr long double complex lq = lbig / lbig;
 static_assert(creall(lq) == 1.0L && cimagl(lq) == 0.0L, "lq");
+constexpr double complex qswap = (1.0 + 2.0i) / (3.0 + 4.0i);
+static_assert(creal(qswap) == 0.44 && cimag(qswap) == 0.08, "qswap");
+constexpr long double complex lsmall = 1e-4900L + 2e-4900Li;
+constexpr long double complex lsmallq = lsmall / lsmall;
+static_assert(creall(lsmallq) == 1.0L && cimagl(lsmallq) == 0.0L, "lsmallq");
+constexpr float complex fprod = (1.0f + 2.0fi) * (3.0f + 4.0fi);
+static_assert(crealf(fprod) == -5.0f && cimagf(fprod) == 10.0f, "fprod");
 constexpr double complex infz = __builtin_complex(1.0 / 0.0, 1.0 / 0.0);
 constexpr double complex infp = infz / 1.0i;
 static_assert(creal(infp) > 0 && cimag(infp) < 0, "infp");
+constexpr double complex mfix = infz * (1.0 + 1.0i);
+static_assert(creal(mfix) != creal(mfix) && cimag(mfix) > 0.0, "mfix");
 
 double complex ga = 2.0 + 3.0i;
 float complex gfa = 1.0f + 2.0fi;
