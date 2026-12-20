@@ -2879,6 +2879,30 @@ void relocation(long kind, long symbol, long site) {
     fix_count = fix_count + 1;
 }
 
+extern long libc_mode;
+
+/* Consume the relocation of an immediately preceding LEA of a data
+ * symbol. Dynamic imports may require an extra GOT load. */
+long rip_object(void) {
+    if (!optimize || libc_mode || !fix_count || pc < 7 ||
+        code[pc-7] != 0x48 || (code[pc-6] & 255) != 0x8d || code[pc-5] != 5) return 0;
+    long i = fix_count - 1;
+    if (fix_site[i] + 4 != pc || fix_kind[i] != (object_mode ? 2 : 26)) return 0;
+    long symbol = fix_symbol[i];
+    if (symbol <= 0 || (g_kind[symbol] != GLOBAL_OBJECT && g_kind[symbol] != GLOBAL_ARRAY))
+        return 0;
+    fix_count = i;
+    return symbol;
+}
+
+void rip_operand(long opcode, long count, long symbol) {
+    bytes(opcode, count);
+    byte(5);
+    long site = pc;
+    bytes(0, 4);
+    relocation(object_mode ? 2 : 26, symbol, site);
+}
+
 void object_address(long symbol, long address) {
     if (!object_mode) {
         if (symbol > 0) {
@@ -5264,10 +5288,13 @@ void expression_inner(long min) {
                 }
             } else {
                 lhs = plain(lhs);
-                long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
-                                    !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
+                long plain_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
+                                   !field && optimize && op == '=' && !aggregate(lhs);
+                long direct_store = plain_store && address_end == pc;
+                long symbol = plain_store && !direct_store ? rip_object() : 0;
                 long offset = address_offset;
                 if (direct_store) erase_code(address_start);
+                else if (symbol) erase_code(pc - 7);
                 else push();
                 if (op >= COMPOUND) {
                     if (aggregate(lhs)) fail_frontend(DIAG_INVALID_AGGREGATE_COMPOUND_ASSIGNMENT);
@@ -5289,8 +5316,13 @@ void expression_inner(long min) {
                     copy_object(width(lhs));
                 } else {
                     convert(lhs);
-                    if (!direct_store) pop(0x59);
-                    if (field) write_field(field);
+                    if (!direct_store && !symbol) pop(0x59);
+                    if (symbol) {
+                        long size = width(lhs);
+                        if (size == 2) byte(0x66);
+                        if (size == 8) byte(0x48);
+                        rip_operand(size == 1 ? 0x88 : 0x89, 1, symbol);
+                    } else if (field) write_field(field);
                     else if (lhs == TY_EXT) copy_object(10);
                     else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
                     else store_at(width(lhs), direct_store, offset);

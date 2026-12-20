@@ -134,6 +134,9 @@ void pop(long opcode) {
     depth = depth - 1;
 }
 
+long rip_object(void);
+void rip_operand(long opcode, long count, long symbol);
+
 void load(long width, long uns) {
     long opcode;
     long n;
@@ -167,6 +170,12 @@ void load(long width, long uns) {
         frame_operand(opcode, n, address_offset);
         frame_load = width >= 4 ? width : 0;
     } else {
+        long symbol = rip_object();
+        if (symbol) {
+            pc -= 7;
+            rip_operand(opcode, n, symbol);
+            return;
+        }
         bytes(opcode, n);
         byte(0);
     }
