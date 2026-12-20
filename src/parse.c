@@ -19,9 +19,7 @@ int g_source_type[4096];
 int g_signature[4096];
 int g_source_signature[4096];
 long runtime_helpers[8];
-long runtime_needed;
 long runtime_dec_helpers[128];
-long decimal_runtime_needed;
 char helper_global[4096];
 long signature_count;
 int signature_result[4096];
@@ -2147,7 +2145,6 @@ void complex_binary(long op, long lhs, long rhs) {
     }
     long kind = op == '*' ? (t == TY_FLOAT ? 0 : t == TY_DOUBLE ? 1 : 2)
                           : (t == TY_FLOAT ? 3 : t == TY_DOUBLE ? 4 : 5);
-    runtime_needed = 1;
     long dest = reserve_frame(c, 0);
     long pad = depth & 1;
     if (pad) change_stack(8);
@@ -2237,7 +2234,6 @@ void mov_rsi_rax(void) {
 }
 
 void dec_call(long id) {
-    decimal_runtime_needed = 1;
     long pad = depth & 1;
     if (pad) change_stack(8);
     long site = jump(0xe8);
@@ -3485,7 +3481,12 @@ void constant_object(long at) {
     lvalue = 2;
 }
 
+long auto_name;
+long auto_length;
+
 void primary(void) {
+    if (auto_length && token == ID && same(start, length, auto_name, auto_length))
+        fail("auto object referenced in its initializer");
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
@@ -3599,7 +3600,7 @@ void primary(void) {
         } else g = global(p, n);
         if (!l && !local_backing && g && g_static[g] && active_function)
             g_inline_violation[active_function] = 1;
-        if (!l && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
+        if (!l && auto_pos >= 0 && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
         next();
         if (!l && (syscall_name || (g && g_kind[g] == GLOBAL_FUNCTION)) && accept('(')) {
@@ -6073,39 +6074,11 @@ void local_vla(long p, long n, long t, long count) {
 long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
                        long storage, long allow_body);
 
-void local_declarator(long t, long requested, long alias, long readonly, long inferred,
+void local_declarator(long t, long requested, long alias, long readonly,
                       long storage, long tls, long flags) {
     (void)flags;
     long p = declarator_name;
     long n = declarator_length;
-    if (inferred) {
-        expect('=');
-        long value = 0;
-        if (readonly) {
-            value = scalar_constant(TY_VOID);
-            t = result;
-            if (t == TY_EXT || complex_type(t) || decimal_type(t)) {
-                long at = allocate(width(t), alignment(t), 1);
-                write_scalar(at, t, value);
-                object_address(data_base - at - 1, at);
-            } else immediate(value);
-        } else {
-            expression(1);
-            rvalue();
-            t = result;
-        }
-        long i = add_local(p, n, qualify(t, (inferred >> 1) | readonly), 0);
-        if (aggregate(t)) {
-            push();
-            local_address(l_offset[i]);
-            bytes(0xc18948, 3);
-            pop(0x58);
-            copy_object(width(t));
-        } else init_store(t, l_offset[i]);
-        l_const[i] = readonly;
-        l_value[i] = value;
-        return;
-    }
     if (variable_array(plain(t) % TY_POINTER) && (alias || declarator_count >= 0)) enter_vla(0);
     if (alias) {
         long old = local(p, n);
@@ -6195,8 +6168,59 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
     }
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
-                       long storage, long allow_body);
+void auto_declaration(long qual, long requested, long readonly, long storage, long tls, long flags) {
+    long tape[AUTO_WORDS];
+    long mark[8];
+    long p = declarator_name;
+    long n = declarator_length;
+    long definitions = type_definitions;
+    long saved_frame = frame;
+    long fixes = data_fix_count;
+    long replay = !active_function || readonly || (storage & ST_STATIC);
+    if (replay) {
+        mark_output(mark);
+        auto_tokens = tape;
+        auto_pos = -1;
+        auto_used = 0;
+    }
+    auto_name = p;
+    auto_length = n;
+    expect('=');
+    expression(1);
+    rvalue();
+    auto_length = 0;
+    long t = result;
+    if (!width(t) || t == TY_VA || definitions != type_definitions) fail("invalid auto initializer");
+    if (token == ',') fail("invalid auto declarator");
+    long declared = qualify(t, qual | readonly);
+    if (!replay) {
+        long align = object_alignment(declared, requested, 0);
+        long i = add_local(p, n, declared, 0);
+        frame = (frame + align - 1) & -align;
+        l_offset[i] = -frame;
+        l_register[i] = storage & ST_REGISTER;
+        if (aggregate(t)) {
+            init_destination(-frame);
+            copy_object(width(t));
+        } else init_store(t, -frame);
+        return;
+    }
+    discard_output(mark);
+    frame = saved_frame;
+    data_fix_count = fixes;
+    declarator_name = p;
+    declarator_length = n;
+    declarator_count = 0;
+    if (auto_used >= AUTO_WORDS) fail("auto initializer token capacity exceeded");
+    token_fields(tape + auto_used, 0);
+    auto_used = auto_used + 10;
+    auto_pos = 0;
+    next();
+    if (active_function) local_declarator(declared, requested, 0, readonly, storage, tls, flags);
+    else global_declarator(declared, requested, 0, readonly, flags, tls, storage, 0);
+    auto_tokens = 0;
+    auto_used = auto_pos = 0;
+}
 
 void declaration(long flags) {
     long requested = 0;
@@ -6239,7 +6263,7 @@ void declaration(long flags) {
             if (readonly) fail("duplicate constexpr");
             readonly = 1;
             next();
-        } else if (active_function && word("auto")) {
+        } else if (word("auto")) {
             if (inferred) fail("duplicate auto");
             inferred = 1;
             next();
@@ -6255,22 +6279,23 @@ void declaration(long flags) {
             base = type_specifier();
         } else break;
     }
-    if (inferred && (alias || tls || storage)) fail("invalid auto declaration");
+    if (inferred && (alias || (base && (!active_function || tls || storage)) ||
+        (active_function && (storage & ST_EXTERN)))) fail("invalid auto declaration");
     if (base) {
         inferred = 0;
         base = qualify(base, qual);
     } else {
         if (readonly && (qual & 14)) fail("invalid constexpr declaration");
-        inferred = 1 | (qual << 1);
+        inferred = 1;
     }
     if (alias && (readonly || tls || storage || inferred)) fail("invalid typedef declaration");
     if (readonly && definitions != type_definitions)
         fail("type definition in constexpr declaration");
-    if (tls && (alias || readonly || inferred || (storage & ST_REGISTER)))
+    if (tls && (alias || readonly || (storage & ST_REGISTER)))
         fail("invalid thread_local declaration");
     if (tls && active_function && !(storage & (ST_STATIC | ST_EXTERN)))
         fail("block-scope thread_local requires static or extern");
-    if (requested && (alias || inferred)) fail("invalid aligned declaration");
+    if (requested && alias) fail("invalid aligned declaration");
     if (tag && !alias && !readonly && !tls && !storage && accept(';')) return;
     long first = 1;
     do {
@@ -6289,8 +6314,10 @@ void declaration(long flags) {
             t = qualify(t, 1);
         }
         if (inferred && (t || !first)) fail("invalid auto declarator");
-        if (active_function)
-            local_declarator(t, requested, alias, readonly, inferred, storage, tls, flags | extra);
+        if (inferred)
+            auto_declaration(qual, requested, readonly, storage, tls, flags | extra);
+        else if (active_function)
+            local_declarator(t, requested, alias, readonly, storage, tls, flags | extra);
         else if (global_declarator(t, requested, alias, readonly, flags | extra, tls,
                                    storage, 1)) {
             if (!first) fail("function definition in declaration list");

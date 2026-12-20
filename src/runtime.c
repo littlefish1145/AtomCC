@@ -270,6 +270,19 @@ void append_runtime_source(char *text) {
 }
 
 void runtime_translation_unit(long definitions, long definitions_end) {
+    /* Only retained calls need helpers. Type probes and unevaluated
+     * expressions have already discarded their relocation records. */
+    long runtime_needed = 0;
+    long decimal_runtime_needed = 0;
+    long fix = 0;
+    while (fix < fix_count) {
+        if (fix_kind[fix] == 10) {
+            if (fix_symbol[fix] >= 100) decimal_runtime_needed = 1;
+            else runtime_needed = 1;
+        }
+        fix = fix + 1;
+    }
+    if (!runtime_needed && !decimal_runtime_needed) return;
     macro_count = 0;
     parameter_used = 0;
     predefined_count = 0;

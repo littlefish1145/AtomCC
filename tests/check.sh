@@ -4359,4 +4359,65 @@ reject 'invalid constexpr declaration' "$work/broken.c"
 echo 'int f(void){const auto x=1; x=2; return x;}' > "$work/broken.c"
 reject 'modification of const object' "$work/broken.c"
 
+cat > "$work/inference.c" <<'SRC'
+#define VAL(n) ((n)*2)
+int data[3]={1,2,3};
+int add(int a,int b){return a+b;}
+auto g=VAL(20);
+static auto offset=&data[1];
+auto text="abc";
+auto call=add;
+constexpr auto f=0.5;
+constexpr auto zero=nullptr;
+constexpr auto pn=(int*)0;
+thread_local auto tls=4;
+struct A{int x;};
+constexpr struct A a={42};
+constexpr auto b=a;
+static_assert(b.x==42 && sizeof(g)==4);
+int inc(void){ static auto n=40;return ++n; }
+int main(void){
+    register auto x=2;
+    alignas(16) auto y=40L;
+    static thread_local auto q=3;
+    constexpr auto local=b;
+    static_assert(local.x==42);
+    if (inc()!=41 || inc()!=42 || tls!=4 || q!=3) return 1;
+    if (f!=0.5 || pn || zero || text[1]!='b' || offset!=data+1 || x+y!=42) return 2;
+    if ((unsigned long)&y%16) return 3;
+    return call(g,*offset);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inference.c" -o "$work/inference"
+    status_is 42 "$work/inference"
+    "$compiler" "$mode" -c "$work/inference.c" -o "$work/inference.o"
+    if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+        "${REFERENCE_CC:-cc}" "$work/inference.o" -o "$work/inference"
+        status_is 42 "$work/inference"
+    fi
+done
+echo 'int x=3; int f(void){auto x=x; return x;}' > "$work/broken.c"
+reject 'auto object referenced in its initializer' "$work/broken.c"
+echo 'auto int x=1;' > "$work/broken.c"
+reject 'invalid auto declaration' "$work/broken.c"
+echo 'int f(void){register auto x=1; int *p=&x; return *p;}' > "$work/broken.c"
+reject 'cannot take address of register object' "$work/broken.c"
+echo 'int f(void){auto x=(void)1; return 0;}' > "$work/broken.c"
+reject 'invalid auto initializer' "$work/broken.c"
+echo 'auto x=1,y=2;' > "$work/broken.c"
+reject 'invalid auto declarator' "$work/broken.c"
+echo 'int f(void); static auto x=f();' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
+# Type inference must not retain helpers or emit two copies of the IR.
+echo 'constexpr auto d=1.25dd+2.25dd; int main(void){return 42;}' > "$work/probe.c"
+echo 'constexpr _Decimal64 d=1.25dd+2.25dd; int main(void){return 42;}' > "$work/typed.c"
+"$compiler" "$work/probe.c" -o "$work/probe"
+"$compiler" "$work/typed.c" -o "$work/typed"
+cmp "$work/probe" "$work/typed"
+echo 'auto x=40+2; int main(void){return x;}' > "$work/probe.c"
+"$compiler" --emit-ir "$work/probe.c" > "$work/probe.ir"
+test "$(grep -c '^bin +' "$work/probe.ir")" = 1
+
 echo "Passed AtomCC regression checks with $compiler"

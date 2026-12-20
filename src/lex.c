@@ -1668,10 +1668,22 @@ void token_fields(long *fields, long restore) {
     }
 }
 
-void next(void) {
+/* Static auto declarations replay expanded tokens through the ordinary
+ * initializer, without invoking the preprocessor a second time. */
+#define AUTO_WORDS 81920
+long *auto_tokens;
+long auto_used;
+long auto_pos;
+
+void read_token(void) {
     if (have_lookahead) {
         token_fields(lookahead_fields, 1);
         have_lookahead = 0;
+        return;
+    }
+    if (auto_pos >= 0 && auto_pos < auto_used) {
+        token_fields(auto_tokens + auto_pos, 1);
+        auto_pos = auto_pos + 10;
         return;
     }
     scan_expanded();
@@ -1686,11 +1698,20 @@ void next(void) {
     }
 }
 
+void next(void) {
+    if (auto_pos < 0) {
+        if (auto_used >= AUTO_WORDS) fail("auto initializer token capacity exceeded");
+        token_fields(auto_tokens + auto_used, 0);
+        auto_used = auto_used + 10;
+    }
+    read_token();
+}
+
 long peek_token(void) {
     if (!have_lookahead) {
         long saved[10];
         token_fields(saved, 0);
-        next();
+        read_token();
         token_fields(lookahead_fields, 0);
         token_fields(saved, 1);
         have_lookahead = 1;

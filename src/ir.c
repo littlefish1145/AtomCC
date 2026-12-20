@@ -187,7 +187,7 @@ long fold_binary(long op, long a, long b, long type, long *out) {
 }
 
 void ir_record(struct BinaryIR *inst, char *action) {
-    if (!dump_ir) return;
+    if (!dump_ir || auto_pos < 0) return;
     say(1, "bin ");
     long op = inst->op;
     if (op >= EQ && op <= SHR) {
