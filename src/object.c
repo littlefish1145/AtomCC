@@ -41,13 +41,40 @@ void elf_symbol(long i, long name, long info, long section_index, long value, lo
     put(object_symbols, at + 16, size, 8);
 }
 
-void section(long at, long name, long kind, long flags, long offset, long size) {
-    put(code, at, name, 4);
-    put(code, at + 4, kind, 4);
-    put(code, at + 8, flags, 8);
+struct SectionSpec {
+    unsigned char name, kind;
+    unsigned short flags;
+    unsigned char link, info, alignment, entry_size;
+};
+
+/* Name offsets refer to the section-name string table in write_object. */
+static const struct SectionSpec section_specs[] = {
+    { 1, 1,     6, 0, 0,  1,  0 }, /* .text */
+    { 7, 1,     3, 0, 0, 16,  0 }, /* .data */
+    {13, 8,     3, 0, 0, 16,  0 }, /* .bss */
+    {18, 4,    64, 5, 1,  8, 24 }, /* .rela.text */
+    {29, 2,     0, 6, 0,  8, 24 }, /* .symtab */
+    {37, 3,     0, 0, 0,  1,  0 }, /* .strtab */
+    {45, 3,     0, 0, 0,  1,  0 }, /* .shstrtab */
+    {55, 1,     0, 0, 0,  1,  0 }, /* .note.GNU-stack */
+    {71, 1, 0x403, 0, 0,  0,  0 }, /* .tdata */
+    {78, 8, 0x403, 0, 0,  0,  0 }, /* .tbss */
+    {84, 4,    64, 5, 9,  8, 24 }, /* .rela.tdata */
+    {96, 4,    64, 5, 2,  8, 24 }, /* .rela.data */
+};
+
+void section(long at, long spec, long offset, long size) {
+    /* Map each byte of the compact little-endian descriptor to ELF64_Shdr. */
+    static const unsigned char field_offsets[] = {0, 4, 8, 9, 40, 44, 48, 56};
+    static_assert(sizeof(struct SectionSpec) == sizeof(field_offsets));
+    const unsigned char *s = (const unsigned char *)&section_specs[spec];
+    long i = 0;
+    while (i < (long)sizeof(field_offsets)) {
+        code[at + field_offsets[i]] = s[i];
+        i++;
+    }
     put(code, at + 24, offset, 8);
     put(code, at + 32, size, 8);
-    put(code, at + 48, 1, 8);
 }
 
 void write_object(char *path) {
@@ -267,48 +294,29 @@ void write_object(char *path) {
         code[i] = 0;
         i = i + 1;
     }
-    section(64, 1, 1, 6, text_offset, text_size);
-    section(128, 7, 1, 3, data_offset, dc);
-    section(192, 13, 8, 3, rela_offset, bss);
-    section(256, 18, 4, 64, rela_offset, reloc_count * 24);
-    section(320, 29, 2, 0, sym_offset, symbols * 24);
-    section(384, 37, 3, 0, str_offset, object_string_size);
-    section(448, 45, 3, 0, names_offset, names_size);
-    section(512, 55, 1, 0, sections_offset, 0);
-    put(code, 128 + 48, 16, 8);
-    put(code, 192 + 48, 16, 8);
-    put(code, 256 + 40, 5, 4);
-    put(code, 256 + 44, 1, 4);
-    put(code, 256 + 48, 8, 8);
-    put(code, 256 + 56, 24, 8);
-    put(code, 320 + 40, 6, 4);
+    section(64, 0, text_offset, text_size);
+    section(128, 1, data_offset, dc);
+    section(192, 2, rela_offset, bss);
+    section(256, 3, rela_offset, reloc_count * 24);
+    section(320, 4, sym_offset, symbols * 24);
+    section(384, 5, str_offset, object_string_size);
+    section(448, 6, names_offset, names_size);
+    section(512, 7, sections_offset, 0);
     put(code, 320 + 44, first_global, 4);
-    put(code, 320 + 48, 8, 8);
-    put(code, 320 + 56, 24, 8);
     long next_section = 9;
     if (has_tls) {
-        section(576, 71, 1, 0x403, tdata_offset, tdata_size);
+        section(576, 8, tdata_offset, tdata_size);
         put(code, 576 + 48, tdata_align, 8);
-        section(640, 78, 8, 0x403, tbss_offset, tbss_size);
+        section(640, 9, tbss_offset, tbss_size);
         put(code, 640 + 48, tbss_align, 8);
         next_section = 11;
     }
     if (tls_fix_count) {
-        long rela_section = next_section * 64;
-        section(rela_section, 84, 4, 64, tdata_rela_offset, tls_fix_count * 24);
-        put(code, rela_section + 40, 5, 4);
-        put(code, rela_section + 44, 9, 4);
-        put(code, rela_section + 48, 8, 8);
-        put(code, rela_section + 56, 24, 8);
+        section(next_section * 64, 10, tdata_rela_offset, tls_fix_count * 24);
         next_section = next_section + 1;
     }
     if (plain_fix_count) {
-        long rela_section = next_section * 64;
-        section(rela_section, 96, 4, 64, data_rela_offset, plain_fix_count * 24);
-        put(code, rela_section + 40, 5, 4);
-        put(code, rela_section + 44, 2, 4);
-        put(code, rela_section + 48, 8, 8);
-        put(code, rela_section + 56, 24, 8);
+        section(next_section * 64, 11, data_rela_offset, plain_fix_count * 24);
     }
     write_all(fd, code, section_size);
     finish_output(fd, temp, path);

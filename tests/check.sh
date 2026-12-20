@@ -4385,13 +4385,14 @@ _Thread_local int inferred[] = {8, 13};
 _Thread_local int zero_initialized = {};
 int seven(void) { return 7; }
 _Thread_local int (*fp)(void) = seven;
+int (*plain_fp)(void) = seven;
 _Thread_local int only;
 int *addr_a(void) { return &a; }
 int main(void) {
     if (a != 5 || b != 0 || c != 7) return 1;
     if (arr[0] != 1 || arr[1] != 2 || arr[2] != 3) return 2;
     if (aligned != 9 || ((unsigned long)&aligned & 15) != 0) return 3;
-    if (only != 0 || fp() != 7) return 4;
+    if (only != 0 || fp() != 7 || plain_fp() != 7) return 4;
     if (sizeof inferred != 8 || inferred[1] != 13 || zero_initialized) return 9;
     int *p = addr_a();
     if (*p != 5) return 5;
@@ -4408,6 +4409,11 @@ for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/tls.c" -o "$work/tls"
     status_is 42 "$work/tls"
 done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -Oz -c "$work/tls.c" -o "$work/tls-sections.o"
+    "${REFERENCE_CC:-cc}" "$work/tls-sections.o" -o "$work/tls-sections"
+    status_is 42 "$work/tls-sections"
+fi
 cat > "$work/tls-only.c" <<'SRC'
 _Thread_local int only_initialized = 17;
 int main(void) { return only_initialized; }
