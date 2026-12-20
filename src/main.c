@@ -1,5 +1,3 @@
-#include "atom.h"
-
 int main(int argc, char **argv) {
     long i = 1;
     long files = 0;
@@ -44,6 +42,8 @@ int main(int argc, char **argv) {
     if (libc_mode && (object_mode || dump_tokens)) fail("-lc requires executable output");
     aggregate_size[0] = 32;
     aggregate_align[0] = 16;
+    aggregate_size[1] = 24;
+    aggregate_align[1] = 8;
     long definitions = predefined_text();
     long definitions_end = source_size - 1;
     pc = object_mode ? 232 : 288;
@@ -56,14 +56,6 @@ int main(int argc, char **argv) {
             macro_count = 0;
             parameter_used = 0;
             predefined_count = 0;
-            tu_base = globals;
-            tag_count = 0;
-            tag_base = 0;
-            long clear = 1;
-            while (clear <= globals) {
-                g_ext_decl[clear] = 0;
-                clear = clear + 1;
-            }
             cursor = definitions;
             limit = definitions_end;
             space();
@@ -80,12 +72,7 @@ int main(int argc, char **argv) {
         }
         i = i + 1;
     }
-    if (!dump_tokens && (runtime_needed || decimal_runtime_needed || ckd_runtime_needed || atomic_runtime_needed)) {
-        tu_base = globals;
-        tag_count = 0;
-        tag_base = 0;
-        runtime_translation_unit(definitions, definitions_end);
-    }
+    if (!dump_tokens) runtime_translation_unit(definitions, definitions_end);
     if (dump_tokens == 2) say(1, "\n");
     input_name = 0;
     if (dump_ir) return 0;

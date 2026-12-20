@@ -1,35 +1,33 @@
 #include "atom.h"
-#include "decimal_core.h"
 #include "decimal_helpers.h"
 
 #define ST_STATIC 1
 #define ST_EXTERN 2
 #define ST_REGISTER 4
-#define ST_INLINE 8
-extern long libc_mode;
 
 /* Base type in the low bits, with TY_POINTER added for each pointer level. */
 
+enum GlobalKind : unsigned char {
+    GLOBAL_OBJECT = 1, GLOBAL_FUNCTION, GLOBAL_ARRAY, GLOBAL_TYPEDEF, GLOBAL_ENUMERATOR
+};
+
 long globals;
-long tu_base;
 long g_name[8192];
 long g_len[8192];
 long g_type[8192];
+int g_source_type[8192];
 int g_signature[8192];
+int g_source_signature[8192];
 long runtime_helpers[8];
-long runtime_needed;
 long runtime_dec_helpers[128];
-long runtime_ckd_helpers[3];
-long decimal_runtime_needed;
-long ckd_runtime_needed;
-long atomic_runtime_needed;
-long atomic_helpers[4];
 char helper_global[8192];
 long signature_count;
 int signature_result[8192];
 char signature_arity[8192];
 char signature_variadic[8192];
-int signature_args[8192 * MAX_ARGS];
+int signature_base[8192];
+int signature_args[262144];
+long signature_used;
 long declarator_name;
 long declarator_length;
 long declarator_count;
@@ -40,13 +38,22 @@ long g_size[8192];
 long g_const[8192];
 long g_value[8192];
 char g_static[8192];
+int g_unit[8192];
+int g_visible_unit[8192];
+int g_declared_count[8192];
+long input_unit;
+long declared_global;
+char g_inline[8192];
+int g_inline_unit[8192];
+int g_body_unit[8192];
+char g_prior_definition[8192];
+long g_prior_address[8192];
+char g_external_definition[8192];
+char g_inline_violation[8192];
 char g_allocated[8192];
 char g_initialized[8192];
 char g_tentative[8192];
-char g_inline_def[8192];
-char g_ext_decl[8192];
 char g_tls_decl[8192];
-char g_incomplete[8192];
 long synthetic_count;
 long l_global[4096];
 char l_register[4096];
@@ -88,35 +95,47 @@ long tag_base;
 int tag_name[8192];
 int tag_len[8192];
 int tag_type[8192];
+long type_definitions;
 long next_enum = TY_ENUM;
 char enum_underlying[2048];
 char enum_fixed[2048];
 char enum_defined[2048];
-long next_aggregate = TY_AGGREGATE + 1;
+int enum_unit[2048];
+int enum_name[2048];
+int enum_name_len[2048];
+int enum_first[2048];
+long enumerator_count;
+int enumerator_name[16384];
+int enumerator_len[16384];
+long enumerator_value[16384];
+short enumerator_next[16384];
+long next_aggregate = TY_AGGREGATE + 2;
 int aggregate_size[2048];
+int aggregate_unit[2048];
+int aggregate_name[2048];
+int aggregate_name_len[2048];
 char aggregate_align[2048];
 char flexible[2048];
-char const_member[2048];
+char member_quals[2048];
 char aggregate_union[2048];
 char aggregate_started[2048];
 int aggregate_first[2048];
-int agg_tag_name[2048];
-int agg_tag_len[2048];
 long member_count;
 int member_name[16384];
 int member_len[16384];
 int member_type[16384];
 int member_offset[16384];
 char member_shift[16384];
+char member_align[16384];
 char member_bits[16384];
 int member_array[16384];
-int member_next[16384];
-int member_owner[16384];
+short member_next[16384];
+short member_owner[16384];
 int anonymous_parent[2048];
 
 long object_mode;
 long fix_count;
-long fix_kind[16384];
+char fix_kind[16384];
 long fix_symbol[16384];
 long fix_site[16384];
 long data_fix_count;
@@ -129,7 +148,6 @@ long sa_addend;
 long sa_type;
 long sa_lvalue;
 long sa_bitfield;
-long sa_noeval;
 long result;
 /* 0: value, 1: object, 2: constexpr, m + 2: bit-field in member m. */
 long lvalue;
@@ -173,47 +191,39 @@ long same(long p, long len, long q, long n) {
     return identifier_equal(p, len, q, n);
 }
 
-long current_global(long p, long n) {
+long link_global(long p, long n) {
+    long fallback = 0;
     long i = globals;
-    while (i > tu_base) {
-        if (same(p, n, g_name[i], g_len[i])) return i;
-        i = i - 1;
-    }
-    return 0;
-}
-
-long external_global(long p, long n) {
-    long i = tu_base;
     while (i) {
         if (same(p, n, g_name[i], g_len[i])) {
-            long k = g_kind[i];
-            if ((k == GLOBAL_OBJECT || k == GLOBAL_ARRAY || k == GLOBAL_FUNCTION) &&
-                !g_static[i])
-                return i;
+            if (g_unit[i] == input_unit) return i;
+            if (!g_static[i] && g_kind[i] < GLOBAL_TYPEDEF) fallback = i;
         }
         i = i - 1;
     }
-    return 0;
+    return fallback;
 }
 
+/* Source lookup sees declarations from the current input only.
+ * Link lookup can find an external symbol before this input redeclares it. */
 long global(long p, long n) {
-    long g = current_global(p, n);
-    if (g) return g;
-    return external_global(p, n);
-}
-
-long declaration_global(long p, long n, long internal) {
-    long g = current_global(p, n);
-    if (g || internal) return g;
-    return external_global(p, n);
+    long i = globals;
+    while (i) {
+        if (g_visible_unit[i] == input_unit && same(p, n, g_name[i], g_len[i])) return i;
+        i = i - 1;
+    }
+    return 0;
 }
 
 long new_global(long p, long n, long type) {
     if (globals >= 8191) fail("global symbol capacity exceeded");
     globals = globals + 1;
+    g_unit[globals] = input_unit;
+    g_visible_unit[globals] = input_unit;
     g_name[globals] = p;
     g_len[globals] = n;
     g_type[globals] = type;
+    g_source_type[globals] = type;
     return globals;
 }
 
@@ -253,76 +263,119 @@ long array_type(long t) {
     return t >= TY_ARRAY && t < TY_QUAL;
 }
 
-long compat_pair_a[64];
-long compat_pair_b[64];
-long compat_depth;
+long plain(long t);
+long qualifiers(long t);
+
+long compatible_aggregate(long a, long b);
+long compatible_enum(long a, long b);
 
 long compatible_type(long a, long b) {
     if (a == b) return 1;
     if (a / TY_POINTER != b / TY_POINTER) return 0;
     a = a % TY_POINTER;
     b = b % TY_POINTER;
+    if (qualifiers(a) || qualifiers(b))
+        return qualifiers(a) == qualifiers(b) && compatible_type(plain(a), plain(b));
+    if (function_type(a) && function_type(b)) {
+        long x = a - TY_FUNCTION;
+        long y = b - TY_FUNCTION;
+        if (signature_arity[x] != signature_arity[y] || signature_variadic[x] != signature_variadic[y] ||
+            !compatible_type(signature_result[x], signature_result[y])) return 0;
+        long i = 0;
+        while (i < signature_arity[x]) {
+            if (!compatible_type(signature_args[signature_base[x] + i], signature_args[signature_base[y] + i])) return 0;
+            i = i + 1;
+        }
+        return 1;
+    }
     if (array_type(a) && array_type(b)) {
         long x = bound[a - TY_ARRAY];
         long y = bound[b - TY_ARRAY];
         if (x > 0 && y > 0 && x != y) return 0;
         return compatible_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
     }
-    if (aggregate(a) && aggregate(b)) {
-        long ia = a - TY_AGGREGATE;
-        long ib = b - TY_AGGREGATE;
-        if (aggregate_union[ia] != aggregate_union[ib] ||
-            aggregate_size[ia] != aggregate_size[ib] ||
-            aggregate_align[ia] != aggregate_align[ib])
-            return 0;
-        if (agg_tag_len[ia] || agg_tag_len[ib]) {
-            if (agg_tag_len[ia] != agg_tag_len[ib] ||
-                !same(agg_tag_name[ia], agg_tag_len[ia],
-                      agg_tag_name[ib], agg_tag_len[ib]))
-                return 0;
-        }
-        long d = 0;
-        while (d < compat_depth) {
-            if (compat_pair_a[d] == a && compat_pair_b[d] == b) return 1;
-            d = d + 1;
-        }
-        if (compat_depth >= 64) return 0;
-        compat_pair_a[compat_depth] = a;
-        compat_pair_b[compat_depth] = b;
-        compat_depth = compat_depth + 1;
-        long ok = 1;
-        long ma = aggregate_first[ia];
-        long mb = aggregate_first[ib];
-        while (ma && mb) {
-            if (member_len[ma] != member_len[mb] ||
-                (member_len[ma] && !same(member_name[ma], member_len[ma],
-                                         member_name[mb], member_len[mb])) ||
-                member_offset[ma] != member_offset[mb] ||
-                member_bits[ma] != member_bits[mb] ||
-                member_shift[ma] != member_shift[mb] ||
-                member_array[ma] != member_array[mb] ||
-                !compatible_type(member_type[ma], member_type[mb])) {
-                ok = 0;
-                break;
-            }
-            ma = member_next[ma];
-            mb = member_next[mb];
-        }
-        if (ma || mb) ok = 0;
-        compat_depth = compat_depth - 1;
-        return ok;
-    }
+    if (aggregate(a) && aggregate(b)) return compatible_aggregate(a, b);
+    if (a >= TY_ENUM && a < TY_AGGREGATE && b >= TY_ENUM && b < TY_AGGREGATE)
+        return compatible_enum(a, b);
     if (a >= TY_ENUM && b >= TY_ENUM) return 0;
     return scalar_base(a) == scalar_base(b);
 }
 
-long identical_type(long a, long b) {
-    if (a == b) return 1;
-    if (array_type(a) && array_type(b)) {
-        return bound[a - TY_ARRAY] == bound[b - TY_ARRAY] &&
-               identical_type(element[a - TY_ARRAY], element[b - TY_ARRAY]);
+/* C23 permits compatible tagged definitions in one translation unit.
+ * Compare recursive pairs coinductively, retaining anonymous identity. */
+int matching_a[128];
+int matching_b[128];
+long matching_depth;
+
+long compatible_aggregate(long a, long b) {
+    long x = a - TY_AGGREGATE;
+    long y = b - TY_AGGREGATE;
+    long local_pair = aggregate_unit[x] == aggregate_unit[y];
+    if ((local_pair && !aggregate_name_len[x]) || aggregate_union[x] != aggregate_union[y] ||
+        !same(aggregate_name[x], aggregate_name_len[x], aggregate_name[y], aggregate_name_len[y])) return 0;
+    if (!aggregate_size[x] || !aggregate_size[y]) return !local_pair;
+    if (aggregate_size[x] != aggregate_size[y] || aggregate_align[x] != aggregate_align[y]) return 0;
+    long i = 0;
+    while (i < matching_depth) {
+        if (matching_a[i] == a && matching_b[i] == b) return 1;
+        i = i + 1;
     }
-    return 0;
+    if (matching_depth == 128) fail("recursive type comparison capacity exceeded");
+    matching_a[matching_depth] = a;
+    matching_b[matching_depth] = b;
+    matching_depth = matching_depth + 1;
+    long m = aggregate_first[x];
+    long n = aggregate_first[y];
+    long valid = 1;
+    long count = 0;
+    while (m) {
+        if (!local_pair && aggregate_union[x]) {
+            n = aggregate_first[y];
+            while (n && !same(member_name[m], member_len[m], member_name[n], member_len[n]))
+                n = member_next[n];
+        }
+        if (!n || !same(member_name[m], member_len[m], member_name[n], member_len[n]) ||
+            member_array[m] != member_array[n] || member_bits[m] != member_bits[n] ||
+            member_offset[m] != member_offset[n] || member_shift[m] != member_shift[n] ||
+            member_align[m] != member_align[n] ||
+            !compatible_type(member_type[m], member_type[n])) {
+            valid = 0;
+            break;
+        }
+        count = count + 1;
+        m = member_next[m];
+        n = member_next[n];
+    }
+    n = aggregate_first[y];
+    while (n) {
+        count = count - 1;
+        n = member_next[n];
+    }
+    matching_depth = matching_depth - 1;
+    return valid && !count;
+}
+
+long compatible_enum(long a, long b) {
+    if ((enum_unit[a] == enum_unit[b] && !enum_name_len[a]) ||
+        enum_underlying[a] != enum_underlying[b] || enum_fixed[a] != enum_fixed[b] ||
+        !same(enum_name[a], enum_name_len[a], enum_name[b], enum_name_len[b])) return 0;
+    if (!enum_defined[a] || !enum_defined[b]) return enum_unit[a] != enum_unit[b];
+    long x = enum_first[a];
+    long total = 0;
+    while (x) {
+        long y = enum_first[b];
+        while (y && (!same(enumerator_name[x], enumerator_len[x], enumerator_name[y], enumerator_len[y]) ||
+                     enumerator_value[x] != enumerator_value[y])) y = enumerator_next[y];
+        if (!y) return 0;
+        total = total + 1;
+        x = enumerator_next[x];
+    }
+    x = enum_first[b];
+    while (x) {
+        total = total - 1;
+        x = enumerator_next[x];
+    }
+    return !total;
 }
 
 long variable_array(long t) {
@@ -350,6 +403,13 @@ long array_of(long t, long n);
 long element_type(long t) {
     while (array_type(t)) t = element[t - TY_ARRAY];
     return t;
+}
+
+long object_quals(long t) {
+    t = element_type(t);
+    long base = plain(t);
+    if (aggregate(base)) return qualifiers(t) | member_quals[base - TY_AGGREGATE];
+    return qualifiers(t);
 }
 
 long unqualified(long t) {
@@ -451,7 +511,12 @@ long precision(long t) {
 }
 
 long alignment(long type) {
-    type = plain(element_type(type));
+    type = element_type(type);
+    if (qualifiers(type) & 8) {
+        long w = width(type);
+        if (w == 2 || w == 4 || w == 8 || w == 16) return w;
+    }
+    type = plain(type);
     if (type == TY_VA) return 8;
     if (type == TY_CFLOAT) return 4;
     if (type == TY_CDOUBLE) return 8;
@@ -560,7 +625,7 @@ long integer_specifiers(long *q) {
 long alias_type(void) {
     if (token != ID) return 0;
     if (word("__atom_max_align")) return TY_AGGREGATE;
-    if (word("__builtin_va_list")) return TY_VA;
+    if (word("__builtin_va_list")) return array_of(TY_VA_STATE, 1);
     long l = local(start, length);
     if (l) {
         if (l_array[l] == -1) return l_type[l];
@@ -589,6 +654,12 @@ long aggregate_specifier(long is_union);
 void initializer(long t, long count, long at);
 long static_assertion(void);
 
+/* Union selection belongs to a particular constant object, not its type.
+ * Roll back temporary selections with the data emitted for an expression. */
+int union_at[16384];
+short union_field[16384];
+long union_count;
+
 void mark_output(long *mark) {
     mark[0] = pc;
     mark[1] = dc;
@@ -597,6 +668,7 @@ void mark_output(long *mark) {
     mark[4] = last_return_end;
     mark[5] = last_join;
     mark[6] = literal_count;
+    mark[7] = union_count;
 }
 
 void discard_output(long *mark) {
@@ -613,6 +685,7 @@ void discard_output(long *mark) {
     last_return_end = mark[4];
     last_join = mark[5];
     literal_count = mark[6];
+    union_count = mark[7];
 }
 
 long type(void);
@@ -620,10 +693,7 @@ long type(void);
 long expression_type(void) {
     if (!array_size) return result;
     if (array_size < -1048576) return -array_size - 1048576;
-    if (array_size < 0) {
-        if (array_size == -1048576) return array_of(result - TY_POINTER, 0);
-        fail("incomplete array type");
-    }
+    if (array_size < 0) return array_of(result - TY_POINTER, 0);
     long item = result - TY_POINTER;
     return array_of(item, array_size / width(item));
 }
@@ -636,8 +706,7 @@ long type_specifier(void) {
         expect('(');
         long inner = type();
         expect(')');
-        if (qualifiers(inner) || array_type(plain(inner)) || function_type(plain(inner)))
-            fail("invalid atomic type");
+        if (array_type(inner) || qualifiers(inner) || (q & 8)) fail("invalid atomic type");
         t = qualify(inner, q | 8);
         q = read_qualifiers();
         if (q & 8) fail("duplicate _Atomic");
@@ -679,7 +748,7 @@ long type_specifier(void) {
         if (typename()) {
             t = type();
         } else {
-            long mark[7];
+            long mark[8];
             mark_output(mark);
             expression_list();
             if (lvalue > 2) fail("typeof applied to bit-field");
@@ -693,14 +762,6 @@ long type_specifier(void) {
     } else {
         t = alias_type();
         if (!t) fail("expected a supported type");
-        long al = local(start, length);
-        if (al && l_array[al] == -1) {
-            if (l_attributes[al] & 4) diagnostic("warning: deprecated declaration");
-        } else {
-            long ag = global(start, length);
-            if (ag && g_kind[ag] == GLOBAL_TYPEDEF && (g_attributes[ag] & 4))
-                diagnostic("warning: deprecated declaration");
-        }
         next();
     }
     if (floating(t)) {
@@ -767,10 +828,10 @@ long attributes(long statement_position) {
     return flags;
 }
 
-/* Standard attribute constraints (C23 6.7.13.2). */
 void validate_type_attributes(long flags) {
     if (flags & 16) fail("noreturn attribute only applies to functions");
     if (flags & 1) fail("fallthrough must precede a case or default");
+    if (flags & (64 | 128)) fail("function attribute requires a function type");
 }
 
 void validate_function_attributes(long flags) {
@@ -781,12 +842,14 @@ void validate_object_attributes(long flags) {
     if (flags & 16) fail("noreturn attribute only applies to functions");
     if (flags & 8) fail("nodiscard attribute only applies to functions or types");
     if (flags & 1) fail("fallthrough must precede a case or default");
+    if (flags & (64 | 128)) fail("function attribute requires a function type");
 }
 
 void validate_member_attributes(long flags) {
     if (flags & 16) fail("noreturn attribute only applies to functions");
     if (flags & 8) fail("nodiscard attribute only applies to functions or types");
     if (flags & 1) fail("fallthrough must precede a case or default");
+    if (flags & (64 | 128)) fail("function attribute requires a function type");
 }
 
 void validate_statement_attributes(long flags) {
@@ -795,7 +858,7 @@ void validate_statement_attributes(long flags) {
 
 long type_is_nodiscard(long t) {
     t = plain(t);
-    if (t > 0 && t < TY_FUNCTION && type_attributes[t] & 8) return 1;
+    if (t > 0 && t < TY_FUNCTION && (type_attributes[t] & 8)) return 1;
     return 0;
 }
 
@@ -803,28 +866,32 @@ long intern_signature(long result_type, int *params, long count, long variadic) 
     long i = 1;
     while (i <= signature_count) {
         if (signature_arity[i] == count && signature_variadic[i] == variadic &&
-            compatible_type(signature_result[i], result_type)) {
+            signature_result[i] == result_type) {
             long j = 0;
-            while (j < count && compatible_type(signature_args[i * MAX_ARGS + j], params[j]))
+            while (j < count && signature_args[signature_base[i] + j] == params[j])
                 j = j + 1;
             if (j == count) return TY_FUNCTION + i;
         }
         i = i + 1;
     }
     if (signature_count >= 8191) fail("function type capacity exceeded");
+    if (count > 262144 - signature_used) fail("function parameter type capacity exceeded");
+    signature_base[i] = signature_used;
+    signature_used = signature_used + count;
     signature_count = i;
     signature_result[i] = result_type;
     signature_arity[i] = count;
     signature_variadic[i] = variadic;
     long j = 0;
     while (j < count) {
-        signature_args[i * MAX_ARGS + j] = params[j];
+        signature_args[signature_base[i] + j] = params[j];
         j = j + 1;
     }
     return TY_FUNCTION + i;
 }
 
 long array_of(long t, long n) {
+    if (array_type(t) && !bound[t - TY_ARRAY]) fail("incomplete inner array");
     long size = width(t);
     if (aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE]) fail("array of flexible structures");
     if (!variable_array(t) && (!size || n > 2147483647 / size))
@@ -846,7 +913,7 @@ long array_of(long t, long n) {
  * Nested parameter declarations share the stack but restore their own mark. */
 int decl_ops[4096];
 long top_op;
-long parameter_mark[7];
+long parameter_mark[8];
 long parameter_star;
 void record_op(long op) {
     if (top_op == 4096) fail("declarator capacity exceeded");
@@ -883,7 +950,7 @@ void declarator_ops(long mode, long mark) {
     }
     long pos = start;
     long len = 0;
-    if (token == '(' && (mode == 1 || mode == 3 || mode == 4 || peek_token() == '*' ||
+    if (token == '(' && (mode == -1 || mode == 1 || mode == 3 || mode == 4 || peek_token() == '*' ||
         peek_token() == '(' || peek_token() == '[' || (mode == 2 && grouped_name()))) {
         next();
         declarator_ops(mode, mark);
@@ -893,7 +960,7 @@ void declarator_ops(long mode, long mark) {
     } else if (mode && mode != 5 && token == ID) {
         len = length;
         next();
-    } else if (mode == 1 || mode == 3 || mode == 4) fail("expected a declarator name");
+    } else if (mode == -1 || mode == 1 || mode == 3 || mode == 4) fail("expected a declarator name");
     pending_decl_flags = pending_decl_flags | attributes(0);
     while (token == '(' || (token == '[' && peek_token() != '[')) {
         if (accept('(')) {
@@ -904,7 +971,7 @@ void declarator_ops(long mode, long mark) {
             tag_base = tags + 1;
             long saved_frame = frame;
             long saved_scope = scope_start;
-            long prototype_mark[7];
+            long prototype_mark[8];
             long saved_star = parameter_star;
             parameter_star = 0;
             scope_start = locals;
@@ -931,9 +998,10 @@ void declarator_ops(long mode, long mark) {
             long q = read_qualifiers();
             if (!minimum) minimum = keyword("static");
             if (minimum || !accept(']')) array_bound(minimum ? 1 : 2);
-            record_op(-256 - q);
+            record_op(-512 - q);
         } else {
             if (peek_token() == ']') {
+                if (mode == 1 && top_op == mark) break;
                 next();
                 next();
                 record_op(0);
@@ -961,20 +1029,15 @@ long declarator(long t, long mode) {
         if (op <= -TY_POINTER) {
             if (t > 2147483647 + op) fail("too many pointer levels");
             t = qualify(t + TY_POINTER, -op - TY_POINTER);
-        } else if (op <= -256) {
+        } else if (op <= -512) {
             if (!stride(t)) fail("invalid array element type");
-            t = qualify(t + TY_POINTER, -256 - op);
+            t = qualify(t + TY_POINTER, -512 - op);
         } else if (op < 0) {
             if (array_type(t) || function_type(t)) fail("invalid function return type");
             long flags = -op - 1;
             top_op = top_op - (flags >> 1);
             t = intern_signature(plain(t), decl_ops + top_op, flags >> 1, flags & 1);
-        } else {
-            if (op > 0 && array_type(plain(t)) &&
-                !bound[plain(t) - TY_ARRAY])
-                fail("incomplete inner array");
-            t = array_of(t, op > 1048576 ? 1048576 - op : op);
-        }
+        } else t = array_of(t, op > 1048576 ? 1048576 - op : op);
     }
     last_declarator_flags = collected;
     return t;
@@ -985,7 +1048,7 @@ long type(void) {
 }
 
 long type_alignment(void) {
-    long mark[7];
+    long mark[8];
     mark_output(mark);
     long align = alignment(type());
     discard_output(mark);
@@ -1118,14 +1181,33 @@ long field_promotion(long m, long t) {
     return t;
 }
 
+long atomic_indirect(long t) {
+    return aggregate(t) || complex_type(t) || decimal_type(t) || t == TY_EXT;
+}
+
+long atomic_target_type(long ptr);
+void atomic_snapshot(long t);
+long atomic_needs_runtime(long t);
+void atomic_generic_load(long t);
+
 void rvalue(void) {
+    long atomic = qualifiers(result) & 8;
     result = plain(result);
+    if (atomic && lvalue && (atomic_indirect(result) || result == TY_EXT)) {
+        atomic_target_type(result + TY_POINTER);
+        if (atomic_needs_runtime(result)) atomic_generic_load(result);
+        else {
+            load(width(result), 1);
+            atomic_snapshot(result);
+        }
+        lvalue = 0;
+    }
     if (result == TY_VA) {
         result = TY_VA + TY_POINTER;
         lvalue = 0;
     }
     if (function_type(result)) result = result + TY_POINTER;
-    if (lvalue == 2 && ((result != TY_EXT && !complex_type(result) && !decimal_type(result)) || constant_context)) {
+    if (lvalue == 2 && !aggregate(result) && ((result != TY_EXT && !complex_type(result) && !decimal_type(result)) || constant_context)) {
         erase_code(const_address);
         fix_count = const_fix;
         immediate(const_value);
@@ -1229,7 +1311,7 @@ void ext_load(long t, long left) {
 long ext_cast(long from, long to, long n);
 
 void fp_truth(long t) {
-    if (t == TY_EXT && constant_context && constant_end == pc) {
+    if (constant_context && constant_end == pc) {
         long value = ext_cast(t, TY_BOOL, constant_value);
         erase_code(constant_start);
         immediate(value);
@@ -1308,29 +1390,8 @@ long ext_cast(long from, long to, long n) {
     if (to == TY_DOUBLE) u.d = x;
     else if (to == TY_FLOAT) u.f = x;
     else if (to == TY_BOOL) return x != 0;
-    else if (unsigned_type(to)) {
-        long bits = precision(to);
-        long double limit = 1.0L;
-        long i = 0;
-        while (i < bits) {
-            limit = limit * 2.0L;
-            i = i + 1;
-        }
-        if (!(x >= 0.0L) || !(x < limit))
-            fail("constant conversion out of range");
-        return narrow_bits(to, (unsigned long)x);
-    } else {
-        long bits = precision(to);
-        long double limit = 1.0L;
-        long i = 0;
-        while (i < bits) {
-            limit = limit * 2.0L;
-            i = i + 1;
-        }
-        if (!(x >= -limit / 2.0L) || !(x < limit / 2.0L))
-            fail("constant conversion out of range");
-        return narrow_bits(to, (long)x);
-    }
+    else if (unsigned_type(to)) return narrow_bits(to, (unsigned long)x);
+    else return narrow_bits(to, (long)x);
     return u.bits;
 }
 
@@ -2141,7 +2202,6 @@ void complex_binary(long op, long lhs, long rhs) {
     }
     long kind = op == '*' ? (t == TY_FLOAT ? 0 : t == TY_DOUBLE ? 1 : 2)
                           : (t == TY_FLOAT ? 3 : t == TY_DOUBLE ? 4 : 5);
-    runtime_needed = 1;
     long dest = reserve_frame(c, 0);
     long pad = depth & 1;
     if (pad) change_stack(8);
@@ -2231,7 +2291,6 @@ void mov_rsi_rax(void) {
 }
 
 void dec_call(long id) {
-    decimal_runtime_needed = 1;
     long pad = depth & 1;
     if (pad) change_stack(8);
     long site = jump(0xe8);
@@ -2503,10 +2562,48 @@ void decimal_binary(long op, long lhs, long rhs) {
     }
 }
 
+long null_source(long t) {
+    return t < TY_POINTER || t == TY_POINTER + TY_VOID;
+}
+
 long null_constant(void) {
-    return result == TY_NULL || (result < TY_POINTER && !floating(result) &&
+    return result == TY_NULL || (null_source(result) && !floating(result) &&
         !complex_type(result) && !decimal_type(result) &&
         width(result) && constant_end == pc && !constant_value);
+}
+
+/* Called only for compatible types. Retain a known bound even through
+ * nested pointers and prefer a constant bound to a variable one. */
+long composite_type(long a, long b) {
+    if (a == b) return a;
+    long x = a % TY_POINTER;
+    long y = b % TY_POINTER;
+    if (qualifiers(x)) return a - x + qualify(composite_type(plain(x), plain(y)), qualifiers(x));
+    if (function_type(x)) {
+        long ptr = a - x;
+        x = x - TY_FUNCTION;
+        y = y - TY_FUNCTION;
+        int params[MAX_ARGS];
+        long i = 0;
+        while (i < signature_arity[x]) {
+            params[i] = composite_type(signature_args[signature_base[x] + i], signature_args[signature_base[y] + i]);
+            i = i + 1;
+        }
+        long ret_type = composite_type(signature_result[x], signature_result[y]);
+        return ptr + intern_signature(ret_type, params, i, signature_variadic[x]);
+    }
+    if (!array_type(x) || !array_type(y)) return a;
+    long n = bound[x - TY_ARRAY];
+    if (!n || (n < 0 && bound[y - TY_ARRAY] > 0)) n = bound[y - TY_ARRAY];
+    long item = composite_type(element[x - TY_ARRAY], element[y - TY_ARRAY]);
+    return a - x + array_of(item, n);
+}
+
+/* Ordering and subtraction allow different immediate qualifiers only. */
+long related_objects(long a, long b) {
+    if (a < TY_POINTER || b < TY_POINTER) return 0;
+    a = unqualified(a - TY_POINTER);
+    return a != TY_VOID && !function_type(a) && compatible_type(a, unqualified(b - TY_POINTER));
 }
 
 long pointer_common(long a, long b) {
@@ -2514,7 +2611,7 @@ long pointer_common(long a, long b) {
     long q = qualifiers(element_type(a - TY_POINTER)) | qualifiers(element_type(b - TY_POINTER));
     a = unqualified(a - TY_POINTER) + TY_POINTER;
     b = unqualified(b - TY_POINTER) + TY_POINTER;
-    if (compatible_type(a, b)) return qualify(a - TY_POINTER, q) + TY_POINTER;
+    if (compatible_type(a, b)) return qualify(composite_type(a, b) - TY_POINTER, q) + TY_POINTER;
     if (function_type(a - TY_POINTER) || function_type(b - TY_POINTER))
         fail("incompatible function pointer conversion");
     if (a == TY_VOID + TY_POINTER || b == TY_VOID + TY_POINTER) return qualify(TY_VOID, q) + TY_POINTER;
@@ -2579,12 +2676,17 @@ void convert_value(long to, long explicit_cast) {
         result = to;
         return;
     }
+    if (to == TY_NULL) {
+        if (result != TY_NULL && (explicit_cast || !null_constant())) fail("expected nullptr_t value");
+        result = to;
+        return;
+    }
     if (!explicit_cast && to != TY_BOOL && (to >= TY_POINTER || result >= TY_POINTER) &&
         !(to >= TY_POINTER && null_constant()) && !pointer_common(to, result))
         fail("invalid implicit pointer conversion");
     if (result == TY_NULL && !(to == TY_NULL || to == TY_BOOL || to >= TY_POINTER))
         fail("nullptr requires a pointer or bool destination");
-    if (to == TY_NULL && result != TY_NULL) fail("expected nullptr_t value");
+    if (to == TY_POINTER + TY_VOID && result >= TY_POINTER) constant_end = 0;
     if ((bitint(to) || bitint(result)) && constant_end == pc &&
         to < TY_POINTER && to != TY_BOOL && (optimize || constant_context)) {
         long value = narrow_bits(to, constant_value);
@@ -2639,7 +2741,7 @@ long array_bound(long dynamic) {
     }
     long n;
     if (dynamic) {
-        long mark[7];
+        long mark[8];
         mark_output(mark);
         expression(1);
         rvalue();
@@ -2751,6 +2853,29 @@ long add_local_backing(long p, long n, long t, long count, long g, long is_regis
     return i;
 }
 
+void bind_external(long p, long n, long t, long count) {
+    long old = local(p, n);
+    if (old && l_global[old] == declared_global)
+        t = composite_type(l_type[old], t);
+    else if (g_visible_unit[declared_global] == input_unit) {
+        long visible = function_type(t) ? g_source_signature[declared_global] : g_source_type[declared_global];
+        t = composite_type(visible, t);
+    }
+    if (count < 0) {
+        if (old && l_global[old] == declared_global && l_array[old] > 0) count = l_array[old];
+        else if (g_visible_unit[declared_global] == input_unit && g_declared_count[declared_global] > 0)
+            count = g_declared_count[declared_global];
+    }
+    if (old > scope_start) {
+        if (l_global[old] != declared_global || !compatible_type(l_type[old], t))
+            fail("conflicting block-scope extern declaration");
+        l_type[old] = t;
+        if (count > 0) l_array[old] = count;
+        return;
+    }
+    add_local_backing(p, n, t, count, declared_global, 0);
+}
+
 void expression(long min);
 
 void descend(void) {
@@ -2773,17 +2898,10 @@ void relocation(long kind, long symbol, long site) {
 void object_address(long symbol, long address) {
     if (!object_mode) {
         if (symbol > 0) {
-            if (libc_mode) {
-                bytes(0x058d48, 3);
-                long site = pc;
-                bytes(0, 4);
-                relocation(26, symbol, site);
-            } else {
-                byte(0xb8);
-                long site = pc;
-                bytes(0, 4);
-                relocation(24, symbol, site);
-            }
+            bytes(0x058d48, 3);
+            long site = pc;
+            bytes(0, 4);
+            relocation(26, symbol, site);
             return;
         }
         if (optimize && address >= data_base && address < bss_base) {
@@ -2802,13 +2920,13 @@ void object_address(long symbol, long address) {
     relocation(2, symbol, site);
 }
 
-void call(long symbol, long system_call);
+void call(long symbol, long system_call, long signature);
 void call_indirect(long signature);
 void save_parameters(long g);
 void finish_return(void);
 void save_return_pointer(long offset);
 long direct_return_size(long size);
-long aggregate_hidden_return(long t);
+long fp_class(long t);
 
 void function_address(long g) {
     if (object_mode) bytes(0x058b48, 3);
@@ -2821,7 +2939,7 @@ void function_address(long g) {
 
 /* Retain only the selected expression. A leading default is provisional. */
 void generic_selection(void) {
-    long base[7];
+    long base[8];
     long seen[128];
     long count = 0;
     long matched = 0;
@@ -2861,7 +2979,7 @@ void generic_selection(void) {
         expect(':');
         if (take) expression(1);
         else {
-            long mark[7];
+            long mark[8];
             mark_output(mark);
             long t = result;
             long lv = lvalue;
@@ -3129,225 +3247,403 @@ void cx_conj_builtin(void) {
 
 long atomic_target_type(long ptr) {
     if (ptr < TY_POINTER) fail("atomic operation requires a pointer");
-    long t = plain(element_type(ptr - TY_POINTER));
-    if (!width(t) || width(t) > 8 || aggregate(t) || complex_type(t) || decimal_type(t) ||
+    long t = plain(ptr - TY_POINTER);
+    long w = width(t);
+    if (!w || array_type(t) ||
         function_type(t) || t == TY_NULL || t == TY_VA)
         fail("unsupported atomic operand type");
     return t;
 }
 
-void atomic_builtin(long op) {
-    if (op == 9) {
-        expect('(');
-        expect(')');
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = TY_VOID;
-        lvalue = 0;
-        array_size = 0;
-        return;
+void lower_binary(long op, long lhs, long rhs);
+
+/* Indirect expression values need a private copy of a single atomic load. */
+void atomic_snapshot(long t) {
+    if (atomic_indirect(t)) {
+        long slot = reserve_frame(t, 0);
+        store_at(width(t), 1, slot);
+        local_address(slot);
     }
-    expect('(');
-    expression(1);
-    rvalue();
-    long target = atomic_target_type(result);
-    long w = width(target);
-    long ptr_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, ptr_slot);
-    long val_slot = 0;
-    long exp_slot = 0;
-    long des_slot = 0;
-    if (op == 1 || op == 2 || (op >= 3 && op <= 7)) {
-        if ((op == 3 || op == 4) && floating(target))
-            fail("atomic fetch add requires an integer or pointer");
-        if (op >= 5 && op <= 7 && (floating(target) || target >= TY_POINTER))
-            fail("atomic bitwise operation requires an integer");
-        expect(',');
-        expression(1);
-        if ((op == 3 || op == 4) && target >= TY_POINTER) {
-            rvalue();
-            if (!width(result) || result >= TY_POINTER || floating(result) ||
-                complex_type(result) || decimal_type(result) || aggregate(result) ||
-                result == TY_NULL || result == TY_VA)
-                fail("atomic pointer arithmetic requires an integer");
-            convert(TY_LONG);
-        } else convert(target);
-        val_slot = reserve_frame(TY_LONG, 0);
-        store_at(w, 1, val_slot);
-    } else if (op == 8) {
-        expect(',');
-        expression(1);
+}
+
+void atomic_operand(long t) {
+    if (aggregate(t)) {
         rvalue();
-        if (result < TY_POINTER) fail("atomic compare exchange requires a pointer");
-        if (plain(element_type(result - TY_POINTER)) != target) fail("incompatible atomic expected pointer");
-        exp_slot = reserve_frame(TY_LONG, 0);
-        store_at(8, 1, exp_slot);
-        expect(',');
-        expression(1);
-        convert(target);
-        des_slot = reserve_frame(TY_LONG, 0);
-        store_at(w, 1, des_slot);
-    }
-    expect(')');
-    if (op == 0) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        load(w, unsigned_type(target) || floating(target) ? 1 : 0);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
+        if (!compatible_type(t, result)) fail("incompatible aggregate assignment");
+    } else convert(t);
+    if (atomic_indirect(t)) load(width(t), 1);
+}
+
+void atomic_prefix(long w) {
+    if (w == 8) byte(0x48);
+    if (w == 2) byte(0x66);
+}
+
+/* Compare RAX with [RCX], replacing it with RSI on success. */
+void atomic_cas(long w) {
+    byte(0xf0);
+    atomic_prefix(w);
+    if (w == 1) byte(0x40);
+    bytes(w == 1 ? 0x31b00f : 0x31b10f, 3);
+}
+
+void atomic_exchange_value(long w, long keep) {
+    if (keep) bytes(0xc28948, 3);
+    atomic_prefix(w);
+    bytes(w == 1 ? 0x0186 : 0x0187, 2);
+    if (keep) bytes(0xd08948, 3);
+}
+
+void atomic_floating_update(long t, long op, long post);
+
+/* The address is on the stack and the RHS in RAX. Retry only the
+ * arithmetic, never the evaluation of either source operand. */
+void atomic_update(long t, long op, long post) {
+    long rhs = result;
+    if (t < TY_POINTER && (floating(t) || complex_type(t) || decimal_type(t) ||
+                          floating(rhs) || complex_type(rhs) || decimal_type(rhs))) {
+        atomic_floating_update(t, op, post);
         return;
     }
-    if (op == 1) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        store_at(w, 0, 0);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = TY_VOID;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 2) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        if (w == 8) bytes(0x018748, 3);
-        else if (w == 4) bytes(0x0187, 2);
-        else if (w == 2) bytes(0x018766, 3);
-        else bytes(0x0186, 2);
-        normalize_type(target);
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 3 || op == 4) {
-        if (floating(target)) fail("atomic fetch add requires an integer or pointer");
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        if (op == 4) bytes(0xd8f748, 3);
-        byte(0xf0);
-        if (w == 8) byte(0x48);
-        if (w == 2) byte(0x66);
-        if (w == 1) bytes(0x01c00f, 3);
-        else bytes(0x01c10f, 3);
-        normalize_type(target);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op >= 5 && op <= 7) {
-        if (floating(target) || target >= TY_POINTER)
-            fail("atomic bitwise operation requires an integer");
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, val_slot);
-        bytes(0xc28948, 3);
-        if (w == 8) bytes(0x018b48, 3);
-        else if (w == 4) bytes(0x018b, 2);
-        else if (w == 2) bytes(0x01b70f, 3);
-        else bytes(0x01b60f, 3);
-        long loop = pc;
-        bytes(0xc68948, 3);
-        if (op == 5) bytes(0xd62148, 3);
-        else if (op == 6) bytes(0xd60948, 3);
-        else bytes(0xd63148, 3);
-        byte(0xf0);
-        if (w == 8) byte(0x48);
-        else if (w == 2) byte(0x66);
-        else if (w == 1) byte(0x40);
-        if (w == 1) bytes(0x31b00f, 3);
-        else bytes(0x31b10f, 3);
-        long retry = jump(0x850f);
-        patch(retry, loop);
-        normalize_type(target);
-        result = target;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 8) {
-        frame_operand(0x8b48, 2, ptr_slot);
-        mov_rcx_rax();
-        frame_operand(0x8b48, 2, exp_slot);
-        bytes(0xc78948, 3);
-        frame_operand(0x8b48, 2, des_slot);
-        bytes(0xc68948, 3);
-        if (w == 8) bytes(0x078b48, 3);
-        else if (w == 4) bytes(0x078b, 2);
-        else if (w == 2) bytes(0x070fb7, 3);
-        else bytes(0x070fb6, 3);
-        byte(0xf0);
-        if (w == 8) byte(0x48);
-        else if (w == 2) byte(0x66);
-        else if (w == 1) byte(0x40);
-        if (w == 1) bytes(0x31b00f, 3);
-        else bytes(0x31b10f, 3);
-        bytes(0xc2940f, 3);
-        long success = jump(0x840f);
-        if (w == 8) bytes(0x078948, 3);
-        else if (w == 4) bytes(0x0789, 2);
-        else if (w == 2) bytes(0x078966, 3);
-        else bytes(0x0788, 2);
-        patch(success, pc);
-        bytes(0xc2b60f, 3);
-        result = TY_BOOL;
-        lvalue = 0;
-        array_size = 0;
-        return;
+    if (atomic_indirect(t) || !width(rhs)) fail("invalid atomic arithmetic");
+    long w = width(t);
+    if (t >= TY_POINTER && (rhs >= TY_POINTER || floating(rhs) || (op != '+' && op != '-')))
+        fail("invalid atomic pointer arithmetic");
+    push();
+    long loop = pc;
+    bytes(0x0824448b48, 5);
+    load_type(t);
+    push();
+    mov_rcx_rax();
+    bytes(0x0824448b48, 5);
+    lower_binary(op, t, rhs);
+    convert(t);
+    bytes(0xc68948, 3);
+    pop(0x58);
+    bytes(0x08244c8b48, 5);
+    atomic_cas(w);
+    patch(jump(0x850f), loop);
+    pop(0x59);
+    pop(0x59);
+    if (!post) bytes(0xf08948, 3);
+    result = t;
+    lvalue = array_size = 0;
+}
+
+/* Masks describe bits participating in a value representation. */
+int atomic_mask_types[4096];
+long atomic_mask_addresses[4096];
+long atomic_mask_count;
+
+void atomic_mask_bits(long at, long bit, long count) {
+    long i = 0;
+    while (i < count) {
+        long byte_at = at + (bit + i) / 8;
+        data[byte_at] = (unsigned char)data[byte_at] | (1 << ((bit + i) % 8));
+        i = i + 1;
     }
 }
 
-long atomic_generic_target(long ptr) {
-    ptr = plain(ptr);
-    if (ptr < TY_POINTER) fail("atomic operation requires a pointer");
-    long t = plain(element_type(ptr - TY_POINTER));
-    if (!width(t) || function_type(t) || array_type(t) || t == TY_NULL || t == TY_VA)
-        fail("unsupported atomic operand type");
-    return t;
-}
-
-long atomic_bits_type(long t) {
+void atomic_mask_type(long t, long at) {
     t = plain(t);
-    if (aggregate(t) || complex_type(t) || decimal_type(t) || t == TY_EXT ||
-        t == TY_VA || t == TY_NULL || array_type(t) || function_type(t))
-        return 0;
-    if (!width(t)) return 0;
-    return width(t) <= 8;
+    if (array_type(t)) {
+        long item = element[t - TY_ARRAY];
+        long i = 0;
+        while (i < bound[t - TY_ARRAY]) {
+            atomic_mask_type(item, at + i * width(item));
+            i = i + 1;
+        }
+    } else if (aggregate(t)) {
+        long m = aggregate_first[t - TY_AGGREGATE];
+        while (m) {
+            if (member_bits[m] && member_len[m]) atomic_mask_bits(at + member_offset[m], member_shift[m], member_bits[m]);
+            else if (member_len[m] || aggregate(plain(member_type[m]))) {
+                long count = member_array[m] ? member_array[m] : 1;
+                long i = 0;
+                while (i < count) {
+                    atomic_mask_type(member_type[m], at + member_offset[m] + i * width(member_type[m]));
+                    i = i + 1;
+                }
+            }
+            m = member_next[m];
+        }
+    } else if (complex_type(t)) {
+        long real = complex_part(t);
+        atomic_mask_type(real, at);
+        atomic_mask_type(real, at + width(real));
+    } else {
+        long bits = t == TY_EXT ? 80 : bitint(t) ? precision(t) : width(t) * 8;
+        atomic_mask_bits(at, 0, bits);
+    }
 }
 
-void atomic_move_rdx_rax(void) {
-    bytes(0xc28948, 3);
+long atomic_value_mask(long t) {
+    long i = 0;
+    while (i < atomic_mask_count) {
+        if (atomic_mask_types[i] == t) return atomic_mask_addresses[i];
+        i = i + 1;
+    }
+    if (atomic_mask_count == 4096) fail("atomic representation mask capacity exceeded");
+    long size = width(t);
+    long address = allocate(size, 1, 1);
+    long offset = address - data_base;
+    i = 0;
+    while (i < size) {
+        data[offset + i] = 0;
+        i = i + 1;
+    }
+    atomic_mask_type(t, offset);
+    long padding = 0;
+    i = 0;
+    while (i < size) {
+        if ((unsigned char)data[offset + i] != 255) padding = 1;
+        i = i + 1;
+    }
+    if (!padding) {
+        dc = offset;
+        address = 0;
+    }
+    atomic_mask_types[atomic_mask_count] = t;
+    atomic_mask_addresses[atomic_mask_count] = address;
+    atomic_mask_count = atomic_mask_count + 1;
+    return address;
 }
 
-void atomic_helper_call(long id) {
-    atomic_runtime_needed = 1;
+long atomic_needs_runtime(long t) {
+    long n = width(t);
+    return n > 8 || (n & (n - 1));
+}
+
+long atomic_generic_helpers[4];
+
+char *atomic_generic_name(long op) {
+    if (!op) return "__atomic_load";
+    if (op == 1) return "__atomic_store";
+    if (op == 2) return "__atomic_exchange";
+    return "__atomic_compare_exchange";
+}
+
+long atomic_generic_symbol(long op) {
+    long id = op == 8 ? 3 : op;
+    if (atomic_generic_helpers[id]) return atomic_generic_helpers[id];
+    char *name = atomic_generic_name(op);
+    long at = source_size;
+    long n = slen(name);
+    if (n + 1 >= 1048576 - at) fail("source capacity exceeded");
+    long i = 0;
+    while (i < n) {
+        source[source_size] = name[i];
+        source_size = source_size + 1;
+        i = i + 1;
+    }
+    source[source_size] = 0;
+    source_size = source_size + 1;
+    int params[6];
+    params[0] = TY_ULONG;
+    params[1] = TY_VOID + TY_POINTER;
+    params[2] = TY_VOID + TY_POINTER;
+    long count = op == 8 ? 6 : op == 2 ? 5 : 4;
+    params[3] = count > 4 ? TY_VOID + TY_POINTER : TY_INT;
+    params[4] = TY_INT;
+    params[5] = TY_INT;
+    long ret = op == 8 ? TY_BOOL : TY_VOID;
+    long signature = intern_signature(ret, params, count, 0);
+    long g = new_global(at, n, ret);
+    g_kind[g] = GLOBAL_FUNCTION;
+    g_signature[g] = signature;
+    g_visible_unit[g] = 0;
+    atomic_generic_helpers[id] = g;
+    return g;
+}
+
+/* Generic libatomic ABI. All supported orderings use the stronger SC path. */
+void atomic_generic_call(long op, long t, long ptr, long value, long expected, long out) {
+    frame_operand(0x8b48, 2, ptr);
+    bytes(0xc68948, 3);
+    if (op == 8) {
+        frame_operand(0x8b48, 2, expected);
+        bytes(0xc28948, 3);
+        local_address(value);
+        bytes(0xc18948, 3);
+    } else {
+        local_address(op ? value : out);
+        bytes(0xc28948, 3);
+        if (op == 2) {
+            local_address(out);
+            bytes(0xc18948, 3);
+        }
+    }
+    byte(0xbf);
+    bytes(width(t), 4);
+    if (op == 2 || op == 8) {
+        bytes(0xb841, 2);
+        bytes(5, 4);
+        if (op == 8) {
+            bytes(0xb941, 2);
+            bytes(5, 4);
+        }
+    } else {
+        byte(0xb9);
+        bytes(5, 4);
+    }
     long pad = depth & 1;
     if (pad) change_stack(8);
-    long site = jump(0xe8);
-    relocation(10, 2000 + id, site);
+    relocation(4, atomic_generic_symbol(op), jump(0xe8));
     if (pad) change_stack(-8);
+    if (op == 8) bytes(0xc0b60f, 3);
 }
 
-void atomic_prepare_value(long target) {
-    if (aggregate(target)) {
-        if (!compatible_type(plain(result), plain(target)))
-            fail("incompatible aggregate atomic operand");
-        rvalue();
-    } else convert(target);
+void atomic_generic_load(long t) {
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    long out = reserve_frame(t, 0);
+    atomic_generic_call(0, t, ptr, 0, 0, out);
+    local_address(out);
 }
+
+/* Preserve the by-value argument before entering the runtime operation. */
+long atomic_generic_value(long t) {
+    if (aggregate(t)) {
+        rvalue();
+        if (!compatible_type(t, result)) fail("incompatible aggregate assignment");
+    } else convert(t);
+    long value = reserve_frame(t, 0);
+    copy_rax_to_frame(width(t), value);
+    return value;
+}
+
+void read_exceptions(long slot);
+void write_exceptions(long op);
+
+/* Hold the floating environment across the CAS loop. Failed attempts must
+ * not leak exceptions, while the successful attempt updates the caller's
+ * environment after its original exception masks have been restored. */
+void atomic_floating_update(long t, long op, long post) {
+    long rhs = result;
+    if (!width(rhs) || rhs >= TY_POINTER || aggregate(rhs) || rhs == TY_NULL || rhs == TY_VA)
+        fail("invalid atomic arithmetic");
+    long indirect = atomic_indirect(t);
+    long runtime = atomic_needs_runtime(t);
+    long right = reserve_frame(atomic_indirect(rhs) ? rhs : TY_LONG, 0);
+    if (atomic_indirect(rhs)) copy_rax_to_frame(width(rhs), right);
+    else store_at(8, 1, right);
+    pop(0x58);
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    long old = reserve_frame(t, 0);
+    long value = reserve_frame(t, 0);
+    long expected = reserve_frame(TY_LONG, 0);
+    local_address(old);
+    store_at(8, 1, expected);
+    if (runtime) atomic_generic_call(0, t, ptr, 0, 0, old);
+    else {
+        frame_operand(0x8b48, 2, ptr);
+        load(width(t), 1);
+        store_at(width(t), 1, old);
+    }
+    long env = reserve_frame(TY_LONG, 4);
+    long held = reserve_frame(TY_INT, 0);
+    long flags = reserve_frame(TY_INT, 0);
+    local_address(env);
+    bytes(0x30d9, 2); /* fnstenv [rax] also masks x87 exceptions */
+    bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
+    bytes(0xe2db, 2); /* fnclex */
+    frame_operand(0x8b, 1, env + 28);
+    byte(0x25);
+    bytes(-64, 4);
+    byte(0x0d);
+    bytes(0x1f80, 4);
+    store_at(4, 1, held);
+    bytes(0x95ae0f, 3); /* ldmxcsr [rbp+held] */
+    bytes(held, 4);
+    long loop = pc;
+    local_address(old);
+    if (!indirect) load_type(t);
+    push();
+    if (atomic_indirect(rhs)) local_address(right);
+    else frame_operand(0x8b48, 2, right);
+    pop(0x59);
+    lower_binary(op, t, rhs);
+    convert(t);
+    if (indirect) copy_rax_to_frame(width(t), value);
+    else store_at(width(t), 1, value);
+    if (runtime) {
+        atomic_generic_call(8, t, ptr, value, expected, 0);
+        bytes(0xc085, 2);
+    } else {
+        if (indirect) load(width(t), 1);
+        bytes(0xc68948, 3);
+        local_address(old);
+        load(width(t), 1);
+        push();
+        frame_operand(0x8b48, 2, ptr);
+        mov_rcx_rax();
+        pop(0x58);
+        atomic_cas(width(t));
+    }
+    long done = jump(runtime ? 0x850f : 0x840f);
+    if (!runtime) store_at(width(t), 1, old);
+    bytes(0xe2db, 2);
+    bytes(0x95ae0f, 3);
+    bytes(held, 4);
+    patch(jump(0xe9), loop);
+    patch(done, pc);
+    read_exceptions(flags);
+    bytes(0xc189, 2);
+    local_address(env);
+    bytes(0x20d9, 2); /* fldenv [rax] */
+    bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+    write_exceptions(2);
+    local_address(post ? old : value);
+    if (!indirect) load_type(t);
+    result = t;
+    lvalue = array_size = 0;
+}
+
+/* Compare values first, then use an exact representation CAS. If another
+ * thread only changes padding, retry against the newly observed bytes. */
+void atomic_value_cas(long t, long ptr, long value, long expected, long mask) {
+    long observed = reserve_frame(t, 0);
+    long observed_ptr = reserve_frame(TY_LONG, 0);
+    local_address(observed);
+    store_at(8, 1, observed_ptr);
+    atomic_generic_call(0, t, ptr, 0, 0, observed);
+    long compare = pc;
+    object_address(data_base - mask - 1, mask);
+    bytes(0xc08949, 3); /* r8 = mask */
+    local_address(observed);
+    bytes(0xc28948, 3);
+    frame_operand(0x8b48, 2, expected);
+    bytes(0xc78948, 3);
+    bytes(0xf631, 2);
+    long loop = pc;
+    bytes(0x32048a, 3); /* al = observed[rsi] */
+    bytes(0x370432, 3); /* al ^= expected[rsi] */
+    bytes(0x30048441, 4); /* test al, mask[rsi] */
+    long mismatch = jump(0x850f);
+    bytes(0xc6ff48, 3);
+    bytes(0xfe8148, 3);
+    bytes(width(t), 4);
+    patch(jump(0x820f), loop);
+    atomic_generic_call(8, t, ptr, value, observed_ptr, 0);
+    bytes(0xc085, 2);
+    long success = jump(0x850f);
+    patch(jump(0xe9), compare);
+    patch(mismatch, pc);
+    local_address(observed);
+    push();
+    frame_operand(0x8b48, 2, expected);
+    mov_rcx_rax();
+    pop(0x58);
+    copy_object(width(t));
+    immediate(0);
+    long end = jump(0xe9);
+    patch(success, pc);
+    immediate(1);
+    patch(end, pc);
+}
+
+long atomic_order_was_constant;
 
 long validate_memory_order(long v, long kind) {
     if (v < 0 || v > 5) fail("invalid memory order");
@@ -3360,10 +3656,8 @@ long validate_memory_order(long v, long kind) {
     return v;
 }
 
-long atomic_order_was_constant;
-
-long atomic_order_argument(long kind) {
-    long mark[7];
+long atomic_memory_order_expr(long kind) {
+    long mark[8];
     mark_output(mark);
     expression(1);
     rvalue();
@@ -3381,469 +3675,443 @@ long atomic_order_argument(long kind) {
     return 5;
 }
 
-void atomic_store_scalar_emit(long w, long ptr_slot, long val_slot, long order) {
-    frame_operand(0x8b48, 2, ptr_slot);
-    mov_rcx_rax();
-    frame_operand(0x8b48, 2, val_slot);
-    store_at(w, 0, 0);
-    if (order == 5) {
-        byte(0x0f);
-        byte(0xae);
-        byte(0xf0);
-    }
-}
-
-void atomic_cmpxchg_scalar_emit(long w, long ptr_slot, long exp_slot, long des_slot) {
-    frame_operand(0x8b48, 2, ptr_slot);
-    mov_rcx_rax();
-    frame_operand(0x8b48, 2, exp_slot);
-    bytes(0xc78948, 3);
-    frame_operand(0x8b48, 2, des_slot);
-    bytes(0xc68948, 3);
-    if (w == 8) bytes(0x078b48, 3);
-    else if (w == 4) bytes(0x078b, 2);
-    else if (w == 2) bytes(0x070fb7, 3);
-    else bytes(0x070fb6, 3);
-    byte(0xf0);
-    if (w == 8) byte(0x48);
-    else if (w == 2) byte(0x66);
-    else if (w == 1) byte(0x40);
-    if (w == 1) bytes(0x31b00f, 3);
-    else bytes(0x31b10f, 3);
-    bytes(0xc2940f, 3);
-    long success = jump(0x840f);
-    if (w == 8) bytes(0x078948, 3);
-    else if (w == 4) bytes(0x0789, 2);
-    else if (w == 2) bytes(0x078966, 3);
-    else bytes(0x0788, 2);
-    patch(success, pc);
-    bytes(0xc2b60f, 3);
-}
-
-void atomic_extended_builtin(long op) {
-    if (op == 4) {
-        expect('(');
-        long order = atomic_order_argument(2);
-        long was_constant = atomic_order_was_constant;
-        expect(',');
-        long kind = integer_constant();
-        expect(')');
-        if (was_constant) validate_memory_order(order, kind);
-        immediate(1);
-        result = TY_INT;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 5 || op == 6) {
-        expect('(');
-        long order = atomic_order_argument(2);
-        expect(')');
-        if (op == 5 && (order == 4 || order == 5 || !atomic_order_was_constant)) {
-            byte(0x0f);
-            byte(0xae);
-            byte(0xf0);
-        }
-        result = TY_VOID;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 7) {
-        expect('(');
-        expression(1);
-        rvalue();
-        long target = atomic_generic_target(result);
-        expect(')');
-        immediate(atomic_bits_type(target));
-        result = TY_INT;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
+void atomic_order_check_builtin(void) {
     expect('(');
-    expression(1);
-    rvalue();
-    long target = atomic_generic_target(result);
-    long ptr_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, ptr_slot);
-    if (op == 0) {
-        expect(',');
-        long order = atomic_order_argument(0);
-        (void)order;
-        expect(')');
-        if (atomic_bits_type(target)) {
-            long w = width(target);
-            frame_operand(0x8b48, 2, ptr_slot);
-            load(w, unsigned_type(target) || floating(target) ? 1 : 0);
-            if (bitint(target)) normalize_type(target);
-            result = target;
-        } else {
-            long tmp = reserve_frame(target, 0);
-            local_address(tmp);
-            mov_rdi_rax();
-            frame_operand(0x8b48, 2, ptr_slot);
-            mov_rsi_rax();
-            immediate(width(target));
-            atomic_move_rdx_rax();
-            atomic_helper_call(0);
-            local_address(tmp);
-            result = target;
-        }
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 1 || op == 2) {
-        expect(',');
-        expression(1);
-        long bits = atomic_bits_type(target);
-        long val_slot = 0;
-        long src_slot = 0;
-        if (bits) {
-            atomic_prepare_value(target);
-            val_slot = reserve_frame(TY_LONG, 0);
-            store_at(width(target), 1, val_slot);
-        } else {
-            atomic_prepare_value(target);
-            src_slot = reserve_frame(TY_LONG, 0);
-            store_at(8, 1, src_slot);
-        }
-        expect(',');
-        long order = atomic_order_argument(op == 1 ? 1 : 2);
-        expect(')');
-        if (op == 1) {
-            if (bits) {
-                atomic_store_scalar_emit(width(target), ptr_slot, val_slot, order);
-            } else {
-                frame_operand(0x8b48, 2, ptr_slot);
-                mov_rdi_rax();
-                frame_operand(0x8b48, 2, src_slot);
-                mov_rsi_rax();
-                immediate(width(target));
-                atomic_move_rdx_rax();
-                atomic_helper_call(1);
-            }
-            result = TY_VOID;
-            lvalue = 0;
-            array_size = 0;
-            return;
-        }
-        if (bits) {
-            long w = width(target);
-            frame_operand(0x8b48, 2, ptr_slot);
-            mov_rcx_rax();
-            frame_operand(0x8b48, 2, val_slot);
-            if (w == 8) bytes(0x018748, 3);
-            else if (w == 4) bytes(0x0187, 2);
-            else if (w == 2) bytes(0x018766, 3);
-            else bytes(0x0186, 2);
-            normalize_type(target);
-            result = target;
-        } else {
-            long tmp = reserve_frame(target, 0);
-            local_address(tmp);
-            mov_rdi_rax();
-            frame_operand(0x8b48, 2, ptr_slot);
-            mov_rsi_rax();
-            frame_operand(0x8b48, 2, src_slot);
-            atomic_move_rdx_rax();
-            immediate(width(target));
-            mov_rcx_rax();
-            atomic_helper_call(2);
-            local_address(tmp);
-            result = target;
-        }
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    if (op == 3) {
-        expect(',');
-        expression(1);
-        rvalue();
-        long er = plain(result);
-        if (er < TY_POINTER) fail("atomic compare exchange requires a pointer");
-        long et = plain(element_type(er - TY_POINTER));
-        if (aggregate(target)) {
-            if (!compatible_type(et, target)) fail("incompatible atomic expected pointer");
-        } else if (et != target) {
-            fail("incompatible atomic expected pointer");
-        }
-        long exp_slot = reserve_frame(TY_LONG, 0);
-        store_at(8, 1, exp_slot);
-        expect(',');
-        expression(1);
-        long bits = atomic_bits_type(target);
-        long des_slot = 0;
-        long des_src = 0;
-        if (bits) {
-            atomic_prepare_value(target);
-            des_slot = reserve_frame(TY_LONG, 0);
-            store_at(width(target), 1, des_slot);
-        } else {
-            atomic_prepare_value(target);
-            des_src = reserve_frame(TY_LONG, 0);
-            store_at(8, 1, des_src);
-        }
-        expect(',');
-        atomic_order_argument(2);
-        expect(',');
-        atomic_order_argument(3);
-        expect(')');
-        if (bits) {
-            atomic_cmpxchg_scalar_emit(width(target), ptr_slot, exp_slot, des_slot);
-            result = TY_BOOL;
-        } else {
-            frame_operand(0x8b48, 2, ptr_slot);
-            mov_rdi_rax();
-            frame_operand(0x8b48, 2, exp_slot);
-            mov_rsi_rax();
-            frame_operand(0x8b48, 2, des_src);
-            atomic_move_rdx_rax();
-            immediate(width(target));
-            mov_rcx_rax();
-            atomic_helper_call(3);
-            result = TY_BOOL;
-        }
-        lvalue = 0;
-        array_size = 0;
-        register_lvalue = 0;
-        return;
-    }
-}
-
-void setjmp_builtin(long kind) {
-    if (!active_function) fail("setjmp/longjmp requires a function context");
-    if (kind == 0) {
-        expect('(');
-        expression(1);
-        rvalue();
-        expect(')');
-        bytes(0xc28948, 3); /* mov rdx, rax */
-        // mov [rdx+off], rbx/rbp/r12/r13/r14/r15
-        bytes(0x5a8948, 3); byte(0);
-        bytes(0x6a8948, 3); byte(8);
-        bytes(0x62894c, 3); byte(16);
-        bytes(0x6a894c, 3); byte(24);
-        bytes(0x72894c, 3); byte(32);
-        bytes(0x7a894c, 3); byte(40);
-        bytes(0x628948, 3); byte(48); /* mov [rdx+48], rsp */
-        bytes(0x0d8d48, 3);
-        long site = pc;
-        bytes(0, 4);
-        bytes(0x4a8948, 3); byte(56); /* mov [rdx+56], rcx */
-        bytes(0xc031, 2); /* xor eax, eax */
-        patch(site, pc);
-        result = TY_INT;
-        lvalue = 0;
-        array_size = 0;
-        return;
-    }
-    expect('(');
-    expression(1);
-    rvalue();
-    long ptr_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, ptr_slot);
+    long order = atomic_memory_order_expr(2);
+    long was_constant = atomic_order_was_constant;
     expect(',');
-    expression(1);
-    rvalue();
-    convert(TY_LONG);
+    long kind = integer_constant();
     expect(')');
-    bytes(0xc08548, 3);
-    long nonzero = jump(0x850f);
-    byte(0xb8);
-    bytes(1, 4);
-    patch(nonzero, pc);
-    bytes(0xc28948, 3); /* mov rdx, rax */
-    frame_operand(0x8b48, 2, ptr_slot);
-    mov_rcx_rax();
-    bytes(0xd08948, 3); /* mov rax, rdx */
-    // mov rbx,[rcx+0]; mov rbp,[rcx+8]; mov r12..r15
-    bytes(0x598b48, 3); byte(0);
-    bytes(0x698b48, 3); byte(8);
-    bytes(0x618b4c, 3); byte(16);
-    bytes(0x698b4c, 3); byte(24);
-    bytes(0x718b4c, 3); byte(32);
-    bytes(0x798b4c, 3); byte(40);
-    bytes(0x618b48, 3); byte(48); /* mov rsp,[rcx+48] */
-    bytes(0x61ff, 2); byte(56);   /* jmp qword ptr [rcx+56] */
-    result = TY_VOID;
-    lvalue = 0;
-    array_size = 0;
-}
-
-void round_mode_builtin(void) {
-    expect('(');
-    expect(')');
-    long slot = reserve_frame(TY_INT, 0);
-    bytes(0xae0f, 2);
-    if (slot >= -128 && slot <= 127) {
-        byte(0x5d);
-        byte(slot);
-    } else {
-        byte(0x9d);
-        bytes(slot, 4);
-    }
-    frame_operand(0x8b, 1, slot);
-    bytes(0x0de8c1, 3);
-    bytes(0x03e083, 3);
+    if (was_constant) validate_memory_order(order, kind);
+    immediate(1);
     result = TY_INT;
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
 }
 
-void mxcsr_instruction(long store, long offset) {
-    byte(0x0f);
-    byte(0xae);
-    long modrm = store ? 0x5d : 0x55;
-    if (offset >= -128 && offset <= 127) {
-        byte(modrm);
-        byte(offset);
+void atomic_generic_builtin(long op, long t) {
+    if (op >= 3 && op <= 7) fail("invalid atomic arithmetic");
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    if (!op) {
+        expect(')');
+        long out = reserve_frame(t, 0);
+        atomic_generic_call(0, t, ptr, 0, 0, out);
+        local_address(out);
+        result = t;
     } else {
-        byte(modrm + 0x40);
-        bytes(offset, 4);
+        expect(',');
+        expression(1);
+        long expected = 0;
+        if (op == 8) {
+            rvalue();
+            if (result < TY_POINTER || !compatible_type(plain(result - TY_POINTER), t))
+                fail("incompatible atomic expected pointer");
+            if (qualifiers(result - TY_POINTER) & 1) fail("modification of const object");
+            expected = reserve_frame(TY_LONG, 0);
+            store_at(8, 1, expected);
+            expect(',');
+            expression(1);
+        }
+        long value = atomic_generic_value(t);
+        expect(')');
+        long out = op == 2 ? reserve_frame(t, 0) : 0;
+        long mask = op == 8 ? atomic_value_mask(t) : 0;
+        if (mask) atomic_value_cas(t, ptr, value, expected, mask);
+        else atomic_generic_call(op, t, ptr, value, expected, out);
+        if (op == 2) local_address(out);
+        result = op == 8 ? TY_BOOL : op == 1 ? TY_VOID : t;
     }
+    lvalue = array_size = 0;
 }
 
-void fp_raise_builtin(void) {
+void atomic_builtin(long op) {
     expect('(');
+    if (op == 9) {
+        expect(')');
+        bytes(0xf0ae0f, 3);
+        result = TY_VOID;
+        lvalue = array_size = 0;
+        return;
+    }
     expression(1);
     rvalue();
-    long mask_slot = reserve_frame(TY_INT, 0);
-    store_at(4, 1, mask_slot);
-    long mx_slot = reserve_frame(TY_INT, 0);
-    mxcsr_instruction(1, mx_slot);
-    frame_operand(0x8b, 1, mask_slot);
+    if (op == 10) {
+        if (result < TY_POINTER) fail("atomic operation requires a pointer");
+        long size = width(result - TY_POINTER);
+        expect(')');
+        immediate(size > 0 && size <= 8 && !(size & (size - 1)));
+        result = TY_BOOL;
+        return;
+    }
+    long t = atomic_target_type(result);
+    if (op && (qualifiers(result - TY_POINTER) & 1)) fail("modification of const object");
+    long w = width(t);
+    if (atomic_needs_runtime(t)) { atomic_generic_builtin(op, t); return; }
+    if (!op) {
+        expect(')');
+        if (atomic_indirect(t)) {
+            load(w, 1);
+            atomic_snapshot(t);
+        } else load_type(t);
+        result = t;
+        return;
+    }
+    if (op >= 3 && op <= 7 && atomic_indirect(t)) fail("invalid atomic arithmetic");
+    push();
+    expect(',');
+    expression(1);
+    if (op == 8) {
+        rvalue();
+        if (result < TY_POINTER) fail("atomic compare exchange requires a pointer");
+        if (result - TY_POINTER != t) fail("incompatible atomic expected pointer");
+        push();
+        expect(',');
+        expression(1);
+        atomic_operand(t);
+        bytes(0xc68948, 3);
+        pop(0x5f);
+        pop(0x59);
+        bytes(0xf88948, 3);
+        load(w, 1);
+        long mask = atomic_value_mask(t);
+        if (mask) {
+            long again = pc;
+            atomic_cas(w);
+            long success = jump(0x840f);
+            push();
+            bytes(0xf88948, 3);
+            load(w, 1);
+            bytes(0xc28948, 3);
+            pop(0x58);
+            bytes(0xc23148, 3);
+            unsigned long bits = 0;
+            long i = 0;
+            while (i < w) {
+                bits = bits | ((unsigned long)(unsigned char)data[mask - data_base + i] << (i * 8));
+                i = i + 1;
+            }
+            bytes(0xb849, 2);
+            bytes(bits, 8);
+            bytes(0xc2214c, 3);
+            bytes(0xd28548, 3);
+            patch(jump(0x840f), again);
+            bytes(0xf98948, 3);
+            store(w);
+            immediate(0);
+            long end = jump(0xe9);
+            patch(success, pc);
+            immediate(1);
+            patch(end, pc);
+        } else {
+            atomic_cas(w);
+            bytes(0xc2940f, 3);
+            long success = jump(0x840f);
+            bytes(0xf98948, 3);
+            store(w);
+            patch(success, pc);
+            bytes(0xc2b60f, 3);
+        }
+        result = TY_BOOL;
+    } else if (op <= 2) {
+        atomic_operand(t);
+        pop(0x59);
+        atomic_exchange_value(w, 0);
+        if (op == 2) {
+            if (atomic_indirect(t)) atomic_snapshot(t);
+            else normalize_type(t);
+        }
+        result = op == 1 ? TY_VOID : t;
+    } else if (op <= 4) {
+        if (floating(t)) fail("atomic fetch add requires an integer or pointer");
+        if (t >= TY_POINTER) {
+            rvalue();
+            if (!width(result) || result >= TY_POINTER || floating(result) ||
+                complex_type(result) || decimal_type(result) || aggregate(result) ||
+                result == TY_NULL || result == TY_VA)
+                fail("atomic pointer arithmetic requires an integer");
+            convert(TY_LONG);
+        } else convert(t);
+        pop(0x59);
+        if (op == 4) bytes(0xd8f748, 3);
+        byte(0xf0);
+        atomic_prefix(w);
+        bytes(w == 1 ? 0x01c00f : 0x01c10f, 3);
+        normalize_type(t);
+        result = t;
+    } else {
+        if (floating(t) || t >= TY_POINTER) fail("atomic bitwise operation requires an integer");
+        convert(t);
+        atomic_update(t, op == 5 ? '&' : op == 6 ? '|' : '^', 1);
+    }
+    expect(')');
+    lvalue = array_size = 0;
+}
+
+/* Use both floating units so scalar SSE and extended x87 agree. */
+void fenv_round(long set) {
+    long invalid = 0;
+    if (set) {
+        expression(1);
+        convert(TY_INT);
+        bytes(0xc189, 2);
+        byte(0x25);
+        bytes(0xfffff3ff, 4);
+        bytes(0xc085, 2);
+        invalid = jump(0x850f);
+    }
+    expect(')');
+    long slot = reserve_frame(TY_LONG, 0);
+    bytes(0xbdd9, 2); /* fnstcw [rbp+disp32] */
+    bytes(slot, 4);
+    frame_operand(0xb70f, 2, slot);
+    if (set) {
+        byte(0x25);
+        bytes(0xf3ff, 4);
+        bytes(0xc809, 2);
+        store_at(2, 1, slot);
+        bytes(0xadd9, 2); /* fldcw */
+        bytes(slot, 4);
+        bytes(0x9dae0f, 3); /* stmxcsr */
+        bytes(slot + 4, 4);
+        frame_operand(0x8b, 1, slot + 4);
+        byte(0x25);
+        bytes(0xffff9fff, 4);
+        bytes(0x03e1c1, 3);
+        bytes(0xc809, 2);
+        store_at(4, 1, slot + 4);
+        bytes(0x95ae0f, 3); /* ldmxcsr */
+        bytes(slot + 4, 4);
+        immediate(0);
+        long done = jump(0xe9);
+        patch(invalid, pc);
+        immediate(1);
+        patch(done, pc);
+    } else {
+        byte(0x25);
+        bytes(0xc00, 4);
+    }
+    result = TY_INT;
+    lvalue = array_size = 0;
+}
+
+/* The standard flags occupy the same low bits in x87 SW and MXCSR. */
+void read_exceptions(long slot) {
+    bytes(0xe0df, 2); /* fnstsw ax */
+    bytes(0x9dae0f, 3);
+    bytes(slot, 4);
+    frame_operand(0x0b, 1, slot);
+    bytes(0x3de083, 3);
+}
+
+/* ECX selects the flags. Keep non-raising writes in MXCSR so that
+ * restoring the x87 environment cannot introduce a pending trap. */
+void write_exceptions(long op) {
+    change_stack(32);
+    bytes(0x2434d9, 3); /* fnstenv [rsp] */
+    bytes(0x1c245cae0f, 5);
+    if (op == 2) bytes(0x04244c0966, 5); /* or [rsp+4],cx */
+    else if (op == 6) bytes(0x1c244c09, 4);
+    else {
+        if (op == 4) {
+            bytes(0x02b70f, 3); /* movzx eax,word [rdx] */
+            bytes(0xc821, 2);
+        }
+        bytes(0xd1f7, 2);
+        bytes(0x04244c2166, 5);
+        bytes(0x1c244c21, 4);
+        if (op == 4) bytes(0x1c244409, 4);
+    }
+    bytes(0x2424d9, 3); /* fldenv [rsp] */
+    bytes(0x1c2454ae0f, 5);
+    change_stack(-32);
+    if (op == 2) byte(0x9b);
+}
+
+void fenv_flags(long op) {
+    long flag = op >= 3 && op <= 5;
+    if (flag) {
+        expression(1);
+        rvalue();
+        if (result < TY_POINTER || plain(result - TY_POINTER) != TY_USHORT)
+            fail("expected a pointer to fexcept_t");
+        if (op == 3 && (qualifiers(result - TY_POINTER) & 1))
+            fail("floating exception destination is const");
+        push();
+        expect(',');
+    }
+    expression(1);
+    convert(TY_INT);
+    expect(')');
+    if (flag) pop(0x5a);
+    bytes(0x3de083, 3);
     bytes(0xc189, 2);
-    frame_operand(0x8b, 1, mx_slot);
-    bytes(0xc809, 2);
-    store_at(4, 1, mx_slot);
-    mxcsr_instruction(0, mx_slot);
-    expect(')');
-    result = TY_VOID;
-    lvalue = 0;
-    register_lvalue = 0;
-    array_size = 0;
+    if (op == 0 || op == 3 || op == 5) {
+        if (op == 5) bytes(0x02b70f, 3);
+        else read_exceptions(reserve_frame(TY_INT, 0));
+        bytes(0xc821, 2);
+        if (op == 3) bytes(0x028966, 3);
+    } else write_exceptions(op);
+    if (op != 0 && op != 5) immediate(0);
+    result = TY_INT;
+    lvalue = array_size = 0;
 }
 
-void unreachable_builtin(void) {
+void fenv_builtin(void) {
     expect('(');
-    expect(')');
-    bytes(0x0b0f, 2);
-    result = TY_VOID;
-    lvalue = 0;
-    register_lvalue = 0;
-    array_size = 0;
-}
-
-void type_bits_builtin(void) {
-    expect('(');
-    long mark[7];
-    mark_output(mark);
-    expression(1);
-    rvalue();
-    long bits = precision(plain(result));
-    discard_output(mark);
-    expect(')');
-    immediate(bits);
-    result = TY_UINT;
-    lvalue = 0;
-    register_lvalue = 0;
-    array_size = 0;
-}
-
-void ckd_builtin(long op) {
-    expect('(');
-    expression(1);
-    rvalue();
-    long ptr = plain(result);
-    if (ptr < TY_POINTER) fail("checked arithmetic requires pointer result");
-    long rt = plain(element_type(ptr - TY_POINTER));
-    if (!width(rt) || rt >= TY_POINTER || floating(rt) || complex_type(rt) ||
-        decimal_type(rt) || aggregate(rt) || array_type(rt) || function_type(rt) ||
-        rt == TY_NULL || rt == TY_VA)
-        fail("unsupported checked arithmetic result type");
-    long ptr_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, ptr_slot);
-    expect(',');
-    expression(1);
-    rvalue();
-    long at = plain(result);
-    if (!width(at) || at >= TY_POINTER || floating(at) || complex_type(at) ||
-        decimal_type(at) || aggregate(at) || array_type(at) || function_type(at) ||
-        at == TY_NULL || at == TY_VA)
-        fail("unsupported checked arithmetic operand type");
-    long asigned = scalar_base(at) == TY_BOOL ? 0 : (unsigned_type(at) ? 0 : 1);
-    long a_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, a_slot);
-    expect(',');
-    expression(1);
-    rvalue();
-    long bt = plain(result);
-    if (!width(bt) || bt >= TY_POINTER || floating(bt) || complex_type(bt) ||
-        decimal_type(bt) || aggregate(bt) || array_type(bt) || function_type(bt) ||
-        bt == TY_NULL || bt == TY_VA)
-        fail("unsupported checked arithmetic operand type");
-    long bsigned = scalar_base(bt) == TY_BOOL ? 0 : (unsigned_type(bt) ? 0 : 1);
-    long b_slot = reserve_frame(TY_LONG, 0);
-    store_at(8, 1, b_slot);
-    expect(')');
-    long runkind = scalar_base(rt) == TY_BOOL ? 2 : (unsigned_type(rt) ? 1 : 0);
-    long bits = precision(rt);
-    if (bits > 64) bits = 64;
-    if (bits < 1) bits = 1;
-    long flags = asigned | (bsigned << 1) | (runkind << 2) | (bits << 4);
-    frame_operand(0x8b48, 2, ptr_slot);
-    mov_rdi_rax();
-    frame_operand(0x8b48, 2, a_slot);
-    mov_rsi_rax();
-    frame_operand(0x8b48, 2, b_slot);
-    bytes(0xc28948, 3); /* mov rdx, rax */
-    byte(0xb9);
-    bytes(flags, 4);
-    ckd_runtime_needed = 1;
-    long pad = depth & 1;
-    if (pad) change_stack(8);
-    long site = jump(0xe8);
-    relocation(10, 1000 + op, site);
-    if (pad) change_stack(-8);
-    result = TY_BOOL;
-    lvalue = 0;
-    array_size = 0;
-}
-
-void func_name_expression(void) {
-    long g = active_function;
-    long offset = dc;
-    long i = 0;
-    while (i < g_len[g]) {
-        long p = allocate(1, 1, 1);
-        data[p - data_base] = source[g_name[g] + i];
-        i = i + 1;
+    long op = number;
+    if (token != NUM || op < 0 || op > 14) fail("invalid floating environment operation");
+    next();
+    if (op != 13) expect(',');
+    if (op >= 13) {
+        fenv_round(op == 14);
+        return;
     }
-    long term = allocate(1, 1, 1);
-    data[term - data_base] = 0;
-    array_size = dc - offset;
-    long address = data_base + offset;
-    object_address(data_base - address - 1, address);
-    result = TY_CHAR + TY_POINTER;
-    lvalue = 0;
+    if (op < 7) {
+        fenv_flags(op);
+        return;
+    }
+    op = op - 7;
+    expression(1);
+    rvalue();
+    long t = plain(result - TY_POINTER);
+    long i = t - TY_AGGREGATE;
+    if (!aggregate(t) || width(t) != (op >= 4 ? 8 : 32) ||
+        !named(aggregate_name[i], aggregate_name_len[i], op >= 4 ? "__atom_mode" : "__atom_environment"))
+        fail(op >= 4 ? "expected a pointer to femode_t" : "expected a pointer to fenv_t");
+    if (!(op & 1) && (qualifiers(result - TY_POINTER) & 1))
+        fail("floating environment destination is const");
+    expect(')');
+    long slot = reserve_frame(TY_LONG, 0);
+    if (op == 4) {
+        bytes(0x38d9, 2); /* fnstcw [rax] */
+        bytes(0x0458ae0f, 4);
+    } else if (op == 5) {
+        bytes(0xfff88348, 4);
+        long defaults = jump(0x840f);
+        bytes(0x28d9, 2); /* fldcw [rax] */
+        bytes(0x04408b, 3);
+        long merge = jump(0xe9);
+        patch(defaults, pc);
+        immediate(0x37f);
+        store_at(2, 1, slot);
+        bytes(0xadd9, 2);
+        bytes(slot, 4);
+        immediate(0x1f80);
+        patch(merge, pc);
+        bytes(0xc0e083, 3);
+        bytes(0x9dae0f, 3);
+        bytes(slot, 4);
+        bytes(0xa583, 2);
+        bytes(slot, 4);
+        byte(63);
+        frame_operand(0x09, 1, slot);
+        bytes(0x95ae0f, 3);
+        bytes(slot, 4);
+    } else if (op & 1) {
+        if (op == 3) {
+            push();
+            read_exceptions(slot);
+            bytes(0xc189, 2);
+            pop(0x58);
+        }
+        bytes(0xfff88348, 4);
+        long defaults = jump(0x840f);
+        bytes(0x20d9, 2); /* fldenv [rax] */
+        bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+        long done = jump(0xe9);
+        patch(defaults, pc);
+        bytes(0xe3db, 2); /* fninit */
+        immediate(0x1f80);
+        store_at(4, 1, slot);
+        bytes(0x95ae0f, 3);
+        bytes(slot, 4);
+        patch(done, pc);
+        if (op == 3) write_exceptions(2);
+    } else {
+        bytes(0x30d9, 2); /* fnstenv [rax], masks x87 exceptions */
+        bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
+        if (!op) bytes(0x20d9, 2); /* restore original masks */
+        else {
+            bytes(0xe2db, 2); /* fnclex */
+            bytes(0x1c488b, 3);
+            bytes(0xe181, 2);
+            bytes(0xffffffc0, 4);
+            bytes(0xc981, 2);
+            bytes(0x1f80, 4);
+            bytes(0xc889, 2);
+            store_at(4, 1, slot);
+            bytes(0x95ae0f, 3);
+            bytes(slot, 4);
+        }
+    }
+    immediate(0);
+    result = TY_INT;
+    lvalue = array_size = 0;
 }
+
+void global_address(long g) {
+    if (g_tls[g] || g_tls_decl[g]) {
+        byte(0x64);
+        byte(0x48);
+        bytes(0x25048b, 3);
+        bytes(0, 4);
+        bytes(0x0548, 2);
+        long site = pc;
+        bytes(0, 4);
+        relocation(23, g, site);
+    } else object_address(g, g_address[g]);
+}
+
+unsigned long data_word(long at, long n) {
+    unsigned long v = 0;
+    while (n) {
+        n = n - 1;
+        v = (v << 8) | (data[at - data_base + n] & 255);
+    }
+    return v;
+}
+
+long object_value(long t, long at) {
+    if (aggregate(t)) return at;
+    if (complex_type(t)) {
+        long c = complex_part(t);
+        long re = object_value(c, at);
+        long im = object_value(c, at + width(c));
+        return complex_pack(t, ext_value(c, re), ext_value(c, im));
+    }
+    long n = width(t);
+    long v = data_word(at, n > 8 ? 8 : n);
+    if (decimal_type(t)) return decimal_const_store(n > 8 ? data_word(at + 8, 8) : 0, v);
+    if (t == TY_EXT) {
+        long e = ext_slot();
+        extended[e].words[0] = v;
+        extended[e].words[1] = data_word(at + 8, 2);
+        return e;
+    }
+    if (floating(t) || t >= TY_POINTER || t == TY_NULL) return v;
+    if (n > 8 || !n) fail("unsupported constexpr member type");
+    return narrow_bits(t, v);
+}
+
+void constant_object(long at) {
+    const_value = object_value(plain(result), at);
+    lvalue = 2;
+}
+
+long auto_name;
+long auto_length;
 
 void primary(void) {
+    if (auto_length && token == ID && same(start, length, auto_name, auto_length))
+        fail("auto object referenced in its initializer");
     lvalue = 0;
     register_lvalue = 0;
     array_size = 0;
-    if (keyword("__atom_atomic_load_ord")) atomic_extended_builtin(0);
-    else if (keyword("__atom_atomic_store_ord")) atomic_extended_builtin(1);
-    else if (keyword("__atom_atomic_exchange_ord")) atomic_extended_builtin(2);
-    else if (keyword("__atom_atomic_cmpxchg_ord")) atomic_extended_builtin(3);
-    else if (keyword("__atom_atomic_order_check")) atomic_extended_builtin(4);
-    else if (keyword("__atom_atomic_fence_ord")) atomic_extended_builtin(5);
-    else if (keyword("__atom_atomic_signal_fence_ord")) atomic_extended_builtin(6);
-    else if (keyword("__atom_atomic_is_lock_free")) atomic_extended_builtin(7);
+    if (keyword("__atom_fenv")) fenv_builtin();
+    else if (keyword("__atom_atomic_order_check")) atomic_order_check_builtin();
+    else if (keyword("__atom_atomic_lock_free")) atomic_builtin(10);
     else if (keyword("__atom_atomic_load")) atomic_builtin(0);
     else if (keyword("__atom_atomic_store")) atomic_builtin(1);
     else if (keyword("__atom_atomic_exchange")) atomic_builtin(2);
@@ -3854,17 +4122,7 @@ void primary(void) {
     else if (keyword("__atom_atomic_fetch_xor")) atomic_builtin(7);
     else if (keyword("__atom_atomic_cmpxchg")) atomic_builtin(8);
     else if (keyword("__atom_atomic_fence")) atomic_builtin(9);
-    else if (keyword("__atom_setjmp")) setjmp_builtin(0);
-    else if (keyword("__atom_longjmp")) setjmp_builtin(1);
-    else if (keyword("__atom_type_bits")) type_bits_builtin();
-    else if (keyword("__atom_ckd_add")) ckd_builtin(0);
-    else if (keyword("__atom_ckd_sub")) ckd_builtin(1);
-    else if (keyword("__atom_ckd_mul")) ckd_builtin(2);
-    else if (keyword("__func__") && active_function) func_name_expression();
     else if (keyword("__builtin_complex")) builtin_complex();
-    else if (keyword("__builtin_unreachable")) unreachable_builtin();
-    else if (keyword("__atom_round_mode")) round_mode_builtin();
-    else if (keyword("__atom_fp_raise")) fp_raise_builtin();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
     else if (keyword("__atom_cx_conj")) cx_conj_builtin();
@@ -3951,24 +4209,23 @@ void primary(void) {
         long n = length;
         long l = local(p, n);
         long g = 0;
+        long local_backing = l && l_global[l] ? l : 0;
         if (l && l_global[l]) {
             g = l_global[l];
             l = 0;
         } else g = global(p, n);
-        if ((l && l_array[l] != -1 && (l_attributes[l] & 4)) ||
-            (!l && (g_attributes[g] & 4)))
-            diagnostic("warning: deprecated declaration");
+        if (!l && !local_backing && g && g_static[g] && active_function)
+            g_inline_violation[active_function] = 1;
+        if (!l && auto_pos >= 0 && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
         next();
         if (!l && (syscall_name || (g && g_kind[g] == GLOBAL_FUNCTION)) && accept('(')) {
-            long discarded = discarded_call == p;
-            call(g, syscall_name);
-            if (discarded && token == ';' &&
-                ((g_attributes[g] & 8) || type_is_nodiscard(result)))
-                diagnostic("warning: discarded nodiscard result");
+            long discarded = discarded_call == p && (g_attributes[g] & 8);
+            call(g, syscall_name, local_backing ? l_type[local_backing] : g_source_signature[g]);
+            if (discarded && token == ';') diagnostic("warning: discarded nodiscard result");
         } else if (!l && g && g_kind[g] == GLOBAL_FUNCTION) {
             function_address(g);
-            result = g_signature[g];
+            result = local_backing ? l_type[local_backing] : g_source_signature[g];
         } else if (l && l_array[l] == -2) {
             result = l_type[l];
             immediate(l_value[l]);
@@ -3982,7 +4239,7 @@ void primary(void) {
             result = l_type[l];
             register_lvalue = l_register[l] ? 1 : 0;
             lvalue = !l_array[l];
-            if (l_const[l]) {
+            if (l_const[l] && (constant_context || !aggregate(plain(result)))) {
                 lvalue = 2;
                 const_value = l_value[l];
             }
@@ -3996,24 +4253,16 @@ void primary(void) {
         } else if (!l && g && (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY)) {
             const_address = pc;
             const_fix = fix_count;
-            if (g_tls[g] || g_tls_decl[g]) {
-                byte(0x64);
-                byte(0x48);
-                bytes(0x25048b, 3);
-                bytes(0, 4);
-                bytes(0x0548, 2);
-                long site = pc;
-                bytes(0, 4);
-                relocation(23, g, site);
-            } else object_address(g, g_address[g]);
-            result = g_type[g];
+            global_address(g);
+            result = local_backing ? l_type[local_backing] : g_source_type[g];
             lvalue = g_kind[g] == GLOBAL_OBJECT;
-            if (g_const[g]) {
+            if (g_const[g] && (constant_context || !aggregate(plain(result)))) {
                 lvalue = 2;
                 const_value = g_value[g];
             }
             if (!lvalue) {
-                array_size = g_incomplete[g] ? -1048576 : g_size[g];
+                long count = local_backing ? l_array[local_backing] : g_declared_count[g];
+                array_size = count > 0 ? count * width(result) : -1048576;
                 result = result + TY_POINTER;
             }
         } else {
@@ -4026,10 +4275,20 @@ void primary(void) {
 
 void increment(long op, long post) {
     if (qualifiers(result) & 1) fail("modification of const object");
+    long atomic = qualifiers(result) & 8;
     result = plain(result);
     long field = lvalue > 2 ? lvalue - 2 : 0;
     if ((!field && lvalue != 1) || result == TY_NULL || aggregate(result))
         fail("increment requires a modifiable arithmetic lvalue");
+    if (atomic) {
+        long t = atomic_target_type(result + TY_POINTER);
+        push();
+        immediate(1);
+        result = TY_INT;
+        lvalue = 0;
+        atomic_update(t, op == INC ? '+' : '-', post);
+        return;
+    }
     if (complex_type(result)) {
         long t = result;
         long obj = reserve_frame(TY_LONG, 0);
@@ -4205,6 +4464,34 @@ long next_field(long t, long m) {
     }
 }
 
+void select_union(long at, long m) {
+    if (union_count == 16384) fail("constexpr union capacity exceeded");
+    union_at[union_count] = at;
+    union_field[union_count] = m;
+    union_count = union_count + 1;
+}
+
+/* Walk through anonymous parents too. An empty initializer selects the
+ * first named member. On a read, retain an ordinary lvalue for sizeof. */
+long union_path(long base, long m, long at, long write) {
+    for (;;) {
+        long owner = member_owner[m];
+        at = at - member_offset[m];
+        if (aggregate_union[owner - TY_AGGREGATE]) {
+            if (write) select_union(at, m);
+            else {
+                long i = union_count;
+                while (i && (union_at[i-1] != at || member_owner[union_field[i-1]] != owner))
+                    i = i - 1;
+                long active = i ? union_field[i-1] : aggregate_first[owner - TY_AGGREGATE];
+                if (m != active) return 0;
+            }
+        }
+        if (owner == base) return 1;
+        m = anonymous_parent[owner - TY_AGGREGATE];
+    }
+}
+
 void member_access(long arrow) {
     long base = result;
     long addressable = lvalue;
@@ -4214,12 +4501,12 @@ void member_access(long arrow) {
         addressable = 1;
     }
     long q = qualifiers(base);
+    if (q & 8) fail("member access on atomic aggregate");
     base = plain(base);
     if (!aggregate(base) || !width(base)) fail("member access requires a complete struct or union");
     if (token != ID) fail("expected a member name");
     long m = lookup_member(base, start, length);
     if (!m) fail("unknown member");
-    if (member_attributes[m] & 4) diagnostic("warning: deprecated declaration");
     next();
     long offset = field_offset(base, m);
     if (offset) {
@@ -4243,7 +4530,19 @@ void member_access(long arrow) {
     }
     result = qualify(member_type[m], q);
     array_size = 0;
+    if (addressable == 2 && !union_path(base, m, const_value + offset, 0)) addressable = 1;
     lvalue = addressable;
+    if (addressable == 2 && !member_array[m]) {
+        constant_object(const_value + offset);
+        if (member_bits[m]) {
+            long shift = 64 - member_bits[m];
+            unsigned long v = (unsigned long)const_value << (shift - member_shift[m]);
+            if (unsigned_type(plain(result))) const_value = v >> shift;
+            else const_value = (long)v >> shift;
+            result = field_promotion(m, plain(result));
+        }
+        return;
+    }
     if (member_bits[m]) {
         lvalue = m + 2;
         if (!addressable) rvalue();
@@ -4260,9 +4559,8 @@ void indirect(long t) {
     result = t;
     lvalue = !function_type(t);
     if (array_type(t)) {
-        if (variable_array(t)) array_size = -1048576 - t;
-        else if (!bound[t - TY_ARRAY]) array_size = -1048576;
-        else array_size = width(t);
+        array_size = variable_array(t) ? -1048576 - t : width(t);
+        if (!array_size) array_size = -1048576;
         result = element[t - TY_ARRAY] + TY_POINTER;
         lvalue = 0;
     }
@@ -4284,16 +4582,20 @@ void postfix(void) {
         }
         next();
         rvalue();
-        long t = result - TY_POINTER;
-        if (result < TY_POINTER || !stride(t)) fail("subscript requires a pointer to a complete object");
+        long left = result;
         push();
         expression_list();
         rvalue();
-        if (!width(result) || floating(result) || complex_type(result) || decimal_type(result) ||
-            result >= TY_POINTER || aggregate(result) || result == TY_NULL)
-            fail("subscript requires integer index");
         expect(']');
+        long reverse = left < TY_POINTER;
+        long t = (reverse ? result : left) - TY_POINTER;
+        long index = reverse ? left : result;
+        if (t < 0 || !stride(t)) fail("subscript requires a pointer to a complete object");
+        if (!width(index) || floating(index) || complex_type(index) || decimal_type(index) ||
+            index >= TY_POINTER || aggregate(index) || index == TY_NULL)
+            fail("subscript requires integer index");
         pop(0x59);
+        if (reverse) bytes(0x9148, 2);
         index_object(stride(t));
         indirect(t);
     }
@@ -4308,46 +4610,97 @@ void unary(void);
 
 long infer_array(long t, long align, long l, long g);
 
-void compound_literal(long t, long count) {
-    if (count < -1) fail("variable length compound literal");
-    if (!active_function) {
-        long at;
-        if (count == -1) {
-            infer_no_equals = 1;
-            count = infer_array(t, alignment(t), 0, 0);
-            infer_no_equals = 0;
-            at = g_address[0];
-            g_kind[0] = 0;
-            g_address[0] = 0;
-            g_size[0] = 0;
-        } else {
-            long bytes = width(t);
-            if (count) bytes = bytes * count;
-            if (!bytes) fail("compound literal requires a complete type");
-            at = allocate(bytes, alignment(t), 1);
-            initializer(t, count, at);
-        }
-        object_address(data_base - at - 1, at);
-        result = t;
-        lvalue = 1;
-        array_size = 0;
-        if (count) {
-            array_size = count * width(t);
-            result = result + TY_POINTER;
-            lvalue = 0;
-        }
-        postfix();
-        return;
+#define CL_CONST 8
+#define CL_TLS 16
+
+long literal_storage(void) {
+    long flags = 0;
+    for (;;) {
+        long bit;
+        if (keyword("static")) bit = ST_STATIC;
+        else if (keyword("register")) bit = ST_REGISTER;
+        else if (keyword("thread_local") || keyword("_Thread_local")) bit = CL_TLS;
+        else if (keyword("constexpr")) bit = CL_CONST;
+        else break;
+        if (flags & bit) fail("duplicate compound literal storage class");
+        flags = flags | bit;
     }
+    if ((flags & ST_REGISTER) && (!active_function || (flags & (ST_STATIC | CL_TLS))))
+        fail("invalid register compound literal");
+    if ((flags & CL_TLS) && ((flags & CL_CONST) || (active_function && !(flags & ST_STATIC))))
+        fail("invalid thread_local compound literal");
+    return flags;
+}
+
+void init_destination(long at);
+void register_tls(long g, long bytes, long align);
+long constexpr_value(long t);
+long literal_count_bound;
+long constexpr_init;
+
+long literal_data(long t, long count, long flags, long align) {
+    if (count < -1) fail("variable length compound literal");
+    if ((flags & CL_CONST) && (object_quals(t) & 14)) fail("invalid constexpr declaration");
+    long saved = constexpr_init;
+    constexpr_init = flags & CL_CONST;
     long at;
     if (count == -1) {
-        count = infer_array(t, alignment(t), -1, 0);
-        at = -frame;
+        long old = infer_no_equals;
+        infer_no_equals = 1;
+        count = infer_array(t, align, 0, 0);
+        infer_no_equals = old;
+        at = g_address[0];
+        g_kind[0] = g_address[0] = g_size[0] = 0;
     } else {
-        at = reserve_frame(t, count);
+        long size = width(t);
+        if (count) size = size * count;
+        if (!size) fail("compound literal requires a complete type");
+        at = allocate(size, align, 1);
         initializer(t, count, at);
     }
-    local_address(at);
+    constexpr_init = saved;
+    literal_count_bound = count;
+    return at;
+}
+
+void compound_literal(long t, long count, long flags) {
+    if (count < -1) fail("variable length compound literal");
+    long at;
+    long automatic = active_function && !(flags & (ST_STATIC | CL_TLS));
+    long constant = flags & CL_CONST;
+    if (!automatic || constant) {
+        at = literal_data(t, count, flags, alignment(t));
+        count = literal_count_bound;
+        if (constant) t = qualify(t, 1);
+        const_address = pc;
+        const_fix = fix_count;
+        if (flags & CL_TLS) {
+            long pos = append_internal_name();
+            long g = new_global(pos, synthetic_length, t);
+            g_kind[g] = count ? GLOBAL_ARRAY : GLOBAL_OBJECT;
+            g_address[g] = at;
+            g_static[g] = g_allocated[g] = g_initialized[g] = 1;
+            g_size[g] = width(t) * (count ? count : 1);
+            register_tls(g, g_size[g], alignment(t));
+            global_address(g);
+        } else object_address(data_base - at - 1, at);
+        if (automatic && !constant_context) {
+            long dest = reserve_frame(t, count);
+            init_destination(dest);
+            copy_object(width(t) * (count ? count : 1));
+            local_address(dest);
+        }
+    } else {
+        if (count == -1) {
+            count = infer_array(t, alignment(t), -1, 0);
+            at = -frame;
+        } else {
+            at = reserve_frame(t, count);
+            initializer(t, count, at);
+        }
+        local_address(at);
+    }
+    register_lvalue = flags & ST_REGISTER;
     result = t;
     lvalue = 1;
     array_size = 0;
@@ -4355,7 +4708,7 @@ void compound_literal(long t, long count) {
         array_size = count * width(t);
         result = result + TY_POINTER;
         lvalue = 0;
-    }
+    } else if (constant && constant_context) constant_object(at);
     postfix();
 }
 
@@ -4372,15 +4725,17 @@ void unary_inner(void) {
         return;
     }
     if (keyword("sizeof")) {
-        long mark[7];
+        long mark[8];
         mark_output(mark);
         long size = 0;
         if (accept('(')) {
-            if (typename()) {
+            long storage = literal_storage();
+            if (storage || typename()) {
                 long t = type();
                 t = split_array(t);
                 long count = declarator_count;
                 expect(')');
+                if (storage && token != '{') fail("expected compound literal initializer");
                 if (count == -1 && token != '{') fail("sizeof requires a complete object type");
                 if (count < -1) {
                     if (token == '{') fail("variable length compound literal");
@@ -4391,7 +4746,7 @@ void unary_inner(void) {
                 }
                 if (token == '{') {
                     long old_frame = frame;
-                    compound_literal(t, count);
+                    compound_literal(t, count, storage);
                     frame = old_frame;
                 } else {
                     size = width(t);
@@ -4435,7 +4790,7 @@ void unary_inner(void) {
         unary();
         if (register_lvalue) fail("cannot take address of register object");
         if (lvalue > 2) fail("cannot take address of bit-field");
-        if (array_size > 0 || array_size < -1048576 || array_size == -1048576) {
+        if (array_size) {
             result = expression_type();
             array_size = 0;
         } else if (!lvalue && !function_type(result)) fail("address requires an lvalue");
@@ -4446,7 +4801,7 @@ void unary_inner(void) {
     if (accept('*')) {
         unary();
         rvalue();
-        if (result < TY_POINTER || (!stride(result - TY_POINTER) && !function_type(result - TY_POINTER)))
+        if (result < TY_POINTER || (!stride(result - TY_POINTER) && !function_type(result - TY_POINTER) && !array_type(result - TY_POINTER)))
             fail("invalid pointer dereference");
         indirect(result - TY_POINTER);
         return;
@@ -4621,7 +4976,8 @@ void unary_inner(void) {
             return;
         }
         if ((optimize || constant_context) && constant_end == pc && result < TY_POINTER &&
-            (op == '!' || op == '~' || op == '+' || constant_value > -2147483648)) {
+            (op != '-' || unsigned_type(promote(result)) ||
+             (unsigned long)constant_value != (0ul - (1ul << (precision(promote(result)) - 1))))) {
             long value = constant_value;
             result = promote(result);
             if (op == '!') {
@@ -4649,13 +5005,15 @@ void unary_inner(void) {
         return;
     }
     if (accept('(')) {
-        if (typename()) {
+        long storage = literal_storage();
+        if (storage || typename()) {
             long t = type();
             t = split_array(t);
             long count = declarator_count;
             expect(')');
+            if (storage && token != '{') fail("expected compound literal initializer");
             if (token == '{') {
-                compound_literal(t, count);
+                compound_literal(t, count, storage);
                 return;
             }
             if (count) fail("cast to array type");
@@ -4694,8 +5052,119 @@ long precedence(long op) {
     return 0;
 }
 
+struct BinaryIR {
+    int op, lhs, rhs, flags; /* 1/2 constants, 4 frame load, 8 void * null constant */
+    long left_end, left_start, left_value, right_value;
+};
+
 void binary_ir(struct BinaryIR *inst);
-void lower_binary(long op, long lhs, long rhs);
+
+
+void truth_test(long t) {
+    if (floating(t)) fp_truth(t);
+    else if (complex_type(t)) complex_truth_runtime(t);
+    else if (decimal_type(t)) decimal_truth_runtime(t);
+}
+
+long known_truth(long t) {
+    return constant_end == pc && t < TY_POINTER &&
+           (constant_context || (optimize && !floating(t) && !complex_type(t) && !decimal_type(t)));
+}
+
+long scalar_truth(long t, long v) {
+    if (complex_type(t)) return complex_truth_const(t, v);
+    if (decimal_type(t)) return decimal_const_truth(t, v);
+    if (floating(t)) return ext_value(t, v) != 0.0L;
+    return v != 0;
+}
+
+long conditional_type(long a, long b, long null_a, long null_b) {
+    if (null_a && b >= TY_POINTER) return b;
+    if (null_b && a >= TY_POINTER) return a;
+    if (a >= TY_POINTER && b >= TY_POINTER) return pointer_common(a, b);
+    if (aggregate(a) || aggregate(b) || a >= TY_POINTER || b >= TY_POINTER ||
+        a == TY_NULL || b == TY_NULL || !width(a) || !width(b)) {
+        if (!compatible_type(a, b)) fail("incompatible conditional operands");
+        return a;
+    }
+    if (decimal_type(a) || decimal_type(b)) {
+        decimal_validate(a, b);
+        if (!decimal_type(a)) return b;
+        if (!decimal_type(b)) return a;
+        return a > b ? a : b;
+    }
+    if (complex_type(a) || complex_type(b)) return complex_of(complex_common_part(a, b));
+    if (floating(a) || floating(b)) return complex_common_part(a, b);
+    return integer_type(a, b);
+}
+
+void conditional_expression(long p) {
+    rvalue();
+    long t = result;
+    if (!width(t) || aggregate(t)) fail("invalid conditional test");
+    long mark[8];
+    long context = constant_context;
+    long known = constant_end == pc && t < TY_POINTER &&
+                 (context || (!complex_type(t) && !decimal_type(t) && t != TY_EXT));
+    long take = 0;
+    long otherwise = 0;
+    long end = 0;
+    /* Parse both arms for their types. Only the selected arm contributes
+     * code, relocations and constant facts in a constant expression. */
+    if (known) {
+        take = scalar_truth(t, constant_value);
+        erase_code(constant_start);
+        mark_output(mark);
+        constant_context = context && take;
+    } else {
+        truth_test(t);
+        otherwise = branch(0);
+    }
+    expression_list();
+    rvalue();
+    long a = result;
+    long null_a = null_constant();
+    long start_a = constant_start;
+    long end_a = constant_end;
+    long value_a = constant_value;
+    expect(':');
+    if (known) {
+        if (take) mark_output(mark);
+        else discard_output(mark);
+        constant_context = context && !take;
+    } else {
+        end = jump(0xe9);
+        patch(otherwise, pc);
+    }
+    expression(p);
+    rvalue();
+    long common = conditional_type(a, result, null_a, null_constant());
+    long arithmetic = common < TY_POINTER && common != TY_NULL && width(common) && !aggregate(common);
+    if (known) {
+        constant_context = context;
+        if (take) {
+            discard_output(mark);
+            result = a;
+            constant_start = start_a;
+            constant_end = end_a;
+            constant_value = value_a;
+        }
+    }
+    if (arithmetic && result != common) convert(common);
+    if (!known) {
+        if (arithmetic && a != common) {
+            long skip = jump(0xe9);
+            patch(end, pc);
+            result = a;
+            constant_end = 0;
+            convert(common);
+            end = skip;
+        }
+        patch(end, pc);
+        constant_end = 0;
+    }
+    result = common;
+}
 
 void expression_inner(long min) {
     unary();
@@ -4707,254 +5176,94 @@ void expression_inner(long min) {
         if (p == 1) {
             long field = lvalue > 2 ? lvalue - 2 : 0;
             if (!field && lvalue != 1) fail("assignment requires a modifiable lvalue");
-            if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && const_member[plain(lhs) - TY_AGGREGATE]))
+            if ((qualifiers(lhs) & 1) || (aggregate(plain(lhs)) && (member_quals[plain(lhs) - TY_AGGREGATE] & 1)))
                 fail("modification of const object");
-            lhs = plain(lhs);
-            long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
-                                !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
-            long offset = address_offset;
-            if (direct_store) erase_code(address_start);
-            else push();
-            if (op >= COMPOUND) {
-                if (aggregate(lhs)) fail("invalid aggregate compound assignment");
-                if (field) read_field(field);
-                else load_type(lhs);
+            if (qualifiers(lhs) & 8) {
+                lhs = atomic_target_type(lhs + TY_POINTER);
                 push();
                 expression(p);
-                rvalue();
-                if (!width(result)) fail("invalid compound assignment operand");
-                pop(0x59);
-                lower_binary(op - COMPOUND, field_promotion(field, lhs), result);
+                if (op == '=') {
+                    if (atomic_needs_runtime(lhs)) {
+                        long value = atomic_generic_value(lhs);
+                        pop(0x58);
+                        long ptr = reserve_frame(TY_LONG, 0);
+                        store_at(8, 1, ptr);
+                        atomic_generic_call(1, lhs, ptr, value, 0, 0);
+                        local_address(value);
+                        result = lhs;
+                    } else {
+                        atomic_operand(lhs);
+                        pop(0x59);
+                        atomic_exchange_value(width(lhs), 1);
+                        atomic_snapshot(lhs);
+                    }
+                } else {
+                    rvalue();
+                    atomic_update(lhs, op - COMPOUND, 0);
+                }
             } else {
-                expression(p);
-            }
-            if (aggregate(lhs)) {
-                if (!compatible_type(plain(result), plain(lhs))) fail("incompatible aggregate assignment");
-                rvalue();
-                pop(0x59);
-                copy_object(width(lhs));
-            } else {
-                convert(lhs);
-                if (!direct_store) pop(0x59);
-                if (field) write_field(field);
-                else if (lhs == TY_EXT) copy_object(10);
-                else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
-                else store_at(width(lhs), direct_store, offset);
+                lhs = plain(lhs);
+                long direct_store = lhs != TY_EXT && !complex_type(lhs) && !decimal_type(lhs) &&
+                                    !field && optimize && op == '=' && address_end == pc && !aggregate(lhs);
+                long offset = address_offset;
+                if (direct_store) erase_code(address_start);
+                else push();
+                if (op >= COMPOUND) {
+                    if (aggregate(lhs)) fail("invalid aggregate compound assignment");
+                    if (field) read_field(field);
+                    else load_type(lhs);
+                    push();
+                    expression(p);
+                    rvalue();
+                    if (!width(result)) fail("invalid compound assignment operand");
+                    pop(0x59);
+                    lower_binary(op - COMPOUND, field_promotion(field, lhs), result);
+                } else {
+                    expression(p);
+                }
+                if (aggregate(lhs)) {
+                    if (!compatible_type(plain(result), lhs)) fail("incompatible aggregate assignment");
+                    rvalue();
+                    pop(0x59);
+                    copy_object(width(lhs));
+                } else {
+                    convert(lhs);
+                    if (!direct_store) pop(0x59);
+                    if (field) write_field(field);
+                    else if (lhs == TY_EXT) copy_object(10);
+                    else if (complex_type(lhs) || decimal_type(lhs)) copy_object(width(lhs));
+                    else store_at(width(lhs), direct_store, offset);
+                }
             }
         } else if (op == '?') {
-            rvalue();
-            lhs = result;
-            if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
-            long folded_conditional = constant_end == pc &&
-                                      lhs < TY_POINTER && lhs != TY_NULL &&
-                                      !floating(lhs) && !complex_type(lhs) &&
-                                      !decimal_type(lhs);
-            if (folded_conditional) {
-                long cond = constant_value != 0;
-                erase_code(constant_start);
-                long first_type = 0;
-                long first_null = 0;
-                long chosen = 0;
-                long chosen_start = 0;
-                long chosen_end = 0;
-                long chosen_value = 0;
-                long saved_cc = constant_context;
-                if (cond) {
-                    expression_list();
-                    rvalue();
-                    first_type = result;
-                    first_null = null_constant();
-                    chosen = first_type;
-                    chosen_start = constant_start;
-                    chosen_end = constant_end;
-                    chosen_value = constant_value;
-                } else {
-                    long bm[7];
-                    mark_output(bm);
-                    constant_context = 0;
-                    expression_list();
-                    rvalue();
-                    first_type = result;
-                    first_null = null_constant();
-                    constant_context = saved_cc;
-                    discard_output(bm);
-                }
-                expect(':');
-                long second_type = 0;
-                long second_null = 0;
-                if (!cond) {
-                    expression(p);
-                    rvalue();
-                    second_type = result;
-                    second_null = null_constant();
-                    chosen = second_type;
-                } else {
-                    long bm[7];
-                    mark_output(bm);
-                    constant_context = 0;
-                    expression(p);
-                    rvalue();
-                    second_type = result;
-                    second_null = null_constant();
-                    constant_context = saved_cc;
-                    discard_output(bm);
-                    constant_start = chosen_start;
-                    constant_end = chosen_end;
-                    constant_value = chosen_value;
-                    result = chosen;
-                    lvalue = 0;
-                    array_size = 0;
-                }
-                if (aggregate(first_type) || aggregate(second_type)) {
-                    if (!compatible_type(plain(first_type), plain(second_type)))
-                        fail("incompatible conditional aggregate operands");
-                    result = chosen;
-                } else if ((first_type == TY_NULL || first_null) && second_type >= TY_POINTER) {
-                    result = second_type;
-                } else if (first_type >= TY_POINTER && (second_type == TY_NULL || second_null)) {
-                    result = first_type;
-                } else if (first_type >= TY_POINTER && second_type >= TY_POINTER) {
-                    result = pointer_common(first_type, second_type);
-                    if (plain(chosen) != result) convert(result);
-                } else if (first_type < TY_POINTER && first_type != TY_NULL &&
-                           second_type < TY_POINTER && second_type != TY_NULL &&
-                           width(first_type) && width(second_type)) {
-                    long common = 0;
-                    if (decimal_type(first_type) || decimal_type(second_type)) {
-                        if (complex_type(first_type) || complex_type(second_type) ||
-                            (decimal_type(first_type) && floating(second_type)) ||
-                            (decimal_type(second_type) && floating(first_type)))
-                            fail("incompatible conditional operands");
-                        long kind = 0;
-                        if (decimal_type(first_type) && decimal_kind(first_type) > kind)
-                            kind = decimal_kind(first_type);
-                        if (decimal_type(second_type) && decimal_kind(second_type) > kind)
-                            kind = decimal_kind(second_type);
-                        common = TY_DEC32 + kind;
-                    } else if (complex_type(first_type) || complex_type(second_type)) {
-                        common = complex_of(complex_common_part(first_type, second_type));
-                    } else if (floating(first_type) || floating(second_type)) {
-                        common = first_type == TY_DOUBLE || second_type == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
-                        if (first_type == TY_EXT || second_type == TY_EXT) common = TY_EXT;
-                    } else common = integer_type(first_type, second_type);
-                    if (plain(chosen) != common) convert(common);
-                    result = common;
-                } else if (first_type != second_type) {
-                    fail("incompatible conditional operands");
-                } else result = chosen;
-                lvalue = 0;
-                array_size = 0;
-            } else {
-                if (floating(lhs)) fp_truth(lhs);
-                else if (complex_type(lhs)) complex_truth_runtime(lhs);
-                else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
-                long otherwise = branch(0);
-                expression_list();
-                rvalue();
-                long on_true = result;
-                long true_null = null_constant();
-                expect(':');
-                long end = jump(0xe9);
-                patch(otherwise, pc);
-                expression(p);
-                rvalue();
-                if (aggregate(on_true) || aggregate(result)) {
-                    if (!compatible_type(plain(on_true), plain(result))) fail("incompatible conditional aggregate operands");
-                } else if (true_null && result >= TY_POINTER) {
-                    /* The pointer type is already in result. */
-                } else if (on_true >= TY_POINTER && null_constant()) {
-                    result = on_true;
-                } else if (on_true >= TY_POINTER && result >= TY_POINTER) {
-                    result = pointer_common(on_true, result);
-                } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
-                           result != TY_NULL && width(on_true) && width(result)) {
-                    if (decimal_type(on_true) || decimal_type(result)) {
-                        if (aggregate(on_true) || aggregate(result) ||
-                            complex_type(on_true) || complex_type(result) ||
-                            (decimal_type(on_true) && floating(result)) ||
-                            (decimal_type(result) && floating(on_true)))
-                            fail("incompatible conditional operands");
-                        long kind = 0;
-                        if (decimal_type(on_true) && decimal_kind(on_true) > kind) kind = decimal_kind(on_true);
-                        if (decimal_type(result) && decimal_kind(result) > kind) kind = decimal_kind(result);
-                        long common = TY_DEC32 + kind;
-                        if (result != common) decimal_convert_runtime(result, common);
-                        if (on_true != common) {
-                            long skip = jump(0xe9);
-                            patch(end, pc);
-                            decimal_convert_runtime(on_true, common);
-                            end = skip;
-                        }
-                        result = common;
-                    } else if (complex_type(on_true) || complex_type(result)) {
-                        if (aggregate(on_true) || aggregate(result) || !width(on_true) || !width(result))
-                            fail("incompatible conditional operands");
-                        long t = complex_common_part(on_true, result);
-                        long common = complex_of(t);
-                        if (result != common) complex_convert_runtime(result, common);
-                        if (on_true != common) {
-                            long skip = jump(0xe9);
-                            patch(end, pc);
-                            complex_convert_runtime(on_true, common);
-                            end = skip;
-                        }
-                        result = common;
-                    } else if (floating(on_true) || floating(result)) {
-                        long common = on_true == TY_DOUBLE || result == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
-                        if (on_true == TY_EXT || result == TY_EXT) common = TY_EXT;
-                        fp_convert(result, common);
-                        if (on_true != common) {
-                            long skip = jump(0xe9);
-                            patch(end, pc);
-                            fp_convert(on_true, common);
-                            end = skip;
-                        }
-                        result = common;
-                    } else result = integer_type(on_true, result);
-                }
-                else if (on_true != result)
-                    fail("incompatible conditional operands");
-                patch(end, pc);
-                if (!aggregate(result)) normalize_type(result);
-            }
+            conditional_expression(p);
         } else {
             rvalue();
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
             if (op == AND || op == OR) {
-                long known = (constant_context || optimize) && constant_end == pc &&
-                             lhs < TY_POINTER && !floating(lhs);
+                long known = known_truth(lhs);
                 long lhs_truth = 0;
                 long begin = constant_start;
-                if (known) {
-                    if (complex_type(lhs)) lhs_truth = complex_truth_const(lhs, constant_value);
-                    else if (decimal_type(lhs)) lhs_truth = decimal_const_truth(lhs, constant_value);
-                    else lhs_truth = constant_value != 0;
-                } else {
-                    if (floating(lhs)) fp_truth(lhs);
-                    else if (complex_type(lhs)) complex_truth_runtime(lhs);
-                    else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
-                }
+                if (known) lhs_truth = scalar_truth(lhs, constant_value);
+                else truth_test(lhs);
                 long skip = (lhs_truth != 0) == (op == OR);
-                long mark[7];
+                long mark[8];
                 long short_path = 0;
                 if (known) {
                     erase_code(begin);
                     mark_output(mark);
                 } else short_path = branch(op == OR);
+                long context = constant_context;
+                if (known && skip) constant_context = 0;
                 expression(p + 1);
                 rvalue();
+                constant_context = context;
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
-                if (floating(result)) fp_truth(result);
-                else if (complex_type(result)) complex_truth_runtime(result);
-                else if (decimal_type(result)) decimal_truth_runtime(result);
-                long right_const = constant_end == pc && constant_start == begin && result < TY_POINTER;
+                long right_const = known && !skip && constant_start == begin && known_truth(result);
                 long right_truth = 0;
-                if (right_const) {
-                    if (complex_type(result)) right_truth = complex_truth_const(result, constant_value);
-                    else if (decimal_type(result)) right_truth = decimal_const_truth(result, constant_value);
-                    else right_truth = constant_value != 0;
-                }
+                if (right_const) right_truth = scalar_truth(result, constant_value);
+                else truth_test(result);
                 if (known && (skip || right_const)) {
                     long truth = skip ? op == OR : right_truth;
                     discard_output(mark);
@@ -4985,6 +5294,7 @@ void expression_inner(long min) {
                     inst.left_value = address_offset;
                     inst.flags = 4;
                 }
+                if (lhs == TY_POINTER + TY_VOID && null_constant()) inst.flags = 8;
                 push();
                 long right_start = pc;
                 expression(p + 1);
@@ -4994,6 +5304,7 @@ void expression_inner(long min) {
                 inst.right_value = constant_value;
                 if (constant_end == pc && constant_start == right_start &&
                     result < TY_POINTER && result != TY_NULL) inst.flags = inst.flags + 2;
+                if (result == TY_POINTER + TY_VOID && null_constant()) inst.flags = inst.flags | 8;
                 binary_ir(&inst);
             }
         }
@@ -5023,7 +5334,7 @@ void expression_list(void) {
 }
 
 long scalar_constant(long target) {
-    long mark[7];
+    long mark[8];
     mark_output(mark);
     long saved = constant_context;
     constant_context = 1;
@@ -5064,64 +5375,17 @@ void sa_decay(void) {
     }
 }
 
-long sa_int_binary(long op, long a, long b, long ta, long tb, long *out_type) {
-    long common = integer_type(ta, tb);
-    if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE ||
-        op == AND || op == OR) {
-        *out_type = TY_INT;
-        if (op == AND) return a && b;
-        if (op == OR) return a || b;
-        if (unsigned_type(common)) {
-            unsigned long ua = (unsigned long)a;
-            unsigned long ub = (unsigned long)b;
-            if (op == EQ) return ua == ub;
-            if (op == NE) return ua != ub;
-            if (op == '<') return ua < ub;
-            if (op == '>') return ua > ub;
-            if (op == LE) return ua <= ub;
-            return ua >= ub;
-        }
-        if (op == EQ) return a == b;
-        if (op == NE) return a != b;
-        if (op == '<') return a < b;
-        if (op == '>') return a > b;
-        if (op == LE) return a <= b;
-        return a >= b;
+long checked_constant(long op, long a, long b, long type) {
+    long value;
+    if (!fold_binary(op, a, b, type, &value)) {
+        if (!b && (op == '/' || op == '%')) fail("division by zero in constant expression");
+        fail("invalid integer constant operation");
     }
-    if (op == SHL || op == SHR) {
-        long st = promote(ta);
-        long shift = b & 63;
-        unsigned long uv = (unsigned long)a;
-        long res;
-        if (op == SHL) res = (long)(unsigned_type(st) ? (uv << shift) : (unsigned long)((long)a << shift));
-        else res = unsigned_type(st) ? (long)(uv >> shift) : (a >> shift);
-        *out_type = st;
-        return narrow_bits(st, res);
-    }
-    unsigned long ua = (unsigned long)a;
-    unsigned long ub = (unsigned long)b;
-    long res = 0;
-    if (op == '+') res = (long)(ua + ub);
-    else if (op == '-') res = (long)(ua - ub);
-    else if (op == '*') res = (long)(ua * ub);
-    else if (op == '/') {
-        if (!b) {
-            if (sa_noeval) res = 0;
-            else fail("division by zero in constant expression");
-        } else if (unsigned_type(common)) res = (long)(ua / ub);
-        else res = (long)(a / b);
-    } else if (op == '%') {
-        if (!b) {
-            if (sa_noeval) res = 0;
-            else fail("division by zero in constant expression");
-        } else if (unsigned_type(common)) res = (long)(ua % ub);
-        else res = (long)(a % b);
-    } else if (op == '&') res = (long)(ua & ub);
-    else if (op == '|') res = (long)(ua | ub);
-    else if (op == '^') res = (long)(ua ^ ub);
-    else fail("initializer element is not constant");
-    *out_type = common;
-    return narrow_bits(common, res);
+    return value;
+}
+
+long sa_offset(long op, long base, long index, long size) {
+    return checked_constant(op, base, checked_constant('*', index, size, TY_LONG), TY_LONG);
 }
 
 void sa_primary(void) {
@@ -5192,7 +5456,7 @@ void sa_primary(void) {
         if (g_kind[g] == GLOBAL_FUNCTION) {
             sa_symbol = g;
             sa_addend = 0;
-            sa_type = g_signature[g];
+            sa_type = l ? l_type[l] : g_source_signature[g];
             sa_lvalue = 0;
             return;
         }
@@ -5204,17 +5468,16 @@ void sa_primary(void) {
             return;
         }
         if (g_kind[g] == GLOBAL_OBJECT || g_kind[g] == GLOBAL_ARRAY) {
-            if (g_tls[g]) fail("address of thread-local object is not a static constant");
-            if (!g_address[g]) fail("initializer element is not constant");
+            if (g_tls[g] || g_tls_decl[g]) fail("address of thread-local object is not a static constant");
             sa_symbol = g;
             sa_addend = 0;
             sa_lvalue = 1;
             if (g_kind[g] == GLOBAL_ARRAY) {
-                long el = g_type[g];
+                long el = l ? l_type[l] : g_source_type[g];
                 long es = width(el);
                 if (!es) fail("incomplete array element");
                 sa_type = array_of(el, g_size[g] / es);
-            } else sa_type = g_type[g];
+            } else sa_type = l ? l_type[l] : g_source_type[g];
             return;
         }
         fail("initializer element is not constant");
@@ -5228,19 +5491,28 @@ void sa_primary(void) {
     sa_lvalue = 0;
 }
 
+void sa_expr(long min);
+
 void sa_postfix_tail(void) {
     for (;;) {
         if (token == '[') {
             next();
-            long index = integer_constant();
-            expect(']');
             sa_decay();
+            long index;
+            if (plain(sa_type) >= TY_POINTER) index = integer_constant();
+            else {
+                if (sa_type == TY_NULL || sa_symbol) fail("subscript requires integer index");
+                index = sa_addend;
+                sa_expr(1);
+                sa_decay();
+            }
+            expect(']');
             long pt = plain(sa_type);
             if (pt < TY_POINTER) fail("subscript requires a pointer");
             long el = pt - TY_POINTER;
             long st = stride(el);
             if (st <= 0) fail("subscript requires a complete object type");
-            sa_addend = sa_addend + index * st;
+            sa_addend = sa_offset('+', sa_addend, index, st);
             sa_type = el;
             sa_lvalue = 1;
             sa_bitfield = 0;
@@ -5278,8 +5550,6 @@ void sa_postfix(void) {
     sa_primary();
     sa_postfix_tail();
 }
-
-void sa_expr(long min);
 
 void sa_cast(void) {
     if (token == '&') {
@@ -5323,29 +5593,19 @@ void sa_cast(void) {
     }
     if (token == '(') {
         next();
-        if (typename()) {
+        long storage = literal_storage();
+        if (storage || typename()) {
             long t = type();
             t = split_array(t);
             long count = declarator_count;
             expect(')');
+            if (storage && token != '{') fail("expected compound literal initializer");
             if (token == '{') {
-                if (count < -1) fail("variable length compound literal");
-                long at;
-                if (count == -1) {
-                    infer_no_equals = 1;
-                    count = infer_array(t, alignment(t), 0, 0);
-                    infer_no_equals = 0;
-                    at = g_address[0];
-                    g_kind[0] = 0;
-                    g_address[0] = 0;
-                    g_size[0] = 0;
-                } else {
-                    long bytes = width(t);
-                    if (count) bytes = bytes * count;
-                    if (!bytes) fail("compound literal requires a complete type");
-                    at = allocate(bytes, alignment(t), 1);
-                    initializer(t, count, at);
-                }
+                if ((storage & CL_TLS) || (active_function && !(storage & ST_STATIC)))
+                    fail("literal address is not a static constant");
+                long at = literal_data(t, count, storage, alignment(t));
+                count = literal_count_bound;
+                if (storage & CL_CONST) t = qualify(t, 1);
                 sa_symbol = -1;
                 sa_addend = at - data_base;
                 sa_type = count ? array_of(t, count) : t;
@@ -5368,6 +5628,7 @@ void sa_cast(void) {
             if (sa_lvalue || sa_symbol != 0) fail("initializer element is not constant");
             if (floating(ct) || complex_type(ct) || decimal_type(ct) || ct == TY_EXT || ct == TY_VA)
                 fail("initializer element is not constant");
+            if (ct == TY_NULL && sa_type != TY_NULL) fail("expected nullptr_t value");
             if (scalar_base(ct) == TY_BOOL) sa_addend = sa_addend != 0;
             else sa_addend = narrow_bits(ct, sa_addend);
             sa_type = ct;
@@ -5382,6 +5643,28 @@ void sa_cast(void) {
     sa_postfix();
 }
 
+/* Unevaluated operands still participate in type and null constant checks.
+ * Keep no emitted code, data or symbol references from the skipped path. */
+void sa_operand(long min, long evaluate) {
+    if (evaluate) {
+        sa_expr(min);
+        sa_decay();
+        return;
+    }
+    long mark[8];
+    mark_output(mark);
+    long context = constant_context;
+    constant_context = 0;
+    if (min == 1) expression_list();
+    else expression(min);
+    rvalue();
+    constant_context = context;
+    sa_type = result;
+    sa_addend = !null_constant();
+    sa_symbol = sa_lvalue = sa_bitfield = 0;
+    discard_output(mark);
+}
+
 void sa_expr(long min) {
     sa_cast();
     for (;;) {
@@ -5392,129 +5675,80 @@ void sa_expr(long min) {
         next();
         if (op == '?') {
             sa_decay();
-            if (sa_lvalue) fail("initializer element is not constant");
-            long cond = sa_addend != 0 || sa_symbol != 0;
-            long saved_noeval = sa_noeval;
-            if (!cond) sa_noeval = 1;
-            sa_expr(1);
-            sa_noeval = saved_noeval;
+            if (sa_symbol != 0 || sa_lvalue) fail("initializer element is not constant");
+            long cond = sa_addend != 0;
+            sa_operand(1, cond);
             long tsym = sa_symbol;
             long tadd = sa_addend;
             long ttype = sa_type;
-            long tlv = sa_lvalue;
-            long tfield = sa_bitfield;
             if (token != ':') fail("expected ':' in constant expression");
             next();
-            saved_noeval = sa_noeval;
-            if (cond) sa_noeval = 1;
-            sa_expr(2);
-            sa_noeval = saved_noeval;
+            sa_operand(2, !cond);
+            sa_type = conditional_type(ttype, sa_type,
+                    !tsym && !tadd && null_source(ttype),
+                    !sa_symbol && !sa_addend && null_source(sa_type));
             if (cond) {
                 sa_symbol = tsym;
                 sa_addend = tadd;
-                sa_type = ttype;
-                sa_lvalue = tlv;
-                sa_bitfield = tfield;
             }
-            if (array_type(sa_type) || function_type(sa_type)) sa_decay();
-            else if (sa_lvalue) fail("initializer element is not constant");
+            if (floating(sa_type) || decimal_type(sa_type) || complex_type(sa_type))
+                fail("initializer element is not constant");
+            if (sa_type < TY_POINTER) sa_addend = narrow_bits(sa_type, sa_addend);
             continue;
         }
         sa_decay();
         long lsym = sa_symbol;
         long ladd = sa_addend;
         long ltype = sa_type;
-        long lfield = sa_bitfield;
-        long saved_noeval = sa_noeval;
-        long skip_right = (op == AND || op == OR) && lsym == 0 &&
-                          ((op == AND && !ladd) || (op == OR && ladd));
-        if (skip_right) sa_noeval = 1;
-        sa_expr(p + 1);
-        sa_noeval = saved_noeval;
-        sa_decay();
+        long logical = op == AND || op == OR;
+        long skip = logical && ((lsym || ladd) == (op == OR));
+        sa_operand(p + 1, !skip);
         long rsym = sa_symbol;
         long radd = sa_addend;
         long rtype = sa_type;
-        long rfield = sa_bitfield;
         long lptr = plain(ltype) >= TY_POINTER;
         long rptr = plain(rtype) >= TY_POINTER;
-        (void)lfield;
-        (void)rfield;
-        if ((op == '+' || op == '-') && lptr && !rptr) {
-            if (rsym != 0) fail("initializer element is not constant");
-            long el = plain(ltype) - TY_POINTER;
-            long st = stride(el);
+        if (logical) {
+            if (!width(rtype) || aggregate(rtype)) fail("invalid logical operand");
+            sa_addend = skip ? op == OR : rsym || radd;
+            sa_symbol = 0;
+            sa_type = TY_INT;
+        } else if ((op == '+' && lptr != rptr) || (op == '-' && lptr && !rptr)) {
+            if ((lptr ? rtype : ltype) == TY_NULL) fail("invalid operation on nullptr");
+            sa_type = lptr ? ltype : rtype;
+            long st = stride(plain(sa_type) - TY_POINTER);
             if (st <= 0) fail("pointer arithmetic requires a complete object type");
-            sa_symbol = lsym;
-            sa_addend = op == '+' ? ladd + radd * st : ladd - radd * st;
-            sa_type = ltype;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
-        } else if (op == '+' && !lptr && rptr) {
-            if (lsym != 0) fail("initializer element is not constant");
-            long el = plain(rtype) - TY_POINTER;
-            long st = stride(el);
-            if (st <= 0) fail("pointer arithmetic requires a complete object type");
-            sa_symbol = rsym;
-            sa_addend = radd + ladd * st;
-            sa_type = rtype;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
+            sa_symbol = lptr ? lsym : rsym;
+            sa_addend = sa_offset(op, lptr ? ladd : radd, lptr ? radd : ladd, st);
         } else if (op == '-' && lptr && rptr) {
-            if (lsym != rsym) fail("invalid pointer difference in constant expression");
-            long el = plain(ltype) - TY_POINTER;
-            long st = stride(el);
+            if (lsym != rsym || !related_objects(ltype, rtype))
+                fail("invalid pointer difference in constant expression");
+            long st = stride(plain(ltype) - TY_POINTER);
             if (st <= 0) fail("pointer arithmetic requires a complete object type");
             sa_symbol = 0;
-            sa_addend = (ladd - radd) / st;
+            sa_addend = checked_constant('-', ladd, radd, TY_LONG) / st;
             sa_type = TY_LONG;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
         } else if (!lptr && !rptr) {
-            if (lsym != 0 || rsym != 0) fail("initializer element is not constant");
-            long rt = 0;
-            long v = sa_int_binary(op, ladd, radd, ltype, rtype, &rt);
-            sa_symbol = 0;
-            sa_addend = v;
-            sa_type = rt;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
+            if (lsym || rsym) fail("initializer element is not constant");
+            if ((ltype == TY_NULL || rtype == TY_NULL) && ((op != EQ && op != NE) || ladd || radd))
+                fail("invalid operation on nullptr");
+            sa_type = op == SHL || op == SHR ? promote(ltype) : integer_type(ltype, rtype);
+            sa_addend = checked_constant(op, ladd, radd, sa_type);
+            if (p == precedence(EQ) || p == precedence('<')) sa_type = TY_INT;
         } else fail("initializer element is not constant");
-        (void)lfield;
-        (void)rfield;
     }
 }
 
 void static_pointer_initializer(long t, long at) {
     sa_expr(1);
+    sa_decay();
     long sym = sa_symbol;
     long add = sa_addend;
-    long src = sa_type;
-    if (array_type(src)) {
-        long el = element[src - TY_ARRAY];
-        src = el + TY_POINTER;
-        sa_lvalue = 0;
-    } else if (function_type(src)) {
-        src = src + TY_POINTER;
-        sa_lvalue = 0;
-    } else if (sa_lvalue) fail("initializer element is not constant");
+    long psrc = plain(sa_type);
     long dst = plain(t);
-    if (dst == TY_NULL) {
-        if (sym != 0 || add != 0 || plain(src) != TY_NULL)
-            fail("expected nullptr_t value");
-        long n = width(dst);
-        long i = 0;
-        while (i < n) {
-            data[at - data_base + i] = 0;
-            i = i + 1;
-        }
-        return;
-    }
-    if (dst >= TY_POINTER) {
-        long psrc = plain(src);
-        long nullpk = sym == 0 && add == 0 &&
-            (psrc == TY_NULL ||
-             (psrc < TY_POINTER && width(psrc) && !aggregate(psrc)));
+    long nullpk = !sym && !add && null_source(psrc);
+    if (dst == TY_NULL && !nullpk) fail("expected nullptr_t value");
+    if (dst >= TY_POINTER || dst == TY_NULL) {
         if (!nullpk) {
             if (psrc < TY_POINTER) {
                 if (function_type(dst - TY_POINTER))
@@ -5562,26 +5796,11 @@ long integer_fits(long value, long from, long to) {
 
 long constexpr_value(long t) {
     t = plain(t);
-    if (t == TY_VA || aggregate(t) || !width(t))
+    if (t == TY_VA || t >= TY_POINTER || aggregate(t) || !width(t) || t == TY_NULL)
         fail("constexpr requires a supported integer type");
     if (empty_initializer()) {
         if (complex_type(t)) return complex_pack(t, 0.0L, 0.0L);
         if (decimal_type(t)) return decimal_const_store(0, 0);
-        return 0;
-    }
-    if (t >= TY_POINTER || t == TY_NULL) {
-        long mark[7];
-        mark_output(mark);
-        long saved = constant_context;
-        constant_context = 1;
-        expression(1);
-        long good = constant_end == pc && constant_start == mark[0] &&
-                    constant_value == 0 &&
-                    (result < TY_POINTER || result >= TY_POINTER || result == TY_NULL);
-        if (t == TY_NULL) good = good && result == TY_NULL;
-        constant_context = saved;
-        if (!good) fail("constexpr pointer initializer is not null");
-        discard_output(mark);
         return 0;
     }
     if (floating(t) || complex_type(t) || decimal_type(t)) return scalar_constant(t);
@@ -5600,6 +5819,9 @@ long new_enum(long p, long n, long base) {
     if (next_enum >= TY_AGGREGATE) fail("enum type capacity exceeded");
     long t = next_enum;
     next_enum = next_enum + 1;
+    enum_unit[t] = input_unit;
+    enum_name[t] = p;
+    enum_name_len[t] = n;
     enum_underlying[t] = base;
     enum_fixed[t] = base != 0;
     if (n) {
@@ -5626,19 +5848,24 @@ long aggregate_specifier(long is_union) {
     long tag = 0;
     if (n) tag = lookup_tag(p, n);
     if ((definition || token == ';') && tag < tag_base) tag = 0;
-    long t;
+    long t = 0;
+    long previous = 0;
     if (tag) {
         t = tag_type[tag];
         if (!aggregate(t) || aggregate_union[t - TY_AGGREGATE] != is_union)
             fail("conflicting struct or union tag");
-        if (token != '{' && token != ';' && (type_attributes[t] & 4))
-            diagnostic("warning: deprecated declaration");
-    } else {
+        if (definition && aggregate_size[t - TY_AGGREGATE]) previous = t;
+    }
+    if (!tag || previous) {
         if (next_aggregate >= TY_FUNCTION) fail("aggregate type capacity exceeded");
         t = next_aggregate;
         next_aggregate = next_aggregate + 1;
         aggregate_union[t - TY_AGGREGATE] = is_union;
-        if (n) {
+        aggregate_unit[t - TY_AGGREGATE] = input_unit;
+        aggregate_name[t - TY_AGGREGATE] = p;
+        aggregate_name_len[t - TY_AGGREGATE] = n;
+        if (previous) tag_type[tag] = t;
+        else if (n) {
             if (tag_count >= 4095) fail("tag capacity exceeded");
             tag_count = tag_count + 1;
             tag_name[tag_count] = p;
@@ -5647,15 +5874,13 @@ long aggregate_specifier(long is_union) {
         }
     }
     if (type_flags) type_attributes[t] = type_attributes[t] | (int)type_flags;
-    if (n) {
-        long tag_index = t - TY_AGGREGATE;
-        agg_tag_name[tag_index] = p;
-        agg_tag_len[tag_index] = (int)n;
-    }
+    if (tag && !previous && token != '{' && token != ';' && (type_attributes[t] & 4))
+        diagnostic("warning: deprecated declaration");
     if (!accept('{')) return t;
     long index = t - TY_AGGREGATE;
     if (aggregate_started[index]) fail("duplicate struct or union definition");
     aggregate_started[index] = 1;
+    type_definitions = type_definitions + 1;
     descend();
     if (token == '}') fail("struct or union requires a member");
 
@@ -5680,7 +5905,7 @@ long aggregate_specifier(long is_union) {
                 mflags = mflags | last_declarator_flags;
             }
             field = split_array(field);
-            if (declarator_count < -1 || variable_array(plain(field) % TY_POINTER)) fail("variable length array member");
+            if (declarator_count < 0 || variable_array(plain(field) % TY_POINTER)) fail("variable length array member");
             validate_member_attributes(mflags);
             long trailing_member = attributes(0);
             if (trailing_member) fail("attribute cannot be applied to type");
@@ -5715,8 +5940,7 @@ long aggregate_specifier(long is_union) {
                 if (!len) continue;
             }
             long item = element_type(field);
-            if ((qualifiers(item) & 1) || (aggregate(plain(item)) && const_member[plain(item) - TY_AGGREGATE]))
-                const_member[index] = 1;
+            member_quals[index] = member_quals[index] | object_quals(item);
             if (aggregate(plain(field)) && flexible[plain(field) - TY_AGGREGATE]) {
                 if (!is_union) fail("nested flexible structure");
                 flexible[index] = 1;
@@ -5733,17 +5957,16 @@ long aggregate_specifier(long is_union) {
             if (unnamed) anonymous_parent[plain(field) - TY_AGGREGATE] = m;
             check_member(t, m);
             long count = 0;
-            if (declarator_count < 0 || (token == '[' && peek_token() == ']')) {
+            if (token == '[' && peek_token() == ']') {
                 if (is_union || !last) fail("invalid flexible array member");
-                if (token == '[' && peek_token() == ']') {
-                    next();
-                    next();
-                }
+                next();
+                next();
                 flexible[index] = 1;
                 count = -1;
                 field_size = 0;
             } else count = declarator_count;
             long field_align = object_alignment(field, requested, count);
+            member_align[m] = field_align;
             member_array[m] = count;
             if (count > 0) field_size = field_size * count;
             if (field_align > align) align = field_align;
@@ -5770,11 +5993,31 @@ long aggregate_specifier(long is_union) {
     if (!last) fail("struct or union requires a member");
     aggregate_size[index] = (size + align - 1) & -align;
     aggregate_align[index] = align;
+    if (previous) {
+        if (!compatible_type(previous, t)) fail("incompatible struct or union redefinition");
+        tag_type[tag] = previous;
+        t = previous;
+    }
     ascend();
     return t;
 }
 
-void enumerator(long p, long n, long owner, long member, long value, long flags) {
+void enumerator(long p, long n, long owner, long member, long value, long repeated, long flags) {
+    if (repeated) {
+        long i = enum_first[owner];
+        while (i) {
+            if (same(p, n, enumerator_name[i], enumerator_len[i])) fail("duplicate enumerator name");
+            i = enumerator_next[i];
+        }
+    }
+    if (enumerator_count == 16383) fail("enumerator capacity exceeded");
+    enumerator_count = enumerator_count + 1;
+    enumerator_name[enumerator_count] = p;
+    enumerator_len[enumerator_count] = n;
+    enumerator_value[enumerator_count] = value;
+    enumerator_next[enumerator_count] = enum_first[owner];
+    enum_first[owner] = enumerator_count;
+    if (repeated) return;
     if (tag_base) {
         long l = add_local(p, n, member, -2);
         l_offset[l] = owner;
@@ -5826,9 +6069,16 @@ long enum_specifier(void) {
     if (tag && token != '{' && token != ';' && (type_attributes[owner] & 4))
         diagnostic("warning: deprecated declaration");
     if (!accept('{')) return owner;
-    if (enum_defined[owner]) fail("duplicate enum definition");
+    long previous = 0;
+    if (enum_defined[owner]) {
+        if (enum_defined[owner] == 2) fail("duplicate enum definition");
+        previous = owner;
+        owner = new_enum(p, 0, base);
+        enum_name_len[owner] = n;
+    }
     if (token == '}') fail("enum definition requires an enumerator");
-    enum_defined[owner] = 1;
+    enum_defined[owner] = 2;
+    type_definitions = type_definitions + 1;
 
     long first_local = local_count + 1;
     long first_global = globals + 1;
@@ -5840,8 +6090,8 @@ long enum_specifier(void) {
     long minimum = 0;
     do {
         if (token != ID) fail("expected an enumerator name");
-        long enumerator_name = start;
-        long enumerator_len = length;
+        long member_name_pos = start;
+        long member_name_len = length;
         next();
         long eflags = attributes(0);
         validate_object_attributes(eflags);
@@ -5867,7 +6117,7 @@ long enum_specifier(void) {
                 else member = TY_LONG;
             }
         }
-        enumerator(enumerator_name, enumerator_len, owner, member, value, eflags);
+        enumerator(member_name_pos, member_name_len, owner, member, value, previous, eflags);
         if (!unsigned_type(source_type) && value < 0) {
             negative = 1;
             if (value < minimum) minimum = value;
@@ -5878,15 +6128,17 @@ long enum_specifier(void) {
         else source_type = member;
     } while (accept(',') && token != '}');
     expect('}');
-    if (base) return owner;
-    if (negative) {
+    enum_defined[owner] = 1;
+    if (!base && negative) {
         if (maximum > 9223372036854775807ul) fail("enum has no representable underlying type");
         if (minimum >= -2147483648 && maximum <= 2147483647ul) enum_underlying[owner] = TY_INT;
         else enum_underlying[owner] = TY_LONG;
-    } else if (maximum <= 0xfffffffful) {
+    } else if (!base && maximum <= 0xfffffffful) {
         enum_underlying[owner] = TY_UINT;
-    } else {
-        enum_underlying[owner] = TY_ULONG;
+    } else if (!base) enum_underlying[owner] = TY_ULONG;
+    if (previous) {
+        if (!compatible_enum(previous, owner)) fail("duplicate enum definition is incompatible");
+        return previous;
     }
     if (!fits_int) {
         while (first_local <= local_count) {
@@ -5930,19 +6182,6 @@ void clear_data_fixes(long at, long size) {
             i = i + 1;
         }
     }
-}
-
-long static_callback(long t) {
-    long address_of = accept('&');
-    long g = 0;
-    if (token == ID) g = global(start, length);
-    if (g && g_kind[g] == GLOBAL_FUNCTION) {
-        if (g_signature[g] + TY_POINTER != t) fail("incompatible function pointer conversion");
-        next();
-        return g;
-    }
-    if (address_of) fail("expected a function address");
-    return 0;
 }
 
 /* During a local array initializer the final frame offset is unknown.
@@ -6005,6 +6244,13 @@ void initialize_field(long m, long at, long ready) {
     long t = plain(member_type[m]);
     if (at >= data_base) {
         unsigned long value = empty ? 0 : integer_constant();
+        if (constexpr_init && !empty) {
+            long shift = 64 - member_bits[m];
+            unsigned long high = value << shift;
+            if (!integer_fits(value, result, t) ||
+                (unsigned_type(t) ? (high >> shift) != value : ((long)high >> shift) != (long)value))
+                fail("constexpr initializer is out of range");
+        }
         if (t == TY_BOOL) value = value != 0;
         long i = 0;
         while (i < member_bits[m]) {
@@ -6080,6 +6326,13 @@ void grow_global_array(long at, long old_size, long new_size) {
     }
 }
 
+long aggregate_source(long t) {
+    if (token != ID || (peek_token() != ',' && peek_token() != '}')) return 0;
+    long l = local(start, length);
+    long src = l ? l_type[l] : g_source_type[global(start, length)];
+    return compatible_type(plain(src), t);
+}
+
 /* An elided list leaves its final comma for the enclosing list. A fresh
  * designator belongs to the nearest explicit brace. A designator chain,
  * however, resumes at the next sibling of the deepest selected object. */
@@ -6122,6 +6375,7 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
             }
             if (!member) fail("too many member initializers");
             place = at + field_offset(t, member);
+            if (constexpr_init) union_path(t, member, place, 1);
             item = plain(member_type[member]);
             n = member_array[member];
             if (n < 0) fail("cannot initialize flexible array");
@@ -6140,6 +6394,7 @@ long initializer_list(long t, long count, long at, long nested, long ready) {
         if (field) initialize_field(field, place, ready);
         else if (chain) initializer_list(item, n, place, 1, 0);
         else if (!ready && (token == '{' ||
+                 (place >= data_base && !n && aggregate(item) && aggregate_source(item)) ||
                  (n && string_array_possible(item) && token == STR))) {
             initializer(item, n, place);
         } else if (n) initializer_list(item, n, place, 1, ready);
@@ -6199,6 +6454,14 @@ void initialize_string(long at, long count, long offset) {
     }
 }
 
+void write_scalar(long at, long t, long value) {
+    if (scalar_base(t) == TY_BOOL) value = value != 0;
+    if (t == TY_EXT) ext_write(at, value);
+    else if (complex_type(t)) complex_write(at, t, value);
+    else if (decimal_type(t)) decimal_write(at, t, value);
+    else put(data, at - data_base, value, width(t));
+}
+
 void initializer(long t, long count, long at) {
     if (!count && array_type(t)) {
         count = bound[t - TY_ARRAY];
@@ -6222,6 +6485,8 @@ void initializer(long t, long count, long at) {
         long size = width(t);
         if (count) size = size * count;
         zero_object(at, size);
+        if (constexpr_init && !count && aggregate(t) && aggregate_union[t - TY_AGGREGATE] && token == '}')
+            select_union(at, aggregate_first[t - TY_AGGREGATE]);
         if (token != '}') {
             initializer_list(t, count, at, 0, 0);
         }
@@ -6230,39 +6495,43 @@ void initializer(long t, long count, long at) {
     }
     if (count) fail("array initializer requires braces");
     if (at >= data_base) {
-        if (aggregate(t) || t == TY_VA) fail("static aggregate initializer requires braces");
-        if (t >= TY_POINTER || t == TY_NULL) {
-            clear_data_fixes(at, 8);
-            static_pointer_initializer(t, at);
+        if (aggregate(t)) {
+            long mark[8];
+            mark_output(mark);
+            long saved = constant_context;
+            constant_context = 1;
+            expression(1);
+            constant_context = saved;
+            if (lvalue != 2 || !compatible_type(plain(result), t))
+                fail("static aggregate initializer requires braces");
+            long i = 0;
+            while (i < width(t)) {
+                data[at - data_base + i] = data[const_value - data_base + i];
+                i = i + 1;
+            }
+            long end = union_count;
+            discard_output(mark);
+            if (constexpr_init) {
+                i = 0;
+                while (i < end) {
+                    long off = union_at[i] - const_value;
+                    if (off >= 0 && off < width(t)) select_union(at + off, union_field[i]);
+                    i = i + 1;
+                }
+            }
             return;
         }
-        long callback = function_type(t - TY_POINTER);
-        if (callback) {
+        if (t == TY_VA) fail("static aggregate initializer requires braces");
+        if (t >= TY_POINTER || t == TY_NULL) {
             clear_data_fixes(at, 8);
-            long g = static_callback(t);
-            if (g) {
-                if (data_fix_count >= 8192) fail("data relocation capacity exceeded");
-                data_fix_site[data_fix_count] = at - data_base;
-                data_fix_symbol[data_fix_count] = g;
-                data_fix_addend[data_fix_count] = 0;
-                data_fix_count = data_fix_count + 1;
-                put(data, at - data_base, 0, 8);
-                return;
-            }
+            long before = data_fix_count;
+            static_pointer_initializer(t, at);
+            if (constexpr_init && (before != data_fix_count || data_word(at, 8))) fail("constexpr pointer must be null");
+            return;
         }
-        long value = 0;
-        if (!((t >= TY_POINTER || t == TY_NULL) && keyword("nullptr"))) {
-            if (t == TY_NULL) fail("expected nullptr_t value");
-            value = scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
-        }
-        if (callback && value) fail("expected a function address or null pointer");
-        if (t >= TY_POINTER && value) fail("invalid implicit pointer conversion");
-        if (scalar_base(t) == TY_BOOL) value = value != 0;
-        if (t == TY_EXT) {
-            ext_write(at, value);
-        } else if (complex_type(t)) complex_write(at, t, value);
-        else if (decimal_type(t)) decimal_write(at, t, value);
-        else put(data, at - data_base, value, width(t));
+        long value = constexpr_init ? constexpr_value(t) :
+            scalar_constant(floating(t) || complex_type(t) || decimal_type(t) ? t : 0);
+        write_scalar(at, t, value);
         return;
     }
     if (aggregate(t)) {
@@ -6271,7 +6540,7 @@ void initializer(long t, long count, long at) {
     }
     expression(1);
     if (aggregate(t)) {
-        if (!compatible_type(plain(result), plain(t))) fail("incompatible aggregate initializer");
+        if (!compatible_type(plain(result), t)) fail("incompatible aggregate initializer");
         rvalue();
         pop(0x59);
         copy_object(width(t));
@@ -6340,7 +6609,10 @@ long infer_array(long t, long align, long l, long g) {
             put(code, size_site, width(t) * count, 4);
         }
         init_slot = saved;
-    } else g_size[g] = count * width(t);
+    } else {
+        g_size[g] = count * width(t);
+        g_declared_count[g] = count;
+    }
     return count;
 }
 
@@ -6405,48 +6677,19 @@ void local_vla(long p, long n, long t, long count) {
 long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
                        long storage, long allow_body);
 
-void local_declarator(long t, long requested, long alias, long readonly, long inferred,
+void local_declarator(long t, long requested, long alias, long readonly,
                       long storage, long tls, long flags) {
     long p = declarator_name;
     long n = declarator_length;
-    if (inferred) {
-        validate_object_attributes(flags);
-        expect('=');
-        long value = 0;
-        if (readonly) {
-            value = integer_constant();
-            t = result;
-            immediate(value);
-        } else {
-            expression(1);
-            rvalue();
-            t = result;
-        }
-        long i = add_local(p, n, t, 0);
-        l_attributes[i] = (char)flags;
-        if (aggregate(t)) {
-            push();
-            local_address(l_offset[i]);
-            bytes(0xc18948, 3);
-            pop(0x58);
-            copy_object(width(t));
-        } else init_store(t, l_offset[i]);
-        l_const[i] = readonly;
-        l_value[i] = value;
-        return;
-    }
     if (variable_array(plain(t) % TY_POINTER) && (alias || declarator_count >= 0)) enter_vla(0);
     if (alias) {
         validate_object_attributes(flags);
-        long prior = local(p, n);
-        if (prior > scope_start) {
-            if (l_array[prior] == -1 && identical_type(l_type[prior], t) &&
-                !variable_array(plain(t))) {
-                l_type[prior] = t;
-                l_attributes[prior] = (char)(l_attributes[prior] | flags);
-                return;
-            }
-            fail("duplicate local declaration");
+        long old = local(p, n);
+        if (old > scope_start) {
+            if (l_array[old] != -1 || l_type[old] != t || variable_array(plain(t) % TY_POINTER))
+                fail("conflicting typedef declaration");
+            l_attributes[old] = (char)(l_attributes[old] | flags);
+            return;
         }
         long li = add_local(p, n, t, -1);
         l_attributes[li] = (char)flags;
@@ -6457,46 +6700,29 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         if (storage & ST_STATIC) fail("invalid static function declaration");
         if (storage & ST_REGISTER) fail("invalid function storage class");
         if (token == '=') fail("function declaration cannot have an initializer");
-        long prior = local(p, n);
-        if (prior > scope_start && (l_global[prior] == 0 || l_array[prior] != 0))
-            fail("conflicting local declaration");
         long save_p = declarator_name;
         long save_n = declarator_length;
         global_declarator(t, requested, 0, 0, flags, tls, storage & ST_EXTERN, 0);
+        bind_external(save_p, save_n, t, 0);
         declarator_name = save_p;
         declarator_length = save_n;
-        if (prior > scope_start) {
-            l_attributes[prior] = (char)(l_attributes[prior] | flags);
-        } else {
-            long g = global(p, n);
-            long li = add_local_backing(p, n, t, 0, g, 0);
-            l_attributes[li] = (char)flags;
-        }
         return;
     }
-    if (storage & ST_INLINE) fail("inline requires a function declaration");
     validate_object_attributes(flags);
     if (storage & ST_EXTERN) {
         if (readonly) fail("invalid constexpr declaration");
         if (token == '=') fail("block-scope extern declaration cannot have initializer");
-        long prior = local(p, n);
-        if (prior > scope_start && (l_global[prior] == 0 || l_array[prior] != 0))
-            fail("extern declaration follows non-extern declaration");
         long save_p = declarator_name;
         long save_n = declarator_length;
         global_declarator(t, requested, 0, 0, flags, tls, ST_EXTERN, 0);
+        bind_external(save_p, save_n, t, declarator_count);
         declarator_name = save_p;
         declarator_length = save_n;
-        if (prior > scope_start) {
-            l_attributes[prior] = (char)(l_attributes[prior] | flags);
-        } else {
-            long g = global(p, n);
-            long li = add_local_backing(p, n, t, 0, g, 0);
-            l_attributes[li] = (char)flags;
-        }
         return;
     }
     if (storage & ST_STATIC) {
+        if (!readonly && !(qualifiers(element_type(t)) & 1))
+            g_inline_violation[active_function] = 1;
         if (declarator_count < -1) fail("static local variable length array");
         long save_p = declarator_name;
         long save_n = declarator_length;
@@ -6504,73 +6730,104 @@ void local_declarator(long t, long requested, long alias, long readonly, long in
         long len = synthetic_length;
         declarator_name = pos;
         declarator_length = len;
-        global_declarator(t, requested, 0, readonly, flags, tls, ST_STATIC, 0);
+        global_declarator(t, requested, 0, readonly, 0, tls, ST_STATIC, 0);
         declarator_name = save_p;
         declarator_length = save_n;
         long g = global(pos, len);
         long count = 0;
         if (g_kind[g] == GLOBAL_ARRAY) count = g_size[g] / width(t);
-        long li = add_local_backing(save_p, save_n, t, count, g, 0);
-        l_attributes[li] = (char)flags;
+        add_local_backing(save_p, save_n, t, count, g, 0);
         return;
     }
     long count = declarator_count;
+    if (readonly && count >= -1) {
+        expect('=');
+        long at = literal_data(t, count, CL_CONST, alignment(t));
+        count = literal_count_bound;
+        long align = object_alignment(t, requested, count);
+        long i = add_local(p, n, t, count);
+        frame = (frame + align - 1) & -align;
+        l_offset[i] = -frame;
+        l_const[i] = !count;
+        if (!count) l_value[i] = object_value(plain(t), at);
+        l_register[i] = storage & ST_REGISTER;
+        object_address(data_base - at - 1, at);
+        init_destination(-frame);
+        copy_object(width(t) * (count ? count : 1));
+        return;
+    }
     if (count == -1) {
-        long li = add_local(p, n, t, -3);
-        l_attributes[li] = (char)flags;
-        infer_array(t, object_alignment(t, requested, 1), li, 0);
-        if (readonly) l_type[li] = qualify(t, 1);
+        infer_array(t, object_alignment(t, requested, 1), add_local(p, n, t, -3), 0);
         return;
     }
     long align = object_alignment(t, requested, count);
     if (count < 0) {
         if (readonly) fail("constexpr variable length array");
         local_vla(p, n, t, count);
-        l_attributes[local_count] = (char)flags;
         return;
     }
     long i = add_local(p, n, t, count);
-    l_attributes[i] = (char)flags;
     if (storage & ST_REGISTER) l_register[i] = 1;
     frame = (frame + align - 1) & -align;
     l_offset[i] = -frame;
-    if (readonly && (count || aggregate(plain(t)))) {
-        expect('=');
-        initializer(t, count, l_offset[i]);
-        l_type[i] = qualify(t, 1);
-    } else if (readonly) {
-        expect('=');
-        long value = constexpr_value(t);
-        if (plain(t) == TY_EXT) {
-            long address = allocate(16, 16, 1);
-            ext_write(address, value);
-            object_address(data_base - address - 1, address);
-            init_store(TY_EXT, l_offset[i]);
-        } else if (complex_type(plain(t))) {
-            long ct = plain(t);
-            long address = allocate(width(ct), alignment(ct), 1);
-            complex_write(address, ct, value);
-            object_address(data_base - address - 1, address);
-            init_store(ct, l_offset[i]);
-        } else if (decimal_type(plain(t))) {
-            long dt = plain(t);
-            long address = allocate(width(dt), alignment(dt), 1);
-            decimal_write(address, dt, value);
-            object_address(data_base - address - 1, address);
-            init_store(dt, l_offset[i]);
-        } else {
-            immediate(value);
-            store_at(width(t), 1, l_offset[i]);
-        }
-        l_const[i] = 1;
-        l_value[i] = value;
-    } else if (accept('=')) {
+    if (accept('=')) {
         initializer(t, count, l_offset[i]);
     }
 }
 
-long global_declarator(long t, long requested, long alias, long readonly, long flags, long tls,
-                       long storage, long allow_body);
+void auto_declaration(long qual, long requested, long readonly, long storage, long tls, long flags) {
+    long tape[AUTO_WORDS];
+    long mark[8];
+    long p = declarator_name;
+    long n = declarator_length;
+    long definitions = type_definitions;
+    long saved_frame = frame;
+    long fixes = data_fix_count;
+    long replay = !active_function || readonly || (storage & ST_STATIC);
+    if (replay) {
+        mark_output(mark);
+        auto_tokens = tape;
+        auto_pos = -1;
+        auto_used = 0;
+    }
+    auto_name = p;
+    auto_length = n;
+    expect('=');
+    expression(1);
+    rvalue();
+    auto_length = 0;
+    long t = result;
+    if (!width(t) || t == TY_VA || definitions != type_definitions) fail("invalid auto initializer");
+    if (token == ',') fail("invalid auto declarator");
+    long declared = qualify(t, qual | readonly);
+    if (!replay) {
+        long align = object_alignment(declared, requested, 0);
+        long i = add_local(p, n, declared, 0);
+        frame = (frame + align - 1) & -align;
+        l_offset[i] = -frame;
+        l_register[i] = storage & ST_REGISTER;
+        if (aggregate(t)) {
+            init_destination(-frame);
+            copy_object(width(t));
+        } else init_store(t, -frame);
+        return;
+    }
+    discard_output(mark);
+    frame = saved_frame;
+    data_fix_count = fixes;
+    declarator_name = p;
+    declarator_length = n;
+    declarator_count = 0;
+    if (auto_used >= AUTO_WORDS) fail("auto initializer token capacity exceeded");
+    token_fields(tape + auto_used, 0);
+    auto_used = auto_used + 10;
+    auto_pos = 0;
+    next();
+    if (active_function) local_declarator(declared, requested, 0, readonly, storage, tls, flags);
+    else global_declarator(declared, requested, 0, readonly, flags, tls, storage, 0);
+    auto_tokens = 0;
+    auto_used = auto_pos = 0;
+}
 
 void declaration(long flags) {
     long requested = 0;
@@ -6580,8 +6837,10 @@ void declaration(long flags) {
     long tls = 0;
     long storage = 0;
     long qual = 0;
-    long more = 1;
-    while (more) {
+    long base = 0;
+    long tag = 0;
+    long definitions = type_definitions;
+    for (;;) {
         if (word("alignas") || word("_Alignas")) {
             long r = requested_alignment();
             if (r > requested) requested = r;
@@ -6590,19 +6849,19 @@ void declaration(long flags) {
             alias = 1;
             next();
         } else if (word("static")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
+            if (storage) fail("conflicting storage class");
             storage = storage | ST_STATIC;
             next();
         } else if (word("extern")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
+            if (storage) fail("conflicting storage class");
             storage = storage | ST_EXTERN;
             next();
         } else if (word("register")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
+            if (storage) fail("conflicting storage class");
             storage = storage | ST_REGISTER;
             next();
         } else if (word("inline")) {
-            storage = storage | ST_INLINE;
+            flags = flags | 32;
             next();
         } else if (word("_Noreturn")) {
             flags = flags | 16;
@@ -6611,7 +6870,7 @@ void declaration(long flags) {
             if (readonly) fail("duplicate constexpr");
             readonly = 1;
             next();
-        } else if (active_function && word("auto")) {
+        } else if (word("auto")) {
             if (inferred) fail("duplicate auto");
             inferred = 1;
             next();
@@ -6622,83 +6881,63 @@ void declaration(long flags) {
         } else if (word("const") || word("volatile") || word("restrict") ||
                    (word("_Atomic") && peek_token() != '(')) {
             qual = qual | read_qualifiers();
-        } else more = 0;
+        } else if (!base && (!inferred || typename())) {
+            tag = word("enum") || word("struct") || word("union");
+            base = type_specifier();
+        } else break;
     }
-    long tag = word("enum") || word("struct") || word("union");
-    long base = inferred ? 0 : type_specifier();
-    more = 1;
-    while (more) {
-        if (word("alignas") || word("_Alignas")) {
-            long r = requested_alignment();
-            if (r > requested) requested = r;
-        } else if (word("typedef")) {
-            if (alias) fail("duplicate typedef");
-            alias = 1;
-            next();
-        } else if (word("static")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
-            storage = storage | ST_STATIC;
-            next();
-        } else if (word("extern")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
-            storage = storage | ST_EXTERN;
-            next();
-        } else if (word("register")) {
-            if (storage & (ST_STATIC | ST_EXTERN | ST_REGISTER)) fail("conflicting storage class");
-            storage = storage | ST_REGISTER;
-            next();
-        } else if (word("inline")) {
-            storage = storage | ST_INLINE;
-            next();
-        } else if (word("_Noreturn")) {
-            flags = flags | 16;
-            next();
-        } else if (word("constexpr")) {
-            if (readonly) fail("duplicate constexpr");
-            readonly = 1;
-            next();
-        } else if (word("_Thread_local") || word("thread_local")) {
-            if (tls) fail("duplicate thread_local");
-            tls = 1;
-            next();
-        } else if (word("const") || word("volatile") || word("restrict") ||
-                   (word("_Atomic") && peek_token() != '(')) {
-            qual = qual | read_qualifiers();
-        } else more = 0;
-    }
-    if (qual) {
-        if (inferred) fail("invalid auto declaration");
+    if (inferred && (alias || (base && (!active_function || tls || storage)) ||
+        (active_function && (storage & ST_EXTERN)))) fail("invalid auto declaration");
+    if (base) {
+        inferred = 0;
         base = qualify(base, qual);
+    } else {
+        if (readonly && (qual & 14)) fail("invalid constexpr declaration");
+        inferred = 1;
     }
-    if (inferred && (alias || tls || storage)) fail("invalid auto declaration");
     if (alias && (readonly || tls || storage || inferred)) fail("invalid typedef declaration");
-    if (readonly && alias) fail("invalid constexpr declaration");
-    if (tls && (alias || readonly || inferred || (storage & ST_REGISTER)))
+    if (readonly && definitions != type_definitions)
+        fail("type definition in constexpr declaration");
+    if (tls && (alias || readonly || (storage & ST_REGISTER)))
         fail("invalid thread_local declaration");
     if (tls && active_function && !(storage & (ST_STATIC | ST_EXTERN)))
         fail("block-scope thread_local requires static or extern");
-    if (requested && (alias || inferred)) fail("invalid aligned declaration");
-    if (tag && !alias && !readonly && !tls && !storage && accept(';')) {
-        if (flags) {
-            validate_type_attributes(flags);
-            long declared_type = plain(base);
-            if (declared_type > 0 && declared_type < TY_FUNCTION)
-                type_attributes[declared_type] = type_attributes[declared_type] | flags;
-        }
-        return;
-    }
+    if (requested && alias) fail("invalid aligned declaration");
+    if (tag && !alias && !readonly && !tls && !storage && accept(';')) return;
     long first = 1;
     do {
         /* Only the specifiers are shared. Restart pointer parsing after each comma. */
-        long t = declarator(base, active_function ? 4 : alias ? 1 : 3);
+        long t = declarator(base, active_function ? 4 : alias ? -1 : 3);
         long declared = last_declarator_flags;
         long extra = attributes(0);
-        if (extra) fail("attribute cannot be applied to type");
+        if (extra) {
+            if (!alias && (function_type(t) || function_type(plain(t) - TY_POINTER)) &&
+                !(extra & ~(64 | 128))) {
+                /* Function-only attributes may follow a function declarator. */
+            } else if (extra & (64 | 128)) {
+                fail("function attribute requires a function type");
+            } else {
+                fail("attribute cannot be applied to type");
+            }
+        }
         long dflags = flags | declared | extra;
+        if ((dflags & 48) && (alias || !function_type(t)))
+            fail("function specifier requires a function declaration");
+        if ((dflags & 192) && !function_type(t) && !function_type(plain(t) - TY_POINTER))
+            fail("function attribute requires a function type");
         if (!alias) t = split_array(t);
+        if (readonly && !first) fail("constexpr requires one declarator");
+        if (readonly && t) {
+            if (function_type(t) || (object_quals(t) & 14) || (storage & ST_EXTERN))
+                fail("invalid constexpr declaration");
+            t = qualify(t, 1);
+        }
         if (inferred && (t || !first)) fail("invalid auto declarator");
-        if (active_function)
-            local_declarator(t, requested, alias, readonly, inferred, storage, tls, dflags);
+        if (inferred) {
+            validate_object_attributes(dflags);
+            auto_declaration(qual, requested, readonly, storage, tls, dflags);
+        } else if (active_function)
+            local_declarator(t, requested, alias, readonly, storage, tls, dflags);
         else if (global_declarator(t, requested, alias, readonly, dflags, tls,
                                    storage, 1)) {
             if (!first) fail("function definition in declaration list");
@@ -6772,7 +7011,9 @@ long case_label(void) {
     if (vla_top != switch_vla) fail("jump into scope of variable length array");
     if (is_case) {
         long value = integer_constant();
-        value = narrow_bits(switch_type, value);
+        if (switch_type == TY_UINT) value = (unsigned int)value;
+        if (switch_type == TY_INT) value = (int)value;
+        if (bitint(switch_type)) value = narrow_bits(switch_type, value);
         long i = switch_base;
         while (i < case_count) {
             if (case_value[i] == value) fail("duplicate case value");
@@ -6828,9 +7069,7 @@ void test(void) {
     expression_list();
     rvalue();
     if (!width(result) || aggregate(result)) fail("invalid condition");
-    if (floating(result)) fp_truth(result);
-    else if (complex_type(result)) complex_truth_runtime(result);
-    else if (decimal_type(result)) decimal_truth_runtime(result);
+    truth_test(result);
 }
 
 void loop_body(long target) {
@@ -7092,8 +7331,6 @@ void statement(void) {
 void parameter_list(long bind) {
     descend();
     int params[MAX_ARGS];
-    int param_names[MAX_ARGS];
-    int param_lengths[MAX_ARGS];
     long argc = 0;
     long variadic = 0;
     if (token != ')') {
@@ -7106,17 +7343,6 @@ void parameter_list(long bind) {
             long pflags = last_parameter_flags;
             if (!argc && pt == TY_VOID && !declarator_length && token == ')') break;
             if (argc >= MAX_ARGS) fail("invalid parameter list");
-            if (declarator_length) {
-                long pi = 0;
-                while (pi < argc) {
-                    if (same(declarator_name, declarator_length,
-                             param_names[pi], param_lengths[pi]))
-                        fail("duplicate parameter name");
-                    pi = pi + 1;
-                }
-            }
-            param_names[argc] = (int)declarator_name;
-            param_lengths[argc] = (int)declarator_length;
             params[argc] = plain(pt);
             /* Unnamed parameters still consume their ABI slots. */
             if (width(pt) && (bind || declarator_length)) {
@@ -7141,11 +7367,10 @@ void parameter_list(long bind) {
     record_op(-1 - 2 * argc - variadic);
 }
 
-long function(long g, long t, long previous, long signature) {
+long function(long g, long t, long signature) {
     long tags = tag_base - 1;
     return_type = t;
     g_attributes[g] = g_attributes[g] | attributes(0);
-    if (previous && signature != g_signature[g]) fail("conflicting function declaration");
     g_kind[g] = GLOBAL_FUNCTION;
     g_signature[g] = signature;
     if (token == ';' || token == ',') {
@@ -7157,11 +7382,14 @@ long function(long g, long t, long previous, long signature) {
     }
     if (t == TY_VA || (aggregate(t) && !width(t))) fail("incomplete function return type");
     if (parameter_star) fail("unspecified array bound in definition");
-    if (g_defined[g] || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
+    if (g_body_unit[g] == input_unit || signature_arity[signature - TY_FUNCTION] != local_count) fail("invalid function definition");
     /* Bounds are parsed before the body but depend on incoming arguments.
      * Enter their code only after the ABI prologue has saved all parameters. */
     long bounds_end = 0;
     if (pc != parameter_mark[0]) bounds_end = jump(0xe9);
+    g_prior_definition[g] = g_defined[g];
+    g_prior_address[g] = g_address[g];
+    g_body_unit[g] = input_unit;
     g_defined[g] = 1;
     g_address[g] = pc;
     bytes(0xe5894855, 4);
@@ -7170,11 +7398,11 @@ long function(long g, long t, long previous, long signature) {
     long frame_site = pc;
     bytes(0, 4);
     return_slot = 0;
-    if (aggregate(t)) {
+    if (aggregate(t) && (!direct_return_size(width(t)) || fp_class(t) >= 7)) {
         long slots = 1;
         if (width(t) > 8 && width(t) <= 16) slots = 2;
         return_slot = reserve_frame(TY_LONG, slots);
-        if (aggregate_hidden_return(t)) save_return_pointer(return_slot);
+        if (width(t) > 16 || fp_class(t) == 7) save_return_pointer(return_slot);
     }
     save_parameters(g);
     if (bounds_end) {
@@ -7198,7 +7426,6 @@ long function(long g, long t, long previous, long signature) {
     }
     if (depth) fail("unbalanced expression stack");
     if (!optimize || last_return_end != pc || last_join == pc) {
-        if (g_attributes[g] & 16) diagnostic("warning: noreturn function may return");
         immediate(0);
         ret();
     }
@@ -7246,8 +7473,8 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     }
     if (signature) validate_function_attributes(flags);
     else validate_object_attributes(flags);
-    long internal = alias || (storage & ST_STATIC) ? 1 : 0;
-    long g = declaration_global(pos, len, internal);
+    long g = alias ? global(pos, len) : link_global(pos, len);
+    if (g && (storage & ST_STATIC) && g_unit[g] != input_unit) g = 0;
     long previous = g != 0;
     if (!g) {
         g = new_global(pos, len, t);
@@ -7255,15 +7482,45 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
     } else if (!compatible_type(g_type[g], t)) {
         fail("conflicting global type");
     }
+    declared_global = g;
+    if (signature && !active_function) {
+        long view = signature + TY_FUNCTION;
+        if (previous && g_visible_unit[g] == input_unit)
+            view = composite_type(g_source_signature[g], view);
+        g_source_signature[g] = view;
+    }
+    if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
+        if (previous && g_visible_unit[g] == input_unit)
+            g_source_type[g] = composite_type(g_source_type[g], t);
+        else g_source_type[g] = t;
+    }
+    if ((!active_function || (storage & ST_STATIC)) && !signature && !alias) {
+        if (!previous || g_visible_unit[g] != input_unit || declarator_count > 0 ||
+            g_declared_count[g] <= 0)
+            g_declared_count[g] = declarator_count;
+    }
+    if (!active_function || (storage & ST_STATIC)) g_visible_unit[g] = input_unit;
+    else if (!previous) g_visible_unit[g] = 0;
+    if (previous && !alias && !signature) {
+        t = composite_type(g_type[g], t);
+        g_type[g] = t;
+    }
     g_attributes[g] = g_attributes[g] | flags;
     if (alias) {
-        if (previous && g_kind[g] != GLOBAL_TYPEDEF) fail("conflicting typedef declaration");
-        if (previous && !identical_type(g_type[g], t))
-            fail("conflicting typedef declaration");
+        if (previous && (g_kind[g] != GLOBAL_TYPEDEF || g_type[g] != t)) fail("conflicting typedef declaration");
         g_kind[g] = GLOBAL_TYPEDEF;
         return 0;
     }
     if (signature) {
+        if (g_inline_unit[g] != input_unit) {
+            g_inline_unit[g] = input_unit;
+            g_inline[g] = 0;
+            g_external_definition[g] = 0;
+            g_inline_violation[g] = 0;
+        }
+        if (flags & 32) g_inline[g] = 1;
+        if (!active_function && (!(flags & 32) || (storage & ST_EXTERN)))
+            g_external_definition[g] = 1;
         if (readonly || tls || (storage & ST_REGISTER) ||
             (previous && g_kind[g] != GLOBAL_FUNCTION))
             fail("conflicting function declaration");
@@ -7271,77 +7528,41 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             if (previous && !g_static[g]) fail("static declaration follows non-static declaration");
             g_static[g] = 1;
         }
-        long inline_only = (storage & ST_INLINE) && !(storage & ST_EXTERN) &&
-                           !(storage & ST_STATIC) && !g_ext_decl[g];
+        if (previous) {
+            long old = g_signature[g];
+            if (!compatible_type(old, signature + TY_FUNCTION)) fail("conflicting function declaration");
+            signature = composite_type(old, signature + TY_FUNCTION) - TY_FUNCTION;
+            t = signature_result[signature];
+            g_type[g] = t;
+        }
         if (!allow_body) {
             if (token != ';' && token != ',')
                 fail("function definition is not allowed here");
-            if (previous && g_signature[g] != signature + TY_FUNCTION)
-                fail("conflicting function declaration");
             g_signature[g] = signature + TY_FUNCTION;
             g_kind[g] = GLOBAL_FUNCTION;
-            if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
             return 0;
         }
-        if (tag_base) {
-            if (token == ';' || token == ',') {
-                if (!(storage & ST_STATIC) && !inline_only) {
-                    g_ext_decl[g] = 1;
-                    if (g > tu_base && g_defined[g] && g_inline_def[g])
-                        g_inline_def[g] = 0;
-                }
-                return function(g, t, previous, signature + TY_FUNCTION);
-            }
-            if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
-            if (inline_only && g_defined[g]) {
-                if (g > tu_base) fail("invalid function definition");
-                long mark[7];
-                mark_output(mark);
-                long saved_address = g_address[g];
-                g_defined[g] = 0;
-                function(g, t, previous, signature + TY_FUNCTION);
-                discard_output(mark);
-                g_defined[g] = 1;
-                g_address[g] = saved_address;
-                return 1;
-            }
-            if (!inline_only && g_defined[g] && g_inline_def[g]) {
-                if (g > tu_base) fail("invalid function definition");
-                g_defined[g] = 0;
-                long r = function(g, t, previous, signature + TY_FUNCTION);
-                g_inline_def[g] = 0;
-                return r;
-            }
-            long r = function(g, t, previous, signature + TY_FUNCTION);
-            if (inline_only) g_inline_def[g] = 1;
-            return r;
-        }
-        if (previous && g_signature[g] != signature + TY_FUNCTION)
-            fail("conflicting function declaration");
+        if (tag_base) return function(g, t, signature + TY_FUNCTION);
         g_signature[g] = signature + TY_FUNCTION;
         g_kind[g] = GLOBAL_FUNCTION;
-        if (!(storage & ST_STATIC) && !inline_only) g_ext_decl[g] = 1;
         return 0;
     }
-    if (storage & ST_INLINE) fail("inline requires a function declaration");
     if (storage & ST_REGISTER) fail("invalid storage class for global object");
-    t = plain(t);
-    long n = declarator_count;
-    if (n < -1) fail("variable length array at file scope");
     if (!width(t) && (t == TY_VOID || !(storage & ST_EXTERN) || token == '='))
         fail("invalid global declaration");
-    long size = width(t);
+    long n = declarator_count;
+    if (n < -1) fail("variable length array at file scope");
     long align = object_alignment(t, requested, n ? 1 : 0);
+    t = plain(t);
+    long size = width(t);
     long bytes_count = size;
     if (n > 0) bytes_count = n * size;
-    long previous_incomplete = previous && g_kind[g] == GLOBAL_ARRAY && g_incomplete[g];
-    long previous_complete_array = previous && g_kind[g] == GLOBAL_ARRAY && !g_incomplete[g];
     if (previous) {
         if (g_kind[g] != GLOBAL_OBJECT && g_kind[g] != GLOBAL_ARRAY)
             fail("conflicting global type");
         if (g_kind[g] == GLOBAL_ARRAY) {
             if (n == 0) fail("conflicting global type");
-            if (n > 0 && !g_incomplete[g] && g_size[g] && g_size[g] != bytes_count)
+            if (n > 0 && g_size[g] && g_size[g] != bytes_count)
                 fail("conflicting global type");
         } else if (n != 0) {
             fail("conflicting global type");
@@ -7353,39 +7574,37 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
         }
     }
     if (tls) g_tls_decl[g] = 1;
+    if (n == -1 && g_size[g]) {
+        bytes_count = g_size[g];
+        n = bytes_count / size;
+    }
+    if (readonly) {
+        if (g_initialized[g]) fail("duplicate global definition");
+        expect('=');
+        g_address[g] = literal_data(t, n, CL_CONST, align);
+        n = literal_count_bound;
+        g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
+        g_declared_count[g] = n;
+        g_size[g] = n ? size * n : size;
+        g_const[g] = !n;
+        if (!n) g_value[g] = object_value(t, g_address[g]);
+        g_initialized[g] = g_allocated[g] = 1;
+        g_tentative[g] = 0;
+        return 0;
+    }
     if (n == -1) {
-        if (readonly) {
-            if (g_initialized[g]) fail("duplicate global definition");
-            long arr_align = object_alignment(t, requested, 1);
-            g_kind[g] = GLOBAL_ARRAY;
-            infer_array(t, arr_align, 0, g);
-            g_incomplete[g] = 0;
-            g_type[g] = qualify(t, 1);
-            g_allocated[g] = 1;
-            g_initialized[g] = 1;
-            g_tentative[g] = 0;
-            return 0;
-        }
         if (token != '=') {
-            if (storage & ST_EXTERN) {
-                g_kind[g] = GLOBAL_ARRAY;
-                if (!previous_complete_array) g_incomplete[g] = 1;
-                return 0;
+            g_kind[g] = GLOBAL_ARRAY;
+            if (!(storage & ST_EXTERN)) {
+                if (g_static[g]) fail("incomplete array with internal linkage");
+                g_tentative[g] = align;
             }
-            if (previous_complete_array) {
-                g_kind[g] = GLOBAL_ARRAY;
-                return 0;
-            }
-            g_incomplete[g] = 1;
-            n = 1;
-            bytes_count = size;
-            align = object_alignment(t, requested, 1);
+            return 0;
         } else {
             if (g_initialized[g]) fail("duplicate global definition");
-            long arr_align = object_alignment(t, requested, 1);
+            long arr_align = align;
             g_kind[g] = GLOBAL_ARRAY;
             infer_array(t, arr_align, 0, g);
-            g_incomplete[g] = 0;
             g_allocated[g] = 1;
             g_initialized[g] = 1;
             g_tentative[g] = 0;
@@ -7396,47 +7615,13 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
             return 0;
         }
     }
-    if (previous_incomplete && n > 0) {
-        g_incomplete[g] = 0;
-        if (g_allocated[g]) {
-            g_address[g] = allocate(bytes_count, align, 0);
-            g_size[g] = bytes_count;
-        }
-    }
     long has_init = accept('=');
     g_kind[g] = n ? GLOBAL_ARRAY : GLOBAL_OBJECT;
     if (n >= 0) g_size[g] = bytes_count;
     if ((storage & ST_EXTERN) && !has_init) return 0;
-    if (readonly) {
-        if (!has_init) fail("expected '=' in constexpr declaration");
-        if (g_initialized[g]) fail("duplicate global definition");
-        if (n || aggregate(t)) {
-            long at = allocate(bytes_count, align, 1);
-            g_address[g] = at;
-            g_allocated[g] = 1;
-            initializer(t, n, at);
-            g_type[g] = qualify(t, 1);
-            g_initialized[g] = 1;
-            g_tentative[g] = 0;
-            return 0;
-        }
-        long value = constexpr_value(t);
-        long at = allocate(bytes_count, align, 1);
-        g_address[g] = at;
-        g_allocated[g] = 1;
-        if (t == TY_EXT) ext_write(at, value);
-        else if (complex_type(t)) complex_write(at, t, value);
-        else if (decimal_type(t)) decimal_write(at, t, value);
-        else put(data, at - data_base, value, size);
-        g_const[g] = 1;
-        g_value[g] = value;
-        g_initialized[g] = 1;
-        g_tentative[g] = 0;
-        return 0;
-    }
     if (has_init) {
         if (g_initialized[g]) fail("duplicate global definition");
-        if (t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
+        if (aggregate(t) || t == TY_EXT || complex_type(t) || decimal_type(t) || (n && token == STR) ||
             (token == '{' && peek_token() != '}') || t >= TY_POINTER || t == TY_NULL) {
             long at = allocate(bytes_count, align, 1);
             g_address[g] = at;
@@ -7496,8 +7681,30 @@ long global_declarator(long t, long requested, long alias, long readonly, long f
 }
 
 void translation_unit(void) {
+    input_unit = input_unit + 1;
+    tag_count = 0;
     while (token) {
         long flags = attributes(0);
         if (!static_assertion()) declaration(flags);
+    }
+    /* Only an unresolved tentative array acquires a default bound of one. */
+    long g = 1;
+    while (g <= globals) {
+        if (g_inline_unit[g] == input_unit && g_inline[g] && !g_static[g] &&
+            !g_external_definition[g] && g_inline_violation[g])
+            fail("external inline definition uses internal linkage or modifiable static storage");
+        if (g_body_unit[g] == input_unit && !g_static[g]) {
+            if (g_inline[g] && !g_external_definition[g]) {
+                g_defined[g] = g_prior_definition[g];
+                g_address[g] = g_prior_address[g];
+            } else if (g_prior_definition[g]) fail("duplicate external function definition");
+        }
+        if (g_tentative[g] && !g_allocated[g]) {
+            if (!g_size[g]) g_size[g] = width(g_type[g]);
+            g_address[g] = allocate(g_size[g], g_tentative[g], 0);
+            if (g_tls_decl[g]) register_tls(g, g_size[g], g_tentative[g]);
+            g_allocated[g] = 1;
+        }
+        g = g + 1;
     }
 }

@@ -2,23 +2,54 @@
 
 /* Slots 0..5 are integer registers, 6..13 are XMM0..XMM7.
  * fp class 1 uses XMM registers, class 2 is stack-only x87. */
-#define CL_NO 0
-#define CL_INTEGER 1
-#define CL_SSE 2
-#define CL_X87 3
-#define CL_X87UP 4
-#define CL_COMPLEX_X87 5
-#define CL_MEMORY 6
-
 struct Argument {
-    int words, staged, reg, stack, align, fp, bytes;
-    int agg, memclass, ncls;
-    int cls[2], gp[2], xm[2];
+    int words, staged, reg, stack, align, fp, bytes, reg2;
 };
 
 /* Classes: 0 integer, 1 SSE, 2 x87, 3 SSE complex float,
  * 4 two-register SSE complex double, 5 memory/return-ST complex long double,
  * 6 decimal floating in one XMM register. */
+/* Merge INTEGER and SSE classes for one eightbyte. INTEGER dominates. */
+long aggregate_chunk(long t, long offset, long chunk) {
+    t = plain(t);
+    if (array_type(t)) {
+        long item = element[t - TY_ARRAY];
+        long i = 0;
+        long cls = 0;
+        while (i < bound[t - TY_ARRAY]) {
+            cls = cls | aggregate_chunk(item, offset + i * width(item), chunk);
+            i = i + 1;
+        }
+        return cls;
+    }
+    if (aggregate(t)) {
+        long m = aggregate_first[t - TY_AGGREGATE];
+        long cls = 0;
+        while (m) {
+            if (!member_len[m] && !member_bits[m] && !aggregate(plain(member_type[m]))) {
+                m = member_next[m];
+                continue;
+            }
+            long count = member_array[m];
+            if (!count) count = 1;
+            long i = 0;
+            while (i < count) {
+                cls = cls | aggregate_chunk(member_type[m], offset + member_offset[m] +
+                    i * width(member_type[m]), chunk);
+                i = i + 1;
+            }
+            m = member_next[m];
+        }
+        return cls;
+    }
+    if (offset >= chunk + 8 || offset + width(t) <= chunk) return 0;
+    if (t == TY_EXT) return offset == chunk ? 4 : 8;
+    if (t == TY_DEC128) return offset == chunk ? 2 : 16;
+    if (t == TY_FLOAT || t == TY_DOUBLE || t == TY_CFLOAT || t == TY_CDOUBLE ||
+        t == TY_DEC32 || t == TY_DEC64) return 2;
+    return 1;
+}
+
 long fp_class(long t) {
     t = plain(t);
     if (decimal_type(t)) return 6;
@@ -28,129 +59,17 @@ long fp_class(long t) {
         return 5;
     }
     if (floating(t)) return t == TY_EXT ? 2 : 1;
-    while (aggregate(t) && width(t) == 16) {
-        long m = aggregate_first[t - TY_AGGREGATE];
-        if (!m || member_next[m]) return 0;
-        t = plain(element_type(member_type[m]));
-        if (t == TY_EXT) return 2;
+    if (aggregate(t) && width(t) <= 16) {
+        long a = aggregate_chunk(t, 0, 0);
+        long b = width(t) > 8 ? aggregate_chunk(t, 0, 8) : 0;
+        if (a == 4 && b == 8) return 2;
+        if ((a | b) & 12) return 7;
+        if (a == 2 && b == 16) return 12;
+        if (b == 16 || ((b & 2) && !(b & 1))) b = 2;
+        long mask = (a == 2) + 2 * (b == 2);
+        if (mask) return 8 + mask;
     }
     return 0;
-}
-
-int merge_class(int a, int b) {
-    if (a == CL_NO) return b;
-    if (b == CL_NO) return a;
-    if (a == b) return a;
-    if (a == CL_MEMORY || b == CL_MEMORY) return CL_MEMORY;
-    if (a == CL_INTEGER || b == CL_INTEGER) return CL_INTEGER;
-    if (a == CL_SSE && b == CL_SSE) return CL_SSE;
-    return CL_MEMORY;
-}
-
-void mark_class(int *out, long start, long length, int cls) {
-    if (length <= 0) return;
-    long first = start / 8;
-    long last = (start + length - 1) / 8;
-    long e = first;
-    while (e <= last) {
-        if (e >= 2) {
-            out[0] = CL_MEMORY;
-            return;
-        }
-        out[e] = merge_class(out[e], cls);
-        e = e + 1;
-    }
-}
-
-void classify_type(long t, long offset, int *out) {
-    t = plain(t);
-    if (offset >= 16) return;
-    if (array_type(t)) {
-        long n = bound[t - TY_ARRAY];
-        if (n <= 0) return;
-        long el = element[t - TY_ARRAY];
-        long es = width(el);
-        if (!es) return;
-        long i = 0;
-        while (i < n) {
-            classify_type(el, offset + i * es, out);
-            i = i + 1;
-        }
-        return;
-    }
-    if (aggregate(t)) {
-        long m = aggregate_first[t - TY_AGGREGATE];
-        while (m) {
-            long mt = member_type[m];
-            if (member_bits[m]) {
-                long sz = width(mt);
-                if (!sz) sz = 1;
-                mark_class(out, offset + member_offset[m], sz, CL_INTEGER);
-            } else if (member_array[m] > 0) {
-                long count = member_array[m];
-                long es = width(mt);
-                long i = 0;
-                while (i < count) {
-                    classify_type(mt, offset + member_offset[m] + i * es, out);
-                    i = i + 1;
-                }
-            } else if (member_array[m] == 0) {
-                classify_type(mt, offset + member_offset[m], out);
-            }
-            m = member_next[m];
-        }
-        return;
-    }
-    if (t == TY_EXT) {
-        long first = offset / 8;
-        if ((offset & 15) || first + 1 >= 2) {
-            out[0] = CL_MEMORY;
-            return;
-        }
-        out[first] = merge_class(out[first], CL_X87);
-        out[first + 1] = merge_class(out[first + 1], CL_X87UP);
-        return;
-    }
-    if (complex_type(t)) {
-        if (t == TY_CEXT) {
-            out[0] = CL_MEMORY;
-            return;
-        }
-        mark_class(out, offset, width(t), CL_SSE);
-        return;
-    }
-    if (decimal_type(t) || floating(t)) {
-        mark_class(out, offset, width(t), CL_SSE);
-        return;
-    }
-    if (t < TY_POINTER || t == TY_NULL) {
-        mark_class(out, offset, width(t), CL_INTEGER);
-        return;
-    }
-    mark_class(out, offset, 8, CL_INTEGER);
-}
-
-long classify_aggregate(long t, int *out) {
-    out[0] = CL_NO;
-    out[1] = CL_NO;
-    if (!aggregate(t)) return 1;
-    if (!width(t) || width(t) > 16) return 1;
-    classify_type(t, 0, out);
-    long i = 0;
-    while (i < 2) {
-        if (out[i] == CL_X87 || out[i] == CL_X87UP ||
-            out[i] == CL_COMPLEX_X87 || out[i] == CL_MEMORY)
-            return 1;
-        i = i + 1;
-    }
-    return 0;
-}
-
-long aggregate_hidden_return(long t) {
-    if (!aggregate(t)) return 0;
-    if (fp_class(t) == 2) return 0;
-    int cls[2];
-    return classify_aggregate(t, cls);
 }
 
 long arg_words(long t) {
@@ -191,12 +110,6 @@ void xmm_mem(long reg, long t, long stack, long offset) {
     byte(fp_prefix(t));
     byte(15);
     abi_mem(stack ? 0x10 : 0x11, reg, 4, stack, offset);
-}
-
-void xmm_load_frame(long reg, long t, long offset) {
-    byte(fp_prefix(t));
-    byte(15);
-    abi_mem(0x10, reg, 4, 0, offset);
 }
 
 void xmm128_mem(long reg, long stack, long offset) {
@@ -241,43 +154,18 @@ long place_arguments(struct Argument *args, long argc, long hidden, long *gp) {
     long i = 0;
     while (i < argc) {
         long words = args[i].words;
-        if (args[i].agg) {
-            long placed = 0;
-            if (!args[i].memclass) {
-                long need_gp = 0;
-                long need_sse = 0;
-                long e = 0;
-                while (e < args[i].ncls) {
-                    if (args[i].cls[e] == CL_INTEGER) need_gp = need_gp + 1;
-                    else if (args[i].cls[e] == CL_SSE) need_sse = need_sse + 1;
-                    e = e + 1;
-                }
-                if (reg + need_gp <= 6 && xmm_count + need_sse <= 8) {
-                    e = 0;
-                    while (e < args[i].ncls) {
-                        if (args[i].cls[e] == CL_INTEGER) {
-                            args[i].gp[e] = reg;
-                            reg = reg + 1;
-                        } else if (args[i].cls[e] == CL_SSE) {
-                            args[i].xm[e] = xmm_count;
-                            xmm_count = xmm_count + 1;
-                        }
-                        e = e + 1;
-                    }
-                    args[i].reg = 100;
-                    placed = 1;
-                }
+        long mask = args[i].fp - 8;
+        long nf = (mask & 1) + ((mask >> 1) & 1);
+        if (args[i].fp >= 8 && args[i].fp != 12 && reg + words - nf <= 6 && xmm_count + nf <= 8) {
+            args[i].reg = (mask & 1) ? 6 + xmm_count : reg;
+            if (mask & 1) xmm_count = xmm_count + 1;
+            else reg = reg + 1;
+            if (words == 2) {
+                args[i].reg2 = (mask & 2) ? 6 + xmm_count : reg;
+                if (mask & 2) xmm_count = xmm_count + 1;
+                else reg = reg + 1;
             }
-            if (!placed) {
-                args[i].reg = -1;
-                if (args[i].align > 8) stack = (stack + 1) & -2;
-                args[i].stack = stack;
-                stack = stack + words;
-            }
-            i = i + 1;
-            continue;
-        }
-        if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6) && xmm_count < 8) {
+        } else if ((args[i].fp == 1 || args[i].fp == 3 || args[i].fp == 6 || args[i].fp == 12) && xmm_count < 8) {
             args[i].reg = 6 + xmm_count;
             xmm_count = xmm_count + 1;
         } else if (args[i].fp == 4 && xmm_count + 2 <= 8) {
@@ -360,10 +248,9 @@ void call_signature(long symbol, long system_call, long signature) {
                 convert_value(TY_LONG, 1);
                 t = TY_LONG;
             } else if (argc < expected) {
-                t = signature_args[signature * MAX_ARGS + argc];
+                t = signature_args[signature_base[signature] + argc];
                 if (aggregate(t)) {
-                    if (!compatible_type(plain(result), plain(t)))
-                        fail("incompatible aggregate argument");
+                    if (!compatible_type(plain(result), t)) fail("incompatible aggregate argument");
                     rvalue();
                 } else convert(t);
             } else {
@@ -385,26 +272,8 @@ void call_signature(long symbol, long system_call, long signature) {
                 words = arg_words(t);
                 stage_object(width(t), words);
             } else stage_scalar();
-            args[argc].agg = 0;
-            args[argc].memclass = 0;
-            args[argc].ncls = 0;
-            args[argc].gp[0] = args[argc].gp[1] = -1;
-            args[argc].xm[0] = args[argc].xm[1] = -1;
-            args[argc].cls[0] = args[argc].cls[1] = CL_NO;
-            long cls = fp_class(t);
-            if (aggregate(t) && cls != 2) {
-                int ac[2];
-                args[argc].agg = 1;
-                args[argc].fp = 0;
-                args[argc].memclass = (int)classify_aggregate(t, ac);
-                args[argc].ncls = width(t) <= 8 ? 1 : 2;
-                args[argc].cls[0] = ac[0];
-                args[argc].cls[1] = ac[1];
-                has_aggregate = 1;
-            } else {
-                args[argc].fp = cls;
-                if (args[argc].fp) has_aggregate = 1;
-            }
+            args[argc].fp = fp_class(t);
+            if (args[argc].fp) has_aggregate = 1;
             args[argc].align = alignment(t);
             args[argc].words = words;
             args[argc].bytes = (int)width(t);
@@ -428,7 +297,7 @@ void call_signature(long symbol, long system_call, long signature) {
         fail("wrong number of arguments");
 
     long t = signature_result[signature];
-    long hidden = aggregate_hidden_return(t);
+    long hidden = aggregate(t) && (width(t) > 16 || fp_class(t) == 7);
     long out = 0;
     long temporary = 0;
     if (aggregate(t) && fp_class(t) != 2) {
@@ -468,23 +337,18 @@ void call_signature(long symbol, long system_call, long signature) {
         i = 0;
         while (i < argc) {
             long from = (out + staged - args[i].staged) * 8;
-            if (args[i].agg) {
-                if (args[i].reg >= 0) {
-                    long e = 0;
-                    while (e < args[i].ncls) {
-                        if (args[i].gp[e] >= 0) {
-                            abi_mem(0x8b, arg_reg(args[i].gp[e]), 8, 1, from + e * 8);
-                        } else if (args[i].xm[e] >= 0) {
-                            xmm_mem(args[i].xm[e], TY_DOUBLE, 1, from + e * 8);
-                        }
-                        e = e + 1;
-                    }
-                }
-                i = i + 1;
-                continue;
-            }
             long slot = args[i].reg;
-            if (slot >= 6) {
+            if (slot >= 6 && args[i].fp == 12) {
+                xmm128_mem(slot - 6, 1, from);
+            } else if (slot >= 0 && args[i].fp >= 8) {
+                long j = 0;
+                while (j < args[i].words) {
+                    long r = j ? args[i].reg2 : slot;
+                    if (r >= 6) xmm_mem(r - 6, TY_DOUBLE, 1, from + j * 8);
+                    else abi_mem(0x8b, arg_reg(r), 8, 1, from + j * 8);
+                    j = j + 1;
+                }
+            } else if (slot >= 6) {
                 if (args[i].fp == 6 && args[i].bytes == 16) xmm128_mem(slot - 6, 1, from);
                 else xmm_mem(slot - 6, TY_DOUBLE, 1, from);
                 if (args[i].fp == 4) xmm_mem(slot - 5, TY_DOUBLE, 1, from + 8);
@@ -532,22 +396,21 @@ void call_signature(long symbol, long system_call, long signature) {
         local_address(tmp);
     } else if (fp_class(t) == 2) ext_spill();
     else if (aggregate(t)) {
-        if (!hidden) {
-            int cls[2];
-            classify_aggregate(t, cls);
-            long ncls = width(t) <= 8 ? 1 : 2;
-            long gp_ret = 0;
-            long sse_ret = 0;
-            long e = 0;
-            while (e < ncls) {
-                if (cls[e] == CL_INTEGER) {
-                    abi_mem(0x89, gp_ret ? 2 : 0, 8, 0, temporary + e * 8);
-                    gp_ret = gp_ret + 1;
-                } else if (cls[e] == CL_SSE) {
-                    xmm_mem(sse_ret, TY_DOUBLE, 0, temporary + e * 8);
-                    sse_ret = sse_ret + 1;
+        if (!hidden && fp_class(t) == 12) xmm128_mem(0, 0, temporary);
+        else if (!hidden) {
+            long cls = fp_class(t);
+            long gp = 0;
+            long fp = 0;
+            long j = 0;
+            while (j < arg_words(t)) {
+                if (cls >= 8 && ((cls - 8) & (1 << j))) {
+                    xmm_mem(fp, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, temporary + j * 8);
+                    fp = fp + 1;
+                } else {
+                    abi_mem(0x89, gp ? 2 : 0, 8, 0, temporary + j * 8);
+                    gp = gp + 1;
                 }
-                e = e + 1;
+                j = j + 1;
             }
         }
         local_address(temporary);
@@ -555,9 +418,9 @@ void call_signature(long symbol, long system_call, long signature) {
     else normalize_type(result);
 }
 
-void call(long symbol, long system_call) {
-    long signature = 0;
-    if (!system_call) signature = g_signature[symbol] - TY_FUNCTION;
+void call(long symbol, long system_call, long signature) {
+    if (system_call) signature = 0;
+    else signature = signature - TY_FUNCTION;
     call_signature(symbol, system_call, signature);
 }
 
@@ -576,30 +439,13 @@ void save_parameters(long g) {
     long i = 0;
     while (i < argc) {
         long t = plain(l_type[i + 1]);
-        args[i].agg = 0;
-        args[i].memclass = 0;
-        args[i].ncls = 0;
-        args[i].gp[0] = args[i].gp[1] = -1;
-        args[i].xm[0] = args[i].xm[1] = -1;
-        args[i].cls[0] = args[i].cls[1] = CL_NO;
-        long cls = fp_class(t);
-        if (aggregate(t) && cls != 2) {
-            int ac[2];
-            args[i].agg = 1;
-            args[i].fp = 0;
-            args[i].memclass = (int)classify_aggregate(t, ac);
-            args[i].ncls = width(t) <= 8 ? 1 : 2;
-            args[i].cls[0] = ac[0];
-            args[i].cls[1] = ac[1];
-        } else {
-            args[i].fp = cls;
-        }
+        args[i].fp = fp_class(t);
         args[i].align = alignment(plain(l_type[i + 1]));
         args[i].words = arg_words(plain(l_type[i + 1]));
         args[i].bytes = (int)width(t);
         i = i + 1;
     }
-    long hidden = aggregate_hidden_return(return_type);
+    long hidden = aggregate(return_type) && (width(return_type) > 16 || fp_class(return_type) == 7);
     long stack = place_arguments(args, argc, hidden, &va_gp);
     va_save = 0;
     if (signature_variadic[g_signature[g] - TY_FUNCTION]) {
@@ -622,21 +468,17 @@ void save_parameters(long g) {
         long slot = args[i].reg;
         long t = plain(l_type[i + 1]);
         long offset = l_offset[i + 1];
-        if (args[i].agg) {
-            if (slot >= 0) {
-                long e = 0;
-                while (e < args[i].ncls) {
-                    if (args[i].gp[e] >= 0)
-                        abi_mem(0x89, arg_reg(args[i].gp[e]), 8, 0, offset + e * 8);
-                    else if (args[i].xm[e] >= 0)
-                        xmm_mem(args[i].xm[e], TY_DOUBLE, 0, offset + e * 8);
-                    e = e + 1;
-                }
+        if (slot >= 6 && args[i].fp == 12) {
+            xmm128_mem(slot - 6, 0, offset);
+        } else if (slot >= 0 && args[i].fp >= 8) {
+            long j = 0;
+            while (j < args[i].words) {
+                long r = j ? args[i].reg2 : slot;
+                if (r >= 6) xmm_mem(r - 6, width(t) - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE, 0, offset + j * 8);
+                else abi_mem(0x89, arg_reg(r), 8, 0, offset + j * 8);
+                j = j + 1;
             }
-            i = i + 1;
-            continue;
-        }
-        if (slot >= 6) {
+        } else if (slot >= 6) {
             long cls = args[i].fp;
             if (cls == 4) {
                 xmm_mem(slot - 6, TY_DOUBLE, 0, offset);
@@ -683,39 +525,99 @@ void save_parameters(long g) {
 }
 
 void finish_return(void) {
-    if (!compatible_type(plain(result), plain(return_type))) fail("incompatible aggregate return");
+    if (!compatible_type(plain(result), return_type)) fail("incompatible aggregate return");
     rvalue();
     long size = width(return_type);
     if (fp_class(return_type) == 2) ext_load(TY_EXT, 0);
-    else if (aggregate_hidden_return(return_type)) {
+    else if (fp_class(return_type) == 12) {
+        abi_mem(0x8d, 1, 8, 0, return_slot);
+        copy_object(size);
+        byte(15);
+        abi_mem(0x10, 0, 4, 0, return_slot);
+    } else if (fp_class(return_type) >= 8) {
+        abi_mem(0x8d, 1, 8, 0, return_slot);
+        copy_object(size);
+        long cls = fp_class(return_type) - 8;
+        long gp = 0;
+        long fp = 0;
+        long j = 0;
+        while (j < arg_words(return_type)) {
+            if (cls & (1 << j)) {
+                byte(fp_prefix(size - j * 8 <= 4 ? TY_FLOAT : TY_DOUBLE));
+                byte(15);
+                abi_mem(0x10, fp, 4, 0, return_slot + j * 8);
+                fp = fp + 1;
+            } else {
+                abi_mem(0x8b, gp ? 2 : 0, 8, 0, return_slot + j * 8);
+                gp = gp + 1;
+            }
+            j = j + 1;
+        }
+    } else if (size > 16 || fp_class(return_type) == 7) {
         abi_mem(0x8b, 1, 8, 0, return_slot);
         copy_object(size);
+    } else if (direct_return_size(size)) {
+        if (size == 16) bytes(0x08508b48, 4);
+        if (size == 16) load(8, 1);
+        else load(size, 1);
     } else {
         abi_mem(0x8d, 1, 8, 0, return_slot);
         copy_object(size);
-        int cls[2];
-        classify_aggregate(return_type, cls);
-        long ncls = size <= 8 ? 1 : 2;
-        long gp = 0;
-        long sse = 0;
-        long e = 0;
-        while (e < ncls) {
-            if (cls[e] == CL_INTEGER) {
-                abi_mem(0x8b, gp ? 2 : 0, 8, 0, return_slot + e * 8);
-                gp = gp + 1;
-            } else if (cls[e] == CL_SSE) {
-                xmm_load_frame(sse, TY_DOUBLE, return_slot + e * 8);
-                sse = sse + 1;
-            }
-            e = e + 1;
-        }
+        abi_mem(0x8b, 0, 8, 0, return_slot);
+        if (size > 8) abi_mem(0x8b, 2, 8, 0, return_slot + 8);
     }
 }
 
 void va_operand(void) {
     expression(1);
     rvalue();
-    if (result != TY_VA + TY_POINTER) fail("expected va_list");
+    if (result != TY_VA_STATE + TY_POINTER) fail("expected va_list");
+}
+
+/* Check both register banks before consuming either one. */
+void va_mixed(long t) {
+    long mask = fp_class(t) - 8;
+    long nf = (mask & 1) + ((mask >> 1) & 1);
+    long ng = arg_words(t) - nf;
+    long tmp = reserve_frame(TY_LONG, arg_words(t));
+    bytes(0xc18948, 3);
+    long gp_overflow = 0;
+    if (ng) {
+        bytes(0x018b, 2);
+        byte(0x3d);
+        bytes(48 - ng * 8, 4);
+        gp_overflow = jump(0x870f);
+    }
+    bytes(0x04418b, 3);
+    byte(0x3d);
+    bytes(176 - nf * 16, 4);
+    long fp_overflow = jump(0x870f);
+    long j = 0;
+    while (j < arg_words(t)) {
+        long sse = mask & (1 << j);
+        if (sse) bytes(0x04418b, 3);
+        else bytes(0x018b, 2);
+        bytes(0x10410348, 4);
+        bytes(0x108b48, 3);
+        abi_mem(0x89, 2, 8, 0, tmp + j * 8);
+        if (sse) bytes(0x10044183, 4);
+        else bytes(0x080183, 3);
+        j = j + 1;
+    }
+    local_address(tmp);
+    long done = jump(0xe9);
+    if (gp_overflow) patch(gp_overflow, pc);
+    patch(fp_overflow, pc);
+    bytes(0x08418b48, 4);
+    if (alignment(t) > 8) {
+        bytes(0x0fc08348, 4);
+        bytes(0xf0e08348, 4);
+        bytes(0x08418948, 4);
+    }
+    bytes(0x08418148, 4);
+    bytes(arg_words(t) * 8, 4);
+    copy_rax_to_frame(width(t), tmp);
+    patch(done, pc);
 }
 
 /* SysV va_list: gp_offset, fp_offset, overflow_arg_area, reg_save_area. */
@@ -746,7 +648,9 @@ void va_builtin(long op) {
             if (!width(t) || t == TY_VA) fail("invalid va_arg type");
             long size = arg_words(t) * 8;
             long done = 0;
-            if (decimal_type(t)) {
+            if (aggregate(t) && fp_class(t) >= 8 && fp_class(t) != 12) {
+                va_mixed(t);
+            } else if (decimal_type(t) || (aggregate(t) && fp_class(t) == 12)) {
                 bytes(0xc18948, 3);
                 long tmp = reserve_frame(t, 0);
                 bytes(0x04418b, 3);
@@ -808,111 +712,9 @@ void va_builtin(long op) {
                 bytes(size, 4);
                 copy_rax_to_frame(width(t), tmp);
                 if (done) patch(done, pc);
-            } else if (aggregate(t)) {
-                bytes(0xc18948, 3);
-                int cls[2];
-                long mem = classify_aggregate(t, cls);
-                if (fp_class(t) == 2) mem = 1;
-                long words = arg_words(t);
-                long tmp = reserve_frame(TY_LONG, words);
-                if (alignment(t) > 8) {
-                    frame = (frame + 15) & -16;
-                    tmp = -frame;
-                }
-                long reg_done = 0;
-                long ov_gp = 0;
-                long ov_sse = 0;
-                if (!mem) {
-                    long need_gp = 0;
-                    long need_sse = 0;
-                    long ncls = width(t) <= 8 ? 1 : 2;
-                    long e = 0;
-                    while (e < ncls) {
-                        if (cls[e] == CL_INTEGER) need_gp = need_gp + 1;
-                        else if (cls[e] == CL_SSE) need_sse = need_sse + 1;
-                        e = e + 1;
-                    }
-                    if (need_gp) {
-                        bytes(0x018b, 2);
-                        bytes(0xf883, 2);
-                        byte(48 - need_gp * 8);
-                        ov_gp = jump(0x870f);
-                    }
-                    if (need_sse) {
-                        bytes(0x04418b, 3);
-                        byte(0x3d);
-                        bytes(176 - need_sse * 16, 4);
-                        ov_sse = jump(0x870f);
-                    }
-                    /* Both checks must jump to the overflow path. */
-                    long gpslot = 0;
-                    long fpslot = 0;
-                    long rssslot = reserve_frame(TY_LONG, 0);
-                    if (need_gp) {
-                        gpslot = reserve_frame(TY_LONG, 0);
-                        bytes(0x018b, 2);
-                        store_at(8, 1, gpslot);
-                        bytes(0x0183, 2);
-                        byte(need_gp * 8);
-                    }
-                    if (need_sse) {
-                        fpslot = reserve_frame(TY_LONG, 0);
-                        bytes(0x04418b, 3);
-                        store_at(8, 1, fpslot);
-                        bytes(0x044183, 3);
-                        byte(need_sse * 16);
-                    }
-                    bytes(0x10418b48, 4);
-                    store_at(8, 1, rssslot);
-                    long e_gp = 0;
-                    long e_sse = 0;
-                    e = 0;
-                    while (e < ncls) {
-                        if (cls[e] == CL_INTEGER) {
-                            frame_operand(0x8b48, 2, rssslot);
-                            mov_rcx_rax();
-                            frame_operand(0x8b48, 2, gpslot);
-                            if (e_gp) {
-                                bytes(0x0548, 2);
-                                bytes(e_gp * 8, 4);
-                            }
-                            bytes(0xc80148, 3);
-                            copy_rax_to_frame(8, tmp + e * 8);
-                            e_gp = e_gp + 1;
-                        } else if (cls[e] == CL_SSE) {
-                            frame_operand(0x8b48, 2, rssslot);
-                            mov_rcx_rax();
-                            frame_operand(0x8b48, 2, fpslot);
-                            if (e_sse) {
-                                bytes(0x0548, 2);
-                                bytes(e_sse * 16, 4);
-                            }
-                            bytes(0xc80148, 3);
-                            copy_rax_to_frame(8, tmp + e * 8);
-                            e_sse = e_sse + 1;
-                        }
-                        e = e + 1;
-                    }
-                    reg_done = jump(0xe9);
-                }
-                /* Overflow path: RCX still points at the va_list. */
-                long overflow_at = pc;
-                if (ov_gp) patch(ov_gp, overflow_at);
-                if (ov_sse) patch(ov_sse, overflow_at);
-                bytes(0x08418b48, 4);
-                if (alignment(t) > 8) {
-                    bytes(0x0fc08348, 4);
-                    bytes(0xf0e08348, 4);
-                    bytes(0x08418948, 4);
-                }
-                bytes(0x08418148, 4);
-                bytes(words * 8, 4);
-                copy_rax_to_frame(width(t), tmp);
-                if (reg_done) patch(reg_done, pc);
-                local_address(tmp);
             } else {
                 bytes(0xc18948, 3);
-                if (size <= 16 && fp_class(t) != 2) {
+                if (size <= 16 && fp_class(t) != 2 && fp_class(t) != 7) {
                     if (floating(t)) {
                         bytes(0x04418b, 3);
                         byte(0x3d);

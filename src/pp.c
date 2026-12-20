@@ -580,6 +580,9 @@ void scan_expanded(void) {
             if (token != '(') fail("expected '(' after _Pragma");
             scan_expanded();
             if (token != STR) fail("expected a string literal in _Pragma");
+            long body = start;
+            while (body < start + length && source[body] != '"') body = body + 1;
+            check_pragma(body + 1, start + length - 1);
             scan_expanded();
             if (token != ')') fail("expected ')' after _Pragma");
             pragma_depth = pragma_depth - 1;
@@ -683,7 +686,11 @@ long pp_expr(long min, long evaluate) {
             scan_expanded();
         } else if (op == '+' || op == '-' || op == '!' || op == '~') {
             a = pp_expr(13, evaluate);
-            if (op == '-') a = 0ul - a;
+            if (op == '-') {
+                if (evaluate && !pp_unsigned && (unsigned long)a == (1ul << 63))
+                    fail("invalid arithmetic in #if");
+                a = 0ul - a;
+            }
             if (op == '~') a = ~a;
             if (op == '!') {
                 a = !a;
@@ -916,15 +923,9 @@ long predefined_text(void) {
         "#define __DEC128_MAX__ 9.999999999999999999999999999999999E6144DL\n"
         "#define __DEC128_EPSILON__ 1E-33DL\n"
         "#define __DEC128_SUBNORMAL_MIN__ 0.000000000000000000000000000000001E-6143DL\n"
+        "#define __STDC_NO_THREADS__ 1\n"
         "#define __STDC_UTF_8__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
         "#define __STDC_ISO_10646__ 201706L\n"
-        "#define __STDC_IEC_60559_BFP__ 201404L\n"
-        "#define __STDC_IEC_559__ 1\n#define __STDC_IEC_559_COMPLEX__ 1\n"
-        "#define __STDC_IEC_60559_COMPLEX__ 201404L\n"
-        "#define __DECIMAL_DIG__ 21\n"
-        "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
-        "#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__\n"
-        "#define __FLOAT_WORD_ORDER__ __ORDER_LITTLE_ENDIAN__\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     long now = syscall(201, 0, 0, 0);

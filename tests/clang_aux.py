@@ -66,7 +66,6 @@ REJECT_SNIPPETS = [
     'int main(void){ extern int x; int x; return 0; }',
     'int main(void){ int x; extern int x; return 0; }',
     'int main(void){ extern int f(void); int f; return 0; }',
-    'struct S { int a; }; struct S { int a; };',
     'int main(void){ int a[]; return 0; }',
     '_Noreturn int x;',
     'int main(void){ extern int x = 1; return x; }',

@@ -37,18 +37,18 @@ void write_elf(char *path) {
         if (!tls_aligned) tls_aligned = 1;
     }
     long m = 1;
-    while (m <= globals && !named(g_name[m], g_len[m], "main")) m = m + 1;
+    while (m <= globals && (g_static[m] || !named(g_name[m], g_len[m], "main"))) m = m + 1;
     if (m > globals || g_kind[m] != GLOBAL_FUNCTION || !g_defined[m]) fail("missing main definition");
     long signature = g_signature[m] - TY_FUNCTION;
     long arity = signature_arity[signature];
-    long at = signature * MAX_ARGS;
+    long at = signature_base[signature];
     if (g_type[m] != TY_INT || signature_variadic[signature] || (arity != 0 && arity != 2) ||
         (arity == 2 && (signature_args[at] != TY_INT || signature_args[at + 1] != TY_CHAR + 2 * TY_POINTER)))
         fail("main must be int main(void) or int main(int, char **)");
     if (libc_mode) import_stub(0);
     long i = 0;
     while (i < fix_count) {
-        if (fix_kind[i] == 5 || fix_kind[i] == 24) {
+        if (fix_kind[i] == 5) {
             i = i + 1;
             continue;
         }
@@ -216,17 +216,6 @@ void write_elf(char *path) {
     i = 0;
     while (i < fix_count) {
         if (fix_kind[i] == 5) put(code, fix_site[i], fix_symbol[i] + data_bias, 4);
-        if (fix_kind[i] == 24) {
-            long dg = fix_symbol[i];
-            if (!global_value_defined(dg) || g_kind[dg] == GLOBAL_FUNCTION) {
-                say(2, "undefined object: ");
-                write_all(2, source + g_name[dg], g_len[dg]);
-                say(2, "\n");
-                fail("unresolved internal object address");
-            }
-            long target = g_address[dg] >= bss_base ? g_address[dg] : g_address[dg] + data_bias;
-            put(code, fix_site[i], target, 4);
-        }
         if (fix_kind[i] == 26) {
             long dg = fix_symbol[i];
             if (global_value_defined(dg) && g_kind[dg] != GLOBAL_FUNCTION) {

@@ -1,5 +1,4 @@
 /* Machine code and initialized data. The ELF writer resolves internal calls. */
-#include "atom.h"
 char code[1048576];
 char data[1048576];
 long pc;

@@ -43,19 +43,11 @@
 #define TY_DEC128 154
 #define TY_ENUM 155
 #define TY_AGGREGATE 2048
+#define TY_VA_STATE 2049
 #define TY_FUNCTION 4096
 #define TY_ARRAY 8192
 #define TY_QUAL 16384
 #define TY_POINTER 32768
 #define MAX_ARGS 127
-
-struct BinaryIR {
-    int op, lhs, rhs, flags;
-    long left_end, left_start, left_value, right_value;
-};
-
-enum GlobalKind : unsigned char {
-    GLOBAL_OBJECT = 1, GLOBAL_FUNCTION, GLOBAL_ARRAY, GLOBAL_TYPEDEF, GLOBAL_ENUMERATOR
-};
 
 #endif

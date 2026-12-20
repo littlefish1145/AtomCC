@@ -66,7 +66,7 @@ void lower_binary(long op, long lhs, long rhs) {
             if (!stride(rhs - TY_POINTER)) fail("arithmetic on void pointer");
             scale_index(1, stride(rhs - TY_POINTER));
             result = rhs;
-        } else if (compatible_type(lhs, rhs) && op == '-' && stride(lhs - TY_POINTER)) {
+        } else if (op == '-' && related_objects(lhs, rhs) && stride(lhs - TY_POINTER) && stride(rhs - TY_POINTER)) {
             bytes(0xc12948, 3);
             bytes(0xc88948, 3);
             long elem = stride(lhs - TY_POINTER);
@@ -126,6 +126,19 @@ long fold_binary(long op, long a, long b, long type, long *out) {
     long bits = precision(type);
     long shift = op == SHL || op == SHR;
     if (shift && (b < 0 || b >= bits)) return 0;
+    if (!uns && (op == '+' || op == '-' || op == '*')) {
+        unsigned long magnitude_limit = (1ul << (bits - 1)) - 1;
+        long high = magnitude_limit;
+        long low = -high - 1;
+        if (op == '+' && ((b > 0 && a > high - b) || (b < 0 && a < low - b))) return 0;
+        if (op == '-' && ((b < 0 && a > high + b) || (b > 0 && a < low + b))) return 0;
+        if (op == '*') {
+            unsigned long ax = a < 0 ? 0ul - x : x;
+            unsigned long by = b < 0 ? 0ul - y : y;
+            if ((a < 0) != (b < 0)) magnitude_limit = magnitude_limit + 1;
+            if (by && ax > magnitude_limit / by) return 0;
+        }
+    }
     if (uns && bits < 64) {
         x = narrow_bits(type, a);
         if (!shift) y = narrow_bits(type, b);
@@ -151,7 +164,7 @@ long fold_binary(long op, long a, long b, long type, long *out) {
         value = x << y;
     } else {
         /* Add/subtract/multiply use unsigned intermediates. Guard idiv. */
-        if (!uns && (op == '/' || op == '%') && b == -1 && x == (1ul << 63))
+        if (!uns && (op == '/' || op == '%') && b == -1 && x == (~0ul << (bits - 1)))
             return 0;
         if (op == '+') value = x + y;
         else if (op == '-') value = x - y;
@@ -174,7 +187,7 @@ long fold_binary(long op, long a, long b, long type, long *out) {
 }
 
 void ir_record(struct BinaryIR *inst, char *action) {
-    if (!dump_ir) return;
+    if (!dump_ir || auto_pos < 0) return;
     say(1, "bin ");
     long op = inst->op;
     if (op >= EQ && op <= SHR) {
@@ -296,10 +309,12 @@ void binary_ir(struct BinaryIR *inst) {
     if ((lhs >= TY_POINTER || rhs >= TY_POINTER) &&
         (precedence(op) == precedence(EQ) || precedence(op) == precedence('<'))) {
         if (op == EQ || op == NE) {
-            if (!(lhs == TY_NULL || rhs == TY_NULL || ((flags & 1) && !a) ||
+            /* A zero cast to void * can also match a function pointer. */
+            if (!(lhs == TY_NULL || rhs == TY_NULL ||
+                ((flags & 8) && lhs >= TY_POINTER && rhs >= TY_POINTER) || ((flags & 1) && !a) ||
                 ((flags & 2) && !b) || pointer_common(lhs, rhs)))
                 fail("invalid pointer comparison");
-        } else if (!compatible_type(lhs, rhs) || function_type(lhs - TY_POINTER))
+        } else if (!related_objects(lhs, rhs))
             fail("invalid relational pointer comparison");
     }
     long common = integer_type(lhs, rhs);

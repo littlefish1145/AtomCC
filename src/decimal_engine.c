@@ -1,18 +1,12 @@
 /* Shared IEEE 754-2008 BID decimal engine for constants and runtime helpers. */
 
-#include "decimal_core.h"
-
-static int __atom_dec_round_mode;
-int __atom_dec_exceptions;
-
-int __atom_dec_should_round(int sign, int rdigit, int tail, int odd) {
-    int dropped = rdigit != 0 || tail;
-    int mode = __atom_dec_round_mode;
-    if (mode == 1) return sign && dropped;
-    if (mode == 2) return !sign && dropped;
-    if (mode == 3) return 0;
-    return rdigit > 5 || (rdigit == 5 && (tail || odd));
-}
+struct __atom_dec {
+    int sign;
+    int kind; /* 0 finite, 1 infinity, 2 quiet NaN, 3 signaling NaN */
+    int exp;
+    int len;
+    unsigned char d[12200]; /* little-endian decimal digits */
+};
 
 void __atom_dec_muldigits(unsigned char *d, int *plen, unsigned long mul) {
     unsigned long carry = 0;
@@ -330,77 +324,41 @@ void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {
     int qmin = __atom_dec_qmin(k);
     int qmax = __atom_dec_qmax(k);
     __atom_dec_trim(x);
-    int was_nonzero = x->len != 0;
-    int lost = 0;
+    int mode = __atom_dec_round();
+    int outward = mode == 2 - x->sign;
+    int inexact = 0;
     while (x->len > 0) {
-        int drop = 0;
-        if (x->len > p) drop = x->len - p;
-        if (x->exp < qmin && qmin - x->exp > drop) drop = qmin - x->exp;
-        if (!drop) break;
-        if (drop >= x->len) {
-            int rdigit = 0;
-            int tail = sticky;
-            int i;
-            if (drop == x->len) {
-                rdigit = (int)x->d[x->len - 1];
-                i = 0;
-                while (i < x->len - 1) {
-                    if (x->d[i]) tail = 1;
-                    i = i + 1;
-                }
-            }
-            if (rdigit || tail) lost = 1;
-            x->len = 0;
-            x->exp = x->exp + drop;
-            sticky = 0;
-            if (__atom_dec_should_round(x->sign, rdigit, tail, 0)) {
-                x->len = 1;
-                x->d[0] = 1;
-            }
-        } else {
-            int rdigit = (int)x->d[drop - 1];
-            int tail = sticky;
-            int i = 0;
-            while (i < drop - 1) {
-                if (x->d[i]) tail = 1;
-                i = i + 1;
-            }
-            if (rdigit || tail) lost = 1;
-            int odd = (int)x->d[drop] & 1;
-            int up = __atom_dec_should_round(x->sign, rdigit, tail, odd);
-            i = 0;
-            while (i < x->len - drop) {
-                x->d[i] = x->d[i + drop];
-                i = i + 1;
-            }
-            x->len = x->len - drop;
-            x->exp = x->exp + drop;
-            sticky = 0;
-            if (up) {
-                i = 0;
-                while (i < x->len) {
-                    if (x->d[i] < 9) {
-                        x->d[i] = (unsigned char)(x->d[i] + 1);
-                        break;
-                    }
-                    x->d[i] = 0;
-                    i = i + 1;
-                }
-                if (i == x->len) {
-                    x->d[x->len] = 1;
-                    x->len = x->len + 1;
-                }
-            }
+        int drop = x->len - p;
+        if (qmin - x->exp > drop) drop = qmin - x->exp;
+        if (drop <= 0) break;
+        int guard = drop > x->len ? 0 : x->d[drop - 1];
+        int i = 0;
+        while (i < drop - 1 && i < x->len) {
+            if (x->d[i]) sticky = 1;
+            i = i + 1;
         }
+        int odd = drop < x->len && (x->d[drop] & 1);
+        int up = mode ? outward && (guard || sticky) :
+                 guard > 5 || (guard == 5 && (sticky || odd));
+        if (guard || sticky) inexact = 1;
+        sticky = 0;
+        x->exp = x->exp + drop;
+        i = 0;
+        while (i < x->len - drop) {
+            int v = x->d[i + drop] + up;
+            up = v == 10;
+            x->d[i] = up ? 0 : v;
+            i = i + 1;
+        }
+        if (up) x->d[i++] = 1;
+        x->len = i;
     }
-    if (lost) __atom_dec_exceptions |= 0x20;
+    if (inexact) __atom_dec_raise(x->len + x->exp < p + qmin ? 48 : 32);
     if (x->len == 0) {
-        if (was_nonzero && lost) __atom_dec_exceptions |= 0x10;
         if (x->exp < qmin) x->exp = qmin;
         if (x->exp > qmax) x->exp = qmax;
         return;
     }
-    if (x->exp == qmin && x->len < p && lost) __atom_dec_exceptions |= 0x10;
     if (x->exp > qmax) {
         while (x->exp > qmax && x->len < p) {
             int i = x->len - 1;
@@ -413,27 +371,23 @@ void __atom_dec_finish(int k, struct __atom_dec *x, int sticky) {
             x->exp = x->exp - 1;
         }
         if (x->exp > qmax) {
-            __atom_dec_exceptions |= 0x28;
-            int mode = __atom_dec_round_mode;
-            int inf = 1;
-            if (mode == 3) inf = 0;
-            else if (mode == 1) inf = x->sign;
-            else if (mode == 2) inf = !x->sign;
-            if (inf) {
+            __atom_dec_raise(40);
+            if (mode && !outward) {
+                int i = 0;
+                while (i < p) x->d[i++] = 9;
+                x->exp = qmax;
+            } else {
                 x->kind = 1;
                 x->len = 0;
                 x->exp = 0;
-            } else {
-                int i = 0;
-                while (i < p) {
-                    x->d[i] = 9;
-                    i = i + 1;
-                }
-                x->len = p;
-                x->exp = qmax;
             }
         }
     }
+}
+
+int __atom_dec_nan(struct __atom_dec *a, struct __atom_dec *b) {
+    if (a->kind == 3 || b->kind == 3) __atom_dec_raise(1);
+    return a->kind >= 2 || b->kind >= 2;
 }
 
 void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __atom_dec *r) {
@@ -441,14 +395,13 @@ void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     r->kind = 0;
     r->exp = 0;
     r->len = 0;
-    if (a->kind >= 2 || b->kind >= 2) {
-        if (a->kind == 3 || b->kind == 3) __atom_dec_exceptions |= 0x01;
+    if (__atom_dec_nan(a, b)) {
         r->kind = 2;
         return;
     }
     if (a->kind == 1 || b->kind == 1) {
         if (a->kind == 1 && b->kind == 1 && a->sign != b->sign) {
-            __atom_dec_exceptions |= 0x01;
+            __atom_dec_raise(1);
             r->kind = 2;
             return;
         }
@@ -458,7 +411,7 @@ void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     }
     if (a->len == 0 && b->len == 0) {
         r->exp = a->exp < b->exp ? a->exp : b->exp;
-        r->sign = a->sign == b->sign ? a->sign : 0;
+        r->sign = a->sign == b->sign ? a->sign : __atom_dec_round() == 1;
         __atom_dec_finish(k, r, 0);
         return;
     }
@@ -480,23 +433,10 @@ void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     }
     int q = aa.exp < bb.exp ? aa.exp : bb.exp;
     int diff = aa.exp - bb.exp;
-    if (diff > 110 || diff < -110) {
-        if (diff > 0) __atom_dec_copy(r, &aa);
-        else __atom_dec_copy(r, &bb);
-        int p = __atom_dec_prec(k);
-        while (r->len > 0 && r->len < p) {
-            int i = r->len - 1;
-            while (i >= 0) {
-                r->d[i + 1] = r->d[i];
-                i = i - 1;
-            }
-            r->d[0] = 0;
-            r->len = r->len + 1;
-            r->exp = r->exp - 1;
-        }
-        __atom_dec_finish(k, r, 0);
-        return;
-    }
+    /* Keep the smaller term below the guard digit, preserving its sign
+       for directed rounding and borrows across powers of ten. */
+    if (diff > 110) { diff = 110; q = aa.exp - diff; }
+    if (diff < -110) { diff = -110; q = bb.exp + diff; }
     if (diff > 0) {
         int n = aa.len + diff;
         if (n > 170) n = 170;
@@ -545,7 +485,7 @@ void __atom_dec_add(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
             __atom_dec_submag(&bb, &aa, r);
             r->sign = bb.sign;
         }
-        if (r->len == 0) r->sign = 0;
+        if (r->len == 0) r->sign = __atom_dec_round() == 1;
     }
     r->exp = q;
     __atom_dec_finish(k, r, 0);
@@ -568,14 +508,13 @@ void __atom_dec_mul(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     r->kind = 0;
     r->exp = 0;
     r->len = 0;
-    if (a->kind >= 2 || b->kind >= 2) {
-        if (a->kind == 3 || b->kind == 3) __atom_dec_exceptions |= 0x01;
+    if (__atom_dec_nan(a, b)) {
         r->kind = 2;
         return;
     }
     if (a->kind == 1 || b->kind == 1) {
         if ((a->kind == 0 && a->len == 0) || (b->kind == 0 && b->len == 0)) {
-            __atom_dec_exceptions |= 0x01;
+            __atom_dec_raise(1);
             r->kind = 2;
             return;
         }
@@ -596,10 +535,7 @@ void __atom_dec_mul(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
 }
 
 int __atom_dec_cmp(struct __atom_dec *a, struct __atom_dec *b) {
-    if (a->kind >= 2 || b->kind >= 2) {
-        if (a->kind == 3 || b->kind == 3) __atom_dec_exceptions |= 0x01;
-        return 2;
-    }
+    if (__atom_dec_nan(a, b)) return 2;
     if (a->kind == 1 || b->kind == 1) {
         if (a->kind == 1 && b->kind == 1) {
             if (a->sign == b->sign) return 0;
@@ -640,14 +576,13 @@ void __atom_dec_div(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     r->kind = 0;
     r->exp = 0;
     r->len = 0;
-    if (a->kind >= 2 || b->kind >= 2) {
-        if (a->kind == 3 || b->kind == 3) __atom_dec_exceptions |= 0x01;
+    if (__atom_dec_nan(a, b)) {
         r->kind = 2;
         return;
     }
     if (a->kind == 1) {
         if (b->kind == 1) {
-            __atom_dec_exceptions |= 0x01;
+            __atom_dec_raise(1);
             r->kind = 2;
             return;
         }
@@ -661,13 +596,9 @@ void __atom_dec_div(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
     }
     r->sign = a->sign ^ b->sign;
     if (b->len == 0) {
-        if (a->len == 0) {
-            __atom_dec_exceptions |= 0x01;
-            r->kind = 2;
-        } else {
-            __atom_dec_exceptions |= 0x04;
-            r->kind = 1;
-        }
+        __atom_dec_raise(a->len == 0 ? 1 : 4);
+        if (a->len == 0) r->kind = 2;
+        else r->kind = 1;
         return;
     }
     if (a->len == 0) {
@@ -738,10 +669,6 @@ void __atom_dec_div(int k, struct __atom_dec *a, struct __atom_dec *b, struct __
         i = i + 1;
     }
     r->exp = a->exp - b->exp - z;
-    if (qn == 0 && a->len != 0 && b->len != 0) {
-        __atom_dec_exceptions |= 0x30;
-        sticky = 1;
-    }
     __atom_dec_finish(k, r, sticky);
 }
 

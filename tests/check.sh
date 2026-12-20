@@ -24,6 +24,1483 @@ reject() {
     test ! -e "$work/rejected"
 }
 
+echo 'inline int x;' >"$work/broken.c"
+reject 'function specifier requires a function declaration' "$work/broken.c"
+echo '_Noreturn int x;' >"$work/broken.c"
+reject 'function specifier requires a function declaration' "$work/broken.c"
+echo 'inline int f(void) { static int x; return x++; }' >"$work/broken.c"
+reject 'external inline definition uses internal linkage' "$work/broken.c"
+echo 'static const int x=42; inline int f(void) { return x; }' >"$work/broken.c"
+reject 'external inline definition uses internal linkage' "$work/broken.c"
+cat >"$work/inline.c" <<'SRC'
+inline int const_local(void) { static const int x = 21; return x; }
+extern int const_local(void);
+static inline int private_fn(void) { static int x = 20; return x++; }
+inline int public_fn(void) { static int x = 1; return x; }
+extern int public_fn(void);
+int main(void) { return const_local() + private_fn() + public_fn(); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inline.c" -o "$work/inline"
+    status_is 42 "$work/inline"
+done
+
+cat > "$work/conditional.c" <<'SRC'
+int external(void);
+constexpr int a=1 ? 42 : external();
+constexpr int b=0 ? 1/0 : a;
+constexpr unsigned c=1 ? -1 : 1U;
+constexpr double d=0 ? .5 : 42;
+constexpr long double e=1 ? 42 : .5L;
+constexpr _Decimal64 f=1 ? 42 : .5dd;
+static_assert(a==42 && b==42 && c==4294967295U);
+static_assert(d==42 && e==42 && f==42);
+static_assert((-0.0 ? 1 : 2)==2);
+static_assert((0.0 || .5) && (1.0 && .25f));
+static_assert((1 ? (0 ? 3 : 4) : 5)==4);
+static_assert((0 ? external() : 2) + (1 ? 3 : external())==5);
+static_assert(!-0.0f && !0.0 && !!1.0L);
+static_assert((0 ? 3 : 1 ? 4 : 5)==4);
+static_assert((1 ? 42 : 1/0)==42);
+int calls;
+int step(void) { calls++; return 42; }
+int main(void) {
+    int fixed[1 ? 2 : step()] = {40,2};
+    if (fixed[0]+fixed[1]!=42 || calls) return 4;
+    int x=1;
+    if ((x ? step() : 0.5)!=42 || calls!=1) return 1;
+    if ((!x ? step() : 42.0L)!=42 || calls!=1) return 2;
+    if ((x ? -1 : 0U)!=4294967295U) return 3;
+    return x ? d : 0;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/conditional.c" -o "$work/conditional"
+    status_is 42 "$work/conditional"
+done
+echo 'int f(void); constexpr int n = 1 ? f() : 2;' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+echo 'constexpr int n = 0 ? missing : 2;' > "$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'constexpr int n = 0 ? 2 : 1/0;' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
+# Constant arithmetic must respect the result type, including 64-bit ranks.
+for expr in '9223372036854775807L + 1' '(-9223372036854775807L-1) - 1' '9223372036854775807L * 2' '(-9223372036854775807L-1) * -1' '-((_BitInt(9))-256)' '255wb + 1wb' '(-2147483647-1) % -1' '((_BitInt(9))-256) % ((_BitInt(9))-1)'; do
+    printf 'constexpr long x = %s;\n' "$expr" >"$work/broken.c"
+    reject 'expected a supported integer constant expression' "$work/broken.c"
+done
+for expr in '9223372036854775807L + 1' '-(-9223372036854775807L-1)' '9223372036854775807L * 2'; do
+    printf '#if %s\n#endif\n' "$expr" >"$work/broken.c"
+    reject 'invalid arithmetic in #if' "$work/broken.c"
+done
+cat >"$work/constant-bounds.c" <<'SRC'
+constexpr long max = 9223372036854775807L;
+constexpr long min = -max-1;
+static_assert(min * 1 == min);
+static_assert(min / 2 * 2 == min);
+static_assert(max + min == -1);
+static_assert(-(-2147483649L) == 2147483649L);
+static_assert(18446744073709551615UL + 1 == 0);
+static_assert(0 && (max + 1) || 1);
+static_assert(1 || (max * 2));
+#if 0 && (9223372036854775807L + 1)
+#error skipped overflow
+#endif
+int main(void) { return 42; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/constant-bounds.c" -o "$work/constant-bounds"
+    status_is 42 "$work/constant-bounds"
+done
+
+# Typedef names and enumeration constants have no linkage.
+cat >"$work/types-left.c" <<'SRC'
+typedef int Local;
+enum Left { TOKEN = 20 };
+Local left_type(void) { return TOKEN; }
+SRC
+cat >"$work/types-right.c" <<'SRC'
+typedef long Local;
+enum Right { TOKEN = 22 };
+int left_type(void);
+int main(void) { return left_type() + TOKEN + (sizeof(Local) != 8); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/types-left.c" "$work/types-right.c" -o "$work/types"
+    status_is 42 "$work/types"
+done
+echo 'int main(void) { return TOKEN; }' >"$work/type-leak.c"
+reject 'undeclared object' "$work/types-left.c" "$work/type-leak.c"
+echo 'Local x; int main(void) { return 0; }' >"$work/type-leak.c"
+reject 'expected a supported type' "$work/types-left.c" "$work/type-leak.c"
+
+# C23 allows compatible definitions of a named type in the same scope.
+cat > "$work/repeated-tags.c" <<'SRC'
+struct Node { struct Node *next; int x; };
+typedef struct Node Node;
+struct Node { struct Node *next; int x; };
+union Box { long l; int i; };
+union Box { long l; int i; };
+enum E { A=20, B=A+2 };
+enum E { B=22, A=20 };
+enum F : unsigned char { C=42 };
+enum F : unsigned char { C=42 };
+int get(Node a) {
+ typedef int Value;
+ typedef int Value;
+ typedef int (*Callback)(Value);
+ typedef int (*Callback)(int);
+ struct Node { struct Node *next; int x; };
+ struct Node b = a;
+ Node *p = &b;
+ enum E {A=20,B=22};
+ enum E {B=22,A=20};
+ return (a.x ? *p : b).x + B;
+}
+int main(void) { Node a = {0,A}; return get(a); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/repeated-tags.c" -o "$work/repeated-tags"
+    status_is 42 "$work/repeated-tags"
+done
+for source in \
+    'struct T { int x; }; struct T { int y; };' \
+    'struct T { int x; }; struct T { const int x; };' \
+    'struct T { int a[2]; }; struct T { int a[3]; };' \
+    'struct T { unsigned x:2; }; struct T { unsigned x:3; };' \
+    'struct T { int x; long y; }; struct T { alignas(8) int x; long y; };' \
+    'struct T { struct T *p; int x; }; struct T { struct T *p; long x; };' \
+    'union T { int x; long y; }; union T { long y; int x; };'
+do
+    echo "$source" > "$work/broken.c"
+    reject 'incompatible struct or union redefinition' "$work/broken.c"
+done
+echo 'enum E { A=1, B=2 }; enum E { A=1, B=3 };' > "$work/broken.c"
+reject 'duplicate enum definition' "$work/broken.c"
+echo 'enum E { A=1, B=1 }; enum E { A=1, A=1 };' > "$work/broken.c"
+reject 'duplicate enumerator name' "$work/broken.c"
+echo 'int main(void){ struct {int x;} a; struct {int x;} b; a=b; }' > "$work/broken.c"
+reject 'incompatible aggregate assignment' "$work/broken.c"
+
+echo 'typedef int Row[]; typedef int Row[3];' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+echo 'typedef enum E : unsigned { A } E; typedef unsigned E;' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+echo 'int f(int n){typedef int V[n]; typedef V V; return 0;}' > "$work/broken.c"
+reject 'conflicting typedef declaration' "$work/broken.c"
+
+cat >"$work/tag-left.c" <<'SRC'
+struct Node { struct Node *next; int value; };
+struct Local { int value; };
+enum LocalCode { CODE = 20 };
+struct Node transfer(struct Node x) { return x; }
+int left_layout(void) { return sizeof(struct Local) + CODE; }
+SRC
+cat >"$work/tag-right.c" <<'SRC'
+struct Node { struct Node *next; int value; };
+struct Local { long values[2]; };
+enum LocalCode { CODE = 18 };
+struct Node transfer(struct Node);
+int left_layout(void);
+int main(void) {
+    struct Node n = {nullptr, CODE};
+    return transfer(n).value + left_layout() + (sizeof(struct Local) != 16);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/tag-left.c" "$work/tag-right.c" -o "$work/tags"
+    status_is 42 "$work/tags"
+    "$compiler" "$mode" "$work/tag-right.c" "$work/tag-left.c" -o "$work/tags"
+    status_is 42 "$work/tags"
+done
+echo 'struct Private { int x; }; int left(void){return 1;}' >"$work/tag-hidden.c"
+echo 'struct Private x; int main(void){return 0;}' >"$work/tag-use.c"
+reject 'invalid global declaration' "$work/tag-hidden.c" "$work/tag-use.c"
+echo 'struct Node { struct Node *next; long value; }; struct Node transfer(struct Node); int main(void){return 0;}' >"$work/tag-use.c"
+reject 'conflicting global type' "$work/tag-left.c" "$work/tag-use.c"
+
+cat >"$work/compatible-left.c" <<'SRC'
+enum Choice : unsigned int { A = 20, B = 22 };
+union Payload { int number; long wide; };
+enum Choice pick(enum Choice x) { return x; }
+union Payload echo_union(union Payload x) { return x; }
+SRC
+cat >"$work/compatible-right.c" <<'SRC'
+enum Choice : unsigned int { B = 22, A = 20 };
+union Payload { long wide; int number; };
+enum Choice pick(enum Choice);
+union Payload echo_union(union Payload);
+int main(void) {
+    union Payload x = {.wide = 22};
+    return pick(A) + echo_union(x).wide;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/compatible-left.c" "$work/compatible-right.c" -o "$work/compatible"
+    status_is 42 "$work/compatible"
+    "$compiler" "$mode" "$work/compatible-right.c" "$work/compatible-left.c" -o "$work/compatible"
+    status_is 42 "$work/compatible"
+done
+echo 'enum Choice : unsigned int { A=20, B=23 }; enum Choice pick(enum Choice); int main(void){return 0;}' >"$work/type-conflict.c"
+reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.c"
+echo 'union Payload { long wide; char number; }; union Payload echo_union(union Payload); int main(void){return 0;}' >"$work/type-conflict.c"
+reject 'conflicting global type' "$work/compatible-left.c" "$work/type-conflict.c"
+
+cat >"$work/visible-left.c" <<'SRC'
+int shared_value = 40;
+int shared_function(void) { return 2; }
+SRC
+echo 'int main(void){return shared_value;}' >"$work/visible-use.c"
+reject 'undeclared object' "$work/visible-left.c" "$work/visible-use.c"
+echo 'int main(void){return shared_function();}' >"$work/visible-use.c"
+reject 'undeclared object' "$work/visible-left.c" "$work/visible-use.c"
+cat >"$work/visible-use.c" <<'SRC'
+extern int shared_value;
+int shared_function(void);
+int main(void) { return shared_value + shared_function(); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/visible-left.c" "$work/visible-use.c" -o "$work/visible"
+    status_is 42 "$work/visible"
+    "$compiler" "$mode" "$work/visible-use.c" "$work/visible-left.c" -o "$work/visible"
+    status_is 42 "$work/visible"
+done
+
+echo 'int f(void){extern int x; return 0;} int main(void){return x;}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){{extern int x;} return x;}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){{int hidden(void);} return hidden();}' >"$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'int main(void){int x; extern int x; return 0;}' >"$work/broken.c"
+reject 'conflicting block-scope extern declaration' "$work/broken.c"
+cat >"$work/block-extern.c" <<'SRC'
+int total(void) {
+    extern int value;
+    extern int value;
+    int add(int);
+    int add(int);
+    return add(value);
+}
+int value = 20;
+int add(int n) { return n + 2; }
+int main(void) {
+    int value = 20;
+    int result = value;
+    {
+        extern int value;
+        extern int value;
+        result += value;
+    }
+    return result + (total() == 22 ? 2 : 0);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/block-extern.c" -o "$work/block-extern"
+    status_is 42 "$work/block-extern"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/block-extern.c" -o "$work/block-reference"
+    status_is 42 "$work/block-reference"
+fi
+
+# Exercise the minimum 127 parameters, including the variadic declarator encoding.
+awk 'BEGIN {
+    for (v=0; v<2; v++) {
+        printf "%s %s(", (v ? "double" : "long"), (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%s p%d", (i>1 ? "," : ""), (v ? "double" : "long"), i;
+        printf "%s) { return p1+p7+p127; }\n", (v ? ",..." : "");
+    }
+}' >"$work/arity-lib.c"
+awk 'BEGIN {
+    for (v=0; v<2; v++) {
+        printf "%s %s(", (v ? "double" : "long"), (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%s", (i>1 ? "," : ""), (v ? "double" : "long");
+        printf "%s);\n", (v ? ",..." : "");
+    }
+    print "int main(void) {";
+    for (v=0;v<2;v++) {
+        printf "if (%s(", (v ? "many_fp" : "many");
+        for (i=1;i<=127;i++) printf "%s%d", (i>1 ? "," : ""), (i==1 ? 10 : i==7 ? 12 : i==127 ? 20 : 0);
+        printf ") != 42) return %d;\n",v+1;
+    }
+    print "return 42; }";
+}' >"$work/arity-main.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/arity-lib.c" "$work/arity-main.c" -o "$work/arity"
+    status_is 42 "$work/arity"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/arity-lib.c" -o "$work/arity-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/arity-main.c" "$work/arity-lib.o" -o "$work/arity"
+    status_is 42 "$work/arity"
+    "$compiler" -c "$work/arity-main.c" -o "$work/arity-main.o"
+    "${REFERENCE_CC:-cc}" "$work/arity-lib.c" "$work/arity-main.o" -o "$work/arity"
+    status_is 42 "$work/arity"
+fi
+
+awk 'BEGIN {
+    printf "int oversized(";
+    for(i=1;i<=128;i++) printf "%sint p%d",(i>1 ? "," : ""),i;
+    print ");";
+}' >"$work/broken.c"
+reject 'invalid parameter list' "$work/broken.c"
+awk 'BEGIN {
+    printf "int many(...); int main(void) { return many(";
+    for(i=1;i<=128;i++) printf "%s0",(i>1 ? "," : "");
+    print "); }";
+}' >"$work/broken.c"
+reject 'too many arguments' "$work/broken.c"
+
+echo 'int sizes[3] = {40,2,0};' >"$work/bounds-left.c"
+echo 'extern int sizes[]; int main(void){return sizeof sizes;}' >"$work/bounds-right.c"
+reject 'sizeof requires a complete object type' "$work/bounds-left.c" "$work/bounds-right.c"
+echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
+    status_is 42 "$work/bounds"
+done
+cat >"$work/block-bounds.c" <<'SRC'
+extern int sizes[];
+int test(void) {
+    { extern int sizes[3]; if(sizeof sizes != 12) return 1; }
+    return sizes[0]+sizes[1];
+}
+int sizes[3] = {40,2,0};
+int main(void) { return test(); }
+SRC
+"$compiler" "$work/block-bounds.c" -o "$work/bounds"
+status_is 42 "$work/bounds"
+echo 'extern int sizes[]; int f(void){{extern int sizes[3];} return sizeof sizes;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'extern int sizes[3]; int main(void){{extern int sizes[]; return sizeof sizes + 30;}}' >"$work/bounds-right.c"
+"$compiler" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"
+status_is 42 "$work/bounds"
+
+echo 'int a[3]; int (*p)[3] = &a;' >"$work/view-left.c"
+echo 'extern int (*p)[]; int main(void){return sizeof *p;}' >"$work/view-right.c"
+reject 'sizeof requires a complete object type' "$work/view-left.c" "$work/view-right.c"
+echo 'extern int (*p)[]; int f(void){{extern int (*p)[3];} return sizeof *p;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+cat >"$work/view-right.c" <<'SRC'
+extern int (*p)[];
+int main(void) {
+    extern int (*p)[3];
+    extern int (*p)[];
+    return sizeof *p + 30;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/view-left.c" "$work/view-right.c" -o "$work/view"
+    status_is 42 "$work/view"
+done
+cat >"$work/view-file.c" <<'SRC'
+extern int (*p)[];
+extern int (*p)[3];
+extern int (*p)[];
+int a[3];
+int (*p)[3] = &a;
+int main(void) { return sizeof *p + 30; }
+SRC
+"$compiler" "$work/view-file.c" -o "$work/view"
+status_is 42 "$work/view"
+cat >"$work/view-function.c" <<'SRC'
+int identity(int);
+int main(void) { int identity(int); int identity(int); return identity(42); }
+int identity(int x) { return x; }
+SRC
+"$compiler" "$work/view-function.c" -o "$work/view"
+status_is 42 "$work/view"
+
+cat >"$work/fnview-left.c" <<'SRC'
+int data[3] = {40, 2};
+int (*rows(void))[3] { return &data; }
+SRC
+echo 'int (*rows(void))[]; int main(void){return sizeof *rows();}' >"$work/fnview-right.c"
+reject 'sizeof requires a complete object type' "$work/fnview-left.c" "$work/fnview-right.c"
+echo 'int (*rows(void))[]; int f(void){{int (*rows(void))[3];} return sizeof *rows();}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+cat >"$work/fnview-right.c" <<'SRC'
+int (*rows(void))[];
+int main(void) {
+    int (*rows(void))[3];
+    int (*rows(void))[];
+    typeof(rows) *fn = &rows;
+    if (sizeof *fn() != 12 || sizeof *rows() != 12) return 1;
+    return (*rows())[0] + (*fn())[1];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/fnview-left.c" "$work/fnview-right.c" -o "$work/fnview"
+    status_is 42 "$work/fnview"
+done
+cat >"$work/fnview-file.c" <<'SRC'
+int (*rows(void))[];
+int (*rows(void))[3];
+int (*rows(void))[];
+int data[3];
+int (*rows(void))[3] { return &data; }
+int main(void) { return sizeof *rows() + 30; }
+SRC
+"$compiler" "$work/fnview-file.c" -o "$work/fnview"
+status_is 42 "$work/fnview"
+
+echo 'inline int step(int n) { return n + 1; }' >"$work/inlink.h"
+cat >"$work/inlink-left.c" <<'SRC'
+#include "inlink.h"
+int left(void) { return step(20); }
+SRC
+cat >"$work/inlink-right.c" <<'SRC'
+#include "inlink.h"
+int left(void);
+int main(void) { return left() + step(20); }
+SRC
+cat >"$work/inlink-definition.c" <<'SRC'
+#include "inlink.h"
+extern int step(int);
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inlink-left.c" "$work/inlink-right.c" "$work/inlink-definition.c" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+    "$compiler" "$mode" "$work/inlink-definition.c" "$work/inlink-left.c" "$work/inlink-right.c" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+done
+"$compiler" -c "$work/inlink-left.c" -o "$work/inlink-left.o"
+if command -v nm >/dev/null; then
+    nm "$work/inlink-left.o" | grep -E ' U step$' >/dev/null
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/inlink-right.c" "$work/inlink-definition.c" "$work/inlink-left.o" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+    "$compiler" -c "$work/inlink-definition.c" -o "$work/inlink-definition.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/inlink-left.c" "$work/inlink-right.c" "$work/inlink-definition.o" -o "$work/inlink"
+    status_is 42 "$work/inlink"
+fi
+reject 'undefined function: step' "$work/inlink-left.c" "$work/inlink-right.c"
+echo 'int step(int n){return n;} int main(void){return step(42);}' >"$work/inlink-duplicate.c"
+reject 'duplicate external function definition' "$work/inlink-definition.c" "$work/inlink-duplicate.c"
+echo 'extern inline int explicit_inline(int n){return n;} int main(void){return explicit_inline(42);}' >"$work/inlink-explicit.c"
+"$compiler" "$work/inlink-explicit.c" -o "$work/inlink"
+status_is 42 "$work/inlink"
+
+cat >"$work/va-array.c" <<'SRC'
+#include <stdarg.h>
+static_assert(sizeof(va_list)==24 && _Alignof(va_list)==8);
+long take_pointer(va_list *p) { return va_arg(*p,long); }
+long take_parameter(va_list ap) { return va_arg(ap,long); }
+long inspect(int n, ...) {
+    va_list ap, cp;
+    va_start(ap,n);
+    va_copy(cp,ap);
+    cp[0] = ap[0];
+    if (sizeof ap != 24 || sizeof &ap != 8) return 1;
+    if (!_Generic(&ap, va_list *:1, default:0)) return 2;
+    if (_Generic(ap, va_list:1, default:0)) return 3;
+    long sum = take_pointer(&ap);
+    sum += take_parameter(ap);
+    if (take_parameter(cp) != 20) return 4;
+    va_end(cp);
+    va_end(ap);
+    return sum;
+}
+int main(void) { return inspect(2,20L,22L); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/va-array.c" -o "$work/va-array"
+    status_is 42 "$work/va-array"
+done
+echo '#include <stdarg.h>
+void f(void){va_list a,b; a=b;}' >"$work/broken.c"
+reject 'assignment requires a modifiable lvalue' "$work/broken.c"
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/va-array.c" -o "$work/va-reference"
+    status_is 42 "$work/va-reference"
+fi
+
+cat >"$work/mix-lib.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+struct Mix bump(struct Mix x) { x.x+=1; x.y+=2; return x; }
+struct Reverse back(struct Reverse x) { x.x+=1; return x; }
+struct Pair floats(struct Pair x) { x.c+=3; return x; }
+double exhausted(long a,long b,long c,long d,long e,long f,struct Mix x,double next) { return x.x+x.y+next+a+f; }
+double exhausted_fp(double a,double b,double c,double d,double e,double f,double g,double h,struct Mix x,long next) { return x.x+x.y+next+a+h; }
+SRC
+cat >"$work/mix-main.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+struct Mix bump(struct Mix);
+struct Reverse back(struct Reverse);
+struct Pair floats(struct Pair);
+double exhausted(long,long,long,long,long,long,struct Mix,double);
+double exhausted_fp(double,double,double,double,double,double,double,double,struct Mix,long);
+int main(void) {
+    struct Mix x={20,20}; x=bump(x);
+    if(x.x!=21 || x.y!=22) return 1;
+    struct Reverse r={1,2}; r=back(r); if(r.x!=3 || r.y!=1)return 2;
+    struct Pair p={1,2,3}; p=floats(p); if(p.a!=1||p.b!=2||p.c!=6)return 3;
+    if(exhausted(1,2,3,4,5,6,x,2)!=52)return 4;
+    if(exhausted_fp(1,2,3,4,5,6,7,8,x,2)!=54)return 5;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/mix-lib.c" "$work/mix-main.c" -o "$work/mix"
+    status_is 42 "$work/mix"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/mix-lib.c" -o "$work/mix-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/mix-main.c" "$work/mix-lib.o" -o "$work/mix"
+    status_is 42 "$work/mix"
+    "$compiler" -c "$work/mix-main.c" -o "$work/mix-main.o"
+    "${REFERENCE_CC:-cc}" "$work/mix-lib.c" "$work/mix-main.o" -o "$work/mix"
+    status_is 42 "$work/mix"
+fi
+
+cat >"$work/vamix-lib.c" <<'SRC'
+#include <stdarg.h>
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+long probe(int mode, ...) {
+    va_list ap; va_start(ap,mode);
+    int i=0;
+    if(mode==1) { while(i<5) { (void)va_arg(ap,long); i++; } }
+    if(mode==2) { while(i<8) { (void)va_arg(ap,double); i++; } }
+    struct Mix m=va_arg(ap,struct Mix);
+    long tail;
+    if(mode==2) tail=va_arg(ap,long);
+    else tail=(long)va_arg(ap,double);
+    va_end(ap);
+    return (long)m.x+m.y+tail;
+}
+long pair_probe(int unused,...) {
+    va_list ap;va_start(ap,unused);
+    struct Pair p=va_arg(ap,struct Pair);
+    struct Reverse r=va_arg(ap,struct Reverse);
+    va_end(ap);
+    return (long)(p.a+p.b+p.c+r.x)+r.y;
+}
+SRC
+cat >"$work/vamix-main.c" <<'SRC'
+struct Mix { double x; int y; };
+struct Reverse { int y; double x; };
+struct Pair { float a,b,c; };
+long probe(int,...);
+long pair_probe(int,...);
+int main(void) {
+    struct Mix m={20,20};
+    if(probe(0,m,2.0)!=42) return 1;
+    if(probe(1,1L,2L,3L,4L,5L,m,2.0)!=42) return 2;
+    if(probe(2,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,m,2L)!=42) return 3;
+    struct Pair p={1,2,3};
+    struct Reverse r={30,6};
+    if(pair_probe(0,p,r)!=42)return 4;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/vamix-lib.c" "$work/vamix-main.c" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/vamix-lib.c" -o "$work/vamix-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/vamix-main.c" "$work/vamix-lib.o" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+    "$compiler" -c "$work/vamix-main.c" -o "$work/vamix-main.o"
+    "${REFERENCE_CC:-cc}" "$work/vamix-lib.c" "$work/vamix-main.o" -o "$work/vamix"
+    status_is 42 "$work/vamix"
+fi
+
+cat >"$work/x87agg-lib.c" <<'SRC'
+#include <stdarg.h>
+union Memory { long double real; long integer; };
+union Extended { long double a,b; };
+struct Zero { float x; int :0; };
+union Memory memory_step(union Memory v) { v.real+=1; return v; }
+union Extended extended_step(union Extended v) { v.a+=1; return v; }
+struct Zero zero_step(struct Zero v) { v.x+=1; return v; }
+long read_memory(int n,...) {
+    va_list ap; va_start(ap,n);
+    union Memory v=va_arg(ap,union Memory);
+    long tail=va_arg(ap,long);va_end(ap);
+    return (long)v.real+tail;
+}
+SRC
+cat >"$work/x87agg-main.c" <<'SRC'
+union Memory { long double real; long integer; };
+union Extended { long double a,b; };
+struct Zero { float x; int :0; };
+union Memory memory_step(union Memory);
+union Extended extended_step(union Extended);
+struct Zero zero_step(struct Zero);
+long read_memory(int,...);
+int main(void) {
+    union Memory v={.real=40}; v=memory_step(v);
+    if(v.real!=41)return 1;
+    if(read_memory(1,v,1L)!=42)return 2;
+    union Extended x={.a=41};x=extended_step(x);
+    if(x.a!=42)return 3;
+    struct Zero z={41};z=zero_step(z);
+    if(z.x!=42)return 4;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/x87agg-lib.c" "$work/x87agg-main.c" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/x87agg-lib.c" -o "$work/x87agg-lib.o"
+    "${REFERENCE_CC:-cc}" "$work/x87agg-main.c" "$work/x87agg-lib.o" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+    "$compiler" -c "$work/x87agg-main.c" -o "$work/x87agg-main.o"
+    "${REFERENCE_CC:-cc}" "$work/x87agg-lib.c" "$work/x87agg-main.o" -o "$work/x87agg"
+    status_is 42 "$work/x87agg"
+fi
+
+cat >"$work/sseup-lib.c" <<'SRC'
+#include <stdarg.h>
+struct Wide { _Decimal128 x; };
+union Overlap { _Decimal128 x; long integer; };
+union Two { _Decimal128 x; double parts[2]; };
+struct Wide wide_step(struct Wide v) { v.x+=1.0DL; return v; }
+union Overlap overlap_step(union Overlap v) { v.x+=1.0DL; return v; }
+union Two two_step(union Two v) { v.x+=1.0DL; return v; }
+int take_wide(int mode,...) {
+    va_list ap;va_start(ap,mode);
+    int i=0;
+    if(mode) while(i++<8) (void)va_arg(ap,double);
+    struct Wide v=va_arg(ap,struct Wide);
+    int tail=va_arg(ap,int);va_end(ap);
+    return (int)v.x+tail;
+}
+SRC
+cat >"$work/sseup-main.c" <<'SRC'
+struct Wide { _Decimal128 x; };
+union Overlap { _Decimal128 x; long integer; };
+union Two { _Decimal128 x; double parts[2]; };
+struct Wide wide_step(struct Wide);
+union Overlap overlap_step(union Overlap);
+union Two two_step(union Two);
+int take_wide(int,...);
+int main(void) {
+    struct Wide v={40.0DL}; v=wide_step(v); if(v.x!=41.0DL)return 1;
+    union Overlap u={.x=41.0DL};u=overlap_step(u);if(u.x!=42.0DL)return 2;
+    union Two t={.x=41.0DL};t=two_step(t);if(t.x!=42.0DL)return 3;
+    if(take_wide(0,v,1)!=42)return 4;
+    if(take_wide(1,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,v,1)!=42)return 5;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/sseup-lib.c" "$work/sseup-main.c" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/sseup-lib.c" -o "$work/sseup-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/sseup-main.c" "$work/sseup-lib.o" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+    "$compiler" -c "$work/sseup-main.c" -o "$work/sseup-main.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/sseup-lib.c" "$work/sseup-main.o" -o "$work/sseup"
+    status_is 42 "$work/sseup"
+fi
+
+cat >"$work/nfc.c" <<'SRC'
+int café = 20;
+#define 变量 22
+int main(void) {
+    int q́ = 变量;
+    return caf\u00E9 + q\u0301;
+}
+SRC
+"$compiler" "$work/nfc.c" -o "$work/nfc"
+status_is 42 "$work/nfc"
+for name in 'e\u0301' '\u0301name' '\u0661name' 'a\u200B'; do
+    printf 'int %s;\n' "$name" >"$work/broken.c"
+    if [ "$name" = 'e\u0301' ]; then
+        reject 'identifier is not in Unicode NFC' "$work/broken.c"
+    else
+        reject 'invalid Unicode identifier character' "$work/broken.c"
+    fi
+done
+
+cat >"$work/rounding.c" <<'SRC'
+#include <fenv.h>
+int main(void) {
+    volatile float f=1.0f, fh=0x1p-24f;
+    volatile double d=1.0, dh=0x1p-53;
+    volatile long double x=1.0L, xh=0x1p-64L;
+    int modes[4]={FE_TONEAREST,FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO};
+    int i=0;
+    while(i<4) {
+        int mode=modes[i++];
+        if(fesetround(mode) || fegetround()!=mode)return 1;
+        float fs=f+fh, fn=-f-fh;
+        double ds=d+dh, dn=-d-dh;
+        long double xs=x+xh, xn=-x-xh;
+        if(mode==FE_UPWARD) {
+            if(fs!=0x1.000002p0f || ds!=0x1.0000000000001p0 || xs!=0x1.0000000000000002p0L)return 2;
+        } else if(fs!=1.0f || ds!=1.0 || xs!=1.0L)return 3;
+        if(mode==FE_DOWNWARD) {
+            if(fn!=-0x1.000002p0f || dn!=-0x1.0000000000001p0 || xn!=-0x1.0000000000000002p0L)return 4;
+        } else if(fn!=-1.0f || dn!=-1.0 || xn!=-1.0L)return 5;
+        volatile long double negative=-1.75L;
+        if((int)negative!=-1 || fegetround()!=mode)return 6;
+        if(fesetround(123)==0 || fegetround()!=mode)return 7;
+    }
+    if(fesetround(FE_TONEAREST)!=0)return 8;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/rounding.c" -o "$work/rounding"
+    status_is 42 "$work/rounding"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x -frounding-math "$work/rounding.c" -lm -o "$work/rounding-reference"
+    status_is 42 "$work/rounding-reference"
+fi
+
+cat >"$work/environment.c" <<'SRC'
+#include <fenv.h>
+static_assert(sizeof(fenv_t)==32);
+int main(void) {
+    fenv_t original, raised, held, current;
+    if(fegetenv(&original))return 1;
+    if(fesetround(FE_UPWARD) || fegetenv(&raised))return 2;
+    if(fesetround(FE_DOWNWARD) || fesetenv(&raised) || fegetround()!=FE_UPWARD)return 3;
+    if(feholdexcept(&held) || fegetround()!=FE_UPWARD)return 4;
+    if(fesetround(FE_TOWARDZERO) || fesetenv(&held) || fegetround()!=FE_UPWARD)return 5;
+    if(fesetenv(FE_DFL_ENV) || fegetround()!=FE_TONEAREST)return 6;
+    if(fegetenv(&current) || fesetenv(&original))return 7;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/environment.c" -o "$work/environment"
+    status_is 42 "$work/environment"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/environment.c" -lm -o "$work/environment-reference"
+    status_is 42 "$work/environment-reference"
+fi
+echo '#include <fenv.h>
+int main(void){const fenv_t e={};return fegetenv(&e);}' >"$work/broken.c"
+reject 'floating environment destination is const' "$work/broken.c"
+echo '#include <fenv.h>
+int main(void){int e;return fesetenv(&e);}' >"$work/broken.c"
+reject 'expected a pointer to fenv_t' "$work/broken.c"
+
+cat > "$work/flags.c" <<'SRC'
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+int main(void) {
+    fenv_t env;
+    femode_t mode;
+    fexcept_t flags;
+    int all=FE_ALL_EXCEPT;
+    if (fesetenv(FE_DFL_ENV) || fetestexcept(all)) return 1;
+    if (feraiseexcept(FE_DIVBYZERO|FE_INEXACT)) return 2;
+    if (fetestexcept(all)!=(FE_DIVBYZERO|FE_INEXACT)) return 3;
+    if (fegetexceptflag(&flags,all)||fetestexceptflag(&flags,FE_INEXACT)!=FE_INEXACT) return 4;
+    if (feclearexcept(FE_INEXACT)||fetestexcept(all)!=FE_DIVBYZERO) return 5;
+    if (fesetexcept(FE_INVALID)||fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO)) return 6;
+    if (fesetexceptflag(&flags,FE_INVALID|FE_INEXACT)||fetestexcept(all)!=(FE_DIVBYZERO|FE_INEXACT)) return 7;
+    if (feholdexcept(&env)||fetestexcept(all)) return 8;
+    volatile double d=0, one=1;
+    volatile long double x=0, y=1;
+    volatile double a=d/d;
+    volatile long double b=y/x;
+    if (fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO)) return 9;
+    if (feupdateenv(&env)||fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO|FE_INEXACT)) return 10;
+    if (fesetround(FE_UPWARD)||fegetmode(&mode)||fesetmode(FE_DFL_MODE)||fegetround()!=FE_TONEAREST) return 11;
+    if (fetestexcept(all)!=(FE_INVALID|FE_DIVBYZERO|FE_INEXACT)) return 12;
+    if (feclearexcept(all)||fesetmode(&mode)||fegetround()!=FE_UPWARD||fetestexcept(all)) return 13;
+    a=one/d;
+    if (fetestexcept(all)!=FE_DIVBYZERO) return 14;
+    if (feupdateenv(FE_DFL_ENV)||fegetround()!=FE_TONEAREST||fetestexcept(all)!=FE_DIVBYZERO) return 15;
+    if (feclearexcept(all)) return 16;
+    volatile double high=0x1.fffffffffffffp1023, low=0x1p-1022;
+    a=high*high;
+    b=low*low;
+    if (fetestexcept(all)!=(FE_OVERFLOW|FE_UNDERFLOW|FE_INEXACT)) return 17;
+    return 42;
+}
+SRC
+cat > "$work/fmatrix.c" <<'SRC'
+#include <fenv.h>
+int main(void) {
+ int all=FE_ALL_EXCEPT;
+ fexcept_t f;
+ for(int a=0;a<=all;a++) if(!(a&~all)) {
+    if(feclearexcept(all)||fesetexcept(a)||fegetexceptflag(&f,all))return 1;
+    for(int b=0;b<=all;b++) if(!(b&~all)) {
+        if(feclearexcept(all)||feraiseexcept(b)||fetestexcept(all)!=b)return 2;
+        if(fetestexceptflag(&f,b)!=(a&b))return 3;
+        if(fesetexceptflag(&f,b)||fetestexcept(all)!=(a&b))return 4;
+        if(fesetexcept(a)||feclearexcept(b)||fetestexcept(all)!=(a&~b))return 5;
+    }
+ }
+ return 42;
+}
+SRC
+cat > "$work/finterop.c" <<'SRC'
+#include <fenv.h>
+int atom_check(fenv_t *e,femode_t *m,fexcept_t *f){
+ if(fesetenv(e)||fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 1;
+ if(fesetmode(m)||fegetround()!=FE_UPWARD)return 2;
+ if(fesetexceptflag(f,FE_ALL_EXCEPT)||fetestexcept(FE_ALL_EXCEPT)!=FE_INVALID)return 3;
+ if(feraiseexcept(FE_INEXACT)||fegetenv(e)||fegetexceptflag(f,FE_ALL_EXCEPT))return 4;
+ return fesetround(FE_DOWNWARD)||fegetmode(m);
+}
+SRC
+cat > "$work/fdriver.c" <<'SRC'
+#define _GNU_SOURCE
+#include <fenv.h>
+int atom_check(fenv_t *,femode_t *,fexcept_t *);
+int main(void) {
+ fenv_t e;femode_t m;fexcept_t f;
+ if(feraiseexcept(FE_DIVBYZERO)||fegetenv(&e)||fesetround(FE_UPWARD)||fegetmode(&m))return 1;
+ if(feraiseexcept(FE_INVALID)||fegetexceptflag(&f,FE_INVALID))return 2;
+ if(atom_check(&e,&m,&f))return 3;
+ if(fesetenv(&e)||fetestexcept(FE_ALL_EXCEPT)!=(FE_INVALID|FE_INEXACT))return 4;
+ if(fesetmode(&m)||fegetround()!=FE_DOWNWARD)return 5;
+ if(fetestexceptflag(&f,FE_ALL_EXCEPT)!=(FE_INVALID|FE_INEXACT))return 6;
+ return 42;
+}
+SRC
+cat > "$work/flt-rounds.c" <<'SRC'
+#include <float.h>
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+_Pragma("STDC FP_CONTRACT OFF")
+int main(void) {
+    int modes[4]={FE_TONEAREST,FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO};
+    int expected[4]={1,3,2,0};
+    for(int i=0;i<4;i++)
+        if(fesetround(modes[i]) || FLT_ROUNDS!=expected[i]) return 1;
+    return 42;
+}
+#pragma STDC FP_CONTRACT DEFAULT
+SRC
+for mode in -O0 -Oz; do
+    for src in flags fmatrix flt-rounds; do
+        "$compiler" "$mode" "$work/$src.c" -o "$work/fptest"
+        status_is 42 "$work/fptest"
+    done
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    for src in flags fmatrix; do
+        "${REFERENCE_CC:-cc}" -std=c2x -frounding-math "$work/$src.c" -lm -o "$work/refenv"
+        status_is 42 "$work/refenv"
+    done
+    "$compiler" -c "$work/finterop.c" -o "$work/finterop.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/fdriver.c" "$work/finterop.o" -lm -o "$work/refenv"
+    status_is 42 "$work/refenv"
+fi
+echo '#include <fenv.h>
+int main(void){const fexcept_t f=0;return fegetexceptflag(&f,FE_INVALID);}' > "$work/broken.c"
+reject 'floating exception destination is const' "$work/broken.c"
+echo '#include <fenv.h>
+int main(void){long x=0;return fegetmode(&x);}' > "$work/broken.c"
+reject 'expected a pointer to femode_t' "$work/broken.c"
+echo '#pragma STDC FENV_ACCESS BAD' > "$work/broken.c"
+reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
+echo '_Pragma("STDC FP_CONTRACT OFF extra")' > "$work/broken.c"
+reject 'expected ON, OFF or DEFAULT' "$work/broken.c"
+
+cat >"$work/memory.c" <<'SRC'
+#include <string.h>
+#include <stdlib.h>
+int main(void) {
+    unsigned char a[96], b[96], expected[96];
+    size_t n=0;
+    while(n<=48) {
+        int delta=-16;
+        while(delta<=16) {
+            size_t i=0;
+            while(i<96) { a[i]=(unsigned char)(i*7);expected[i]=a[i];i++; }
+            unsigned char snapshot[48];
+            i=0;while(i<n){snapshot[i]=expected[24+i];i++;}
+            i=0;while(i<n){expected[24+delta+i]=snapshot[i];i++;}
+            if(memmove(a+24+delta,a+24,n)!=a+24+delta)return 1;
+            if(memcmp(a,expected,96)!=0)return 2;
+            delta++;
+        }
+        if(memset(b,0x1ff,96)!=b)return 3;
+        if(memcpy(b,a,n)!=b || memcmp(b,a,n))return 4;
+        if(n<96 && b[n]!=255)return 5;
+        n++;
+    }
+    unsigned char hi[2]={0x80,0},lo[2]={0x7f,255};
+    if(memcmp(hi,lo,1)<=0 || memcmp(lo,hi,1)>=0)return 6;
+    if(memchr(hi,0x180,2)!=hi || memchr(hi,1,2)!=nullptr)return 7;
+    const unsigned char constant[2]={0x80,0};
+    if(!_Generic(memchr(constant,0x80,2),const void *:1,default:0))return 10;
+    if(!_Generic(memchr(hi,0x80,2),void *:1,default:0))return 11;
+    int count=0;
+    if(memchr((count++,hi),0x80,2)!=hi || count!=1)return 12;
+    void *(*fp)(void *,const void *,size_t)=memcpy;
+    if(fp(b,hi,2)!=b || b[0]!=0x80)return 8;
+    if(memcmp(a,b,0)!=0 || memchr(a,0,0)!=nullptr)return 9;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    PATH=/nonexistent "$compiler" "$mode" "$work/memory.c" -o "$work/memory"
+    status_is 42 "$work/memory"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/memory.c" -o "$work/memory.o"
+    "${REFERENCE_CC:-cc}" "$work/memory.o" -o "$work/memory-linked"
+    status_is 42 "$work/memory-linked"
+fi
+cat >"$work/memory-override.c" <<'SRC'
+#include <string.h>
+int used;
+void *memcpy(void *restrict d,const void *restrict s,size_t n) { used=42;return d; }
+int main(void) { char a,b;memcpy(&a,&b,1);return used; }
+SRC
+"$compiler" "$work/memory-override.c" -o "$work/memory-override"
+status_is 42 "$work/memory-override"
+
+cat >"$work/wide-lib.c" <<'SRC'
+#include <stdatomic.h>
+struct Big { long a,b,c; };
+struct Odd { unsigned char v[3]; };
+_Atomic(struct Big) shared;
+int atomic_addresses, atomic_values;
+_Atomic(struct Big) *target(void){atomic_addresses++;return &shared;}
+struct Big desired(void){atomic_values++;return (struct Big){20,22,99};}
+int read_shared(void){struct Big v=shared;return v.a+v.b;}
+int run_wide(void){
+    struct Big value={1,2,3};
+    atomic_init(&shared,value);
+    if(atomic_is_lock_free(&shared))return 1;
+    atomic_store_explicit(target(),desired(),memory_order_release);
+    if(atomic_addresses!=1||atomic_values!=1)return 2;
+    value=atomic_load_explicit(&shared,memory_order_acquire);
+    if(value.a!=20||value.b!=22||value.c!=99)return 3;
+    struct Big next={4,5,6};
+    value=atomic_exchange(&shared,next);
+    if(value.a!=20||value.b!=22||value.c!=99)return 4;
+    struct Big expected={0,0,0};
+    if(atomic_compare_exchange_strong(&shared,&expected,value))return 5;
+    if(expected.a!=4||expected.b!=5||expected.c!=6)return 6;
+    if(!atomic_compare_exchange_weak_explicit(&shared,&expected,value,memory_order_acq_rel,memory_order_acquire))return 7;
+    value=shared;
+    if(value.a!=20||value.b!=22)return 8;
+    value=shared=(struct Big){10,32,4};
+    if(value.a!=10||value.b!=32)return 9;
+    _Atomic(struct Odd) odd;
+    struct Odd a={{1,2,3}}, b={{4,5,6}};
+    atomic_init(&odd,a);
+    a=atomic_exchange(&odd,b);
+    if(a.v[0]!=1||a.v[2]!=3)return 10;
+    a=odd;
+    if(a.v[0]!=4||a.v[2]!=6)return 11;
+    _Atomic long double real=1.25L;
+    if(atomic_exchange(&real,2.5L)!=1.25L||atomic_load(&real)!=2.5L)return 12;
+    return 42;
+}
+SRC
+cat >"$work/wide-main.c" <<'SRC'
+#include <stdatomic.h>
+struct Big {long a,b,c;};
+extern _Atomic(struct Big) shared;
+int run_wide(void);
+int read_shared(void);
+int main(void) {
+    int code=run_wide();if(code!=42)return code;
+    struct Big x={20,22,1};
+    atomic_store(&shared,x);
+    if(read_shared()!=42)return 13;
+    x=atomic_load(&shared);
+    return x.a+x.b;
+}
+SRC
+for mode in -O0 -Oz; do
+    PATH=/nonexistent "$compiler" "$mode" "$work/wide-lib.c" "$work/wide-main.c" -o "$work/wide"
+    status_is 42 "$work/wide"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/wide-lib.c" -o "$work/wide-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/wide-main.c" "$work/wide-lib.o" -latomic -o "$work/wide"
+    status_is 42 "$work/wide"
+    "$compiler" -c "$work/wide-main.c" -o "$work/wide-main.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/wide-lib.c" "$work/wide-main.o" -latomic -o "$work/wide"
+    status_is 42 "$work/wide"
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/wide-threads.c" <<'SRC'
+#include <stdatomic.h>
+typedef unsigned long thread_t;
+int pthread_create(thread_t *,void *,void *(*)(void *),void *);
+int pthread_join(thread_t,void **);
+struct Pair {long a,b,c;};
+_Atomic(struct Pair) state;
+void *writer(void *unused) {
+    int i=0;while(i<10000){struct Pair next={i,-i,42};atomic_store(&state,next);i++;}
+    return (void *)0;
+}
+int main(void) {
+    thread_t thread;
+    struct Pair initial={0,0,42};atomic_init(&state,initial);
+    if(pthread_create(&thread,(void *)0,writer,(void *)0))return 1;
+    int ok=1,i=0;
+    while(i<10000){struct Pair snapshot=atomic_load(&state);if(snapshot.a+snapshot.b!=0||snapshot.c!=42)ok=0;i++;}
+    if(pthread_join(thread,(void *)0))return 2;
+    return ok?42:3;
+}
+SRC
+    "$compiler" -lc "$work/wide-threads.c" -o "$work/wide-threads"
+    status_is 42 "$work/wide-threads"
+fi
+
+cat >"$work/padding-lib.c" <<'SRC'
+#include <stdatomic.h>
+struct Large {long x;char y;};
+struct Small {short x;char y;};
+struct Bits {unsigned int a:3,b:5;};
+struct Holes {unsigned int a:3;unsigned int :5;unsigned int b:4;};
+bool compare_large(_Atomic(struct Large) *p,struct Large *expected,struct Large desired) {
+    return atomic_compare_exchange_strong(p,expected,desired);
+}
+int padding_checks(void) {
+    struct Small a={1,2},e={1,2},d={20,22};
+    ((unsigned char *)&a)[3]=1;((unsigned char *)&e)[3]=2;
+    _Atomic(struct Small) small;atomic_init(&small,a);
+    if(!atomic_compare_exchange_strong(&small,&e,d))return 1;
+    if(((unsigned char *)&e)[3]!=2)return 2;
+    e=(struct Small){3,4};
+    if(atomic_compare_exchange_strong(&small,&e,a)||e.x!=20||e.y!=22)return 3;
+    struct Bits b={5,17},be={5,17},bd={2,20};
+    int i=1;while(i<4){((unsigned char *)&b)[i]=1;((unsigned char *)&be)[i]=2;i++;}
+    _Atomic(struct Bits) bits;atomic_init(&bits,b);
+    if(!atomic_compare_exchange_strong(&bits,&be,bd))return 4;
+    struct Holes h={.a=1,.b=2},he={.a=1,.b=2},hd={.a=3,.b=4};
+    ((unsigned char *)&h)[0]|=8;((unsigned char *)&he)[0]|=16;
+    _Atomic(struct Holes) holes;atomic_init(&holes,h);
+    if(!atomic_compare_exchange_strong(&holes,&he,hd))return 8;
+    long double x=1.25L,expected=1.25L;
+    i=10;while(i<16){((unsigned char *)&x)[i]=1;((unsigned char *)&expected)[i]=2;i++;}
+    _Atomic long double real;atomic_init(&real,x);
+    if(!atomic_compare_exchange_strong(&real,&expected,2.5L))return 5;
+    expected=3.0L;
+    if(atomic_compare_exchange_strong(&real,&expected,4.0L)||expected!=2.5L)return 6;
+    atomic_store(&real,0.0L);expected=-0.0L;
+    if(atomic_compare_exchange_strong(&real,&expected,1.0L))return 7;
+    union {long double x;unsigned long w[2];} nan;
+    nan.w[0]=0xc000000000000001ul;nan.w[1]=0x7ffful;
+    atomic_store(&real,nan.x);expected=nan.x;
+    i=10;while(i<16){((unsigned char *)&expected)[i]=3;i++;}
+    if(!atomic_compare_exchange_strong(&real,&expected,1.0L))return 9;
+    return 42;
+}
+SRC
+cat >"$work/padding-main.c" <<'SRC'
+#include <stdatomic.h>
+struct Large {long x;char y;};
+bool compare_large(_Atomic(struct Large) *,struct Large *,struct Large);
+int padding_checks(void);
+int main(void){
+    struct Large a={1,2},e={1,2},d={20,22};
+    int i=9;while(i<16){((unsigned char *)&a)[i]=1;((unsigned char *)&e)[i]=2;i++;}
+    _Atomic(struct Large) obj;atomic_init(&obj,a);
+    if(!compare_large(&obj,&e,d))return 1;
+    a=atomic_load(&obj);if(a.x!=20||a.y!=22)return 2;
+    return padding_checks();
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/padding-lib.c" "$work/padding-main.c" -o "$work/padding"
+    status_is 42 "$work/padding"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/padding-lib.c" -o "$work/padding-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/padding-main.c" "$work/padding-lib.o" -latomic -o "$work/padding-linked"
+    status_is 42 "$work/padding-linked"
+fi
+
+# Floating RMW evaluates operands once and preserves only successful exceptions.
+cat >"$work/floating-update.c" <<'SRC'
+#include <fenv.h>
+#include <complex.h>
+_Atomic long double x=1.0L;
+int addresses,values;
+_Atomic long double *address(void){addresses++;return &x;}
+long double value(void){values++;return 2.0L;}
+int main(void){
+if((*address()+=value())!=3.0L||addresses!=1||values!=1)return 1;
+if(x++!=3.0L||++x!=5.0L||x--!=5.0L||--x!=3.0L)return 2;
+x*=4.0L;x/=2.0L;x-=1.0L;
+if(x!=5.0L)return 3;
+x+=CMPLX(2,7);if(x!=7.0L)return 6;
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+x=1.0L;x/=3.0L;
+if(fegetround()!=FE_UPWARD)return 4;
+if((fetestexcept(FE_ALL_EXCEPT)&(FE_DIVBYZERO|FE_INEXACT))!=(FE_DIVBYZERO|FE_INEXACT))return 5;
+return 42;
+}
+SRC
+for type in 'long double' double float; do
+    sed "s/long double/$type/g;s/\([0-9]\.[0-9]*\)L/\1/g" "$work/floating-update.c" >"$work/floating-type.c"
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" "$work/floating-type.c" -o "$work/floating-update"
+        status_is 42 "$work/floating-update"
+    done
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/floating-retry.c" <<'SRC'
+#include <fenv.h>
+#include <float.h>
+_Atomic long double x=LDBL_MAX;
+int addresses,values;
+_Atomic long double *address(void){addresses++;return &x;}
+long double value(void){values++;return 2.0L;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+long double v=(*address()*=value());
+if(v!=2.0L||x!=2.0L||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 2;
+if(fegetround()!=FE_UPWARD)return 3;
+return 42;
+}
+SRC
+cat >"$work/floating-shim.c" <<'SRC'
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+static int attempts;
+bool retry(size_t,void*,void*,void*,int,int) __asm__("__atomic_compare_exchange");
+bool retry(size_t n,void *p,void *expected,void *desired,int success,int failure){
+(void)success;(void)failure;
+if(!attempts++){long double v=1.0L;memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+memcpy(p,desired,n);return true;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/floating-retry.c" -o "$work/floating-retry.o"
+        "${REFERENCE_CC:-cc}" "$work/floating-retry.o" "$work/floating-shim.c" -latomic -o "$work/floating-retry"
+        status_is 42 "$work/floating-retry"
+    done
+fi
+
+cat >"$work/floating-threads.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
+int pthread_join(pthread_t,void **);
+_Atomic float single;
+_Atomic double binary;
+_Atomic long double extended;
+void *worker(void *p){int i=0;while(i<2000){single++;binary+=1;extended+=1.0L;i++;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,worker,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return single==4000&&binary==4000&&extended==4000?42:3;}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/floating-threads.c" -lc -o "$work/floating-threads"
+    status_is 42 "$work/floating-threads"
+done
+
+# Complex and decimal RMW share the floating retry and representation paths.
+cat >"$work/numeric-update.c" <<'SRC'
+#include <complex.h>
+#include <fenv.h>
+#define COMPLEX_TEST(T,M,N) \
+_Atomic(T) c##N; int ca##N,cv##N; \
+_Atomic(T) *cp##N(void){ca##N++;return &c##N;} \
+T cr##N(void){cv##N++;return M(2,3);} \
+int cc##N(void){c##N=M(1,2);T v=(*cp##N()+=cr##N()); \
+if(v!=M(3,5)||ca##N!=1||cv##N!=1)return 1; \
+c##N-=M(1,2);c##N*=M(2,1);c##N/=M(2,1); \
+if(c##N!=M(2,3))return 2; \
+c##N+=2;if(c##N!=M(4,3))return 3;return 0;}
+COMPLEX_TEST(float _Complex,CMPLXF,0)
+COMPLEX_TEST(double _Complex,CMPLX,1)
+COMPLEX_TEST(long double _Complex,CMPLXL,2)
+#define DECIMAL_TEST(T,N) \
+_Atomic(T) d##N; int da##N,dv##N; \
+_Atomic(T) *dp##N(void){da##N++;return &d##N;} \
+T dr##N(void){dv##N++;return 2;} \
+int dc##N(void){d##N=1;T v=(*dp##N()+=dr##N()); \
+if(v!=3||da##N!=1||dv##N!=1)return 1; \
+d##N*=4;d##N/=2;d##N-=1; \
+if(d##N!=5||d##N++!=5||++d##N!=7||d##N--!=7||--d##N!=5)return 2;return 0;}
+DECIMAL_TEST(_Decimal32,0)
+DECIMAL_TEST(_Decimal64,1)
+DECIMAL_TEST(_Decimal128,2)
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_DOWNWARD);
+if(cc0()||cc1()||cc2())return 1;
+if(dc0()||dc1()||dc2())return 2;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO||fegetround()!=FE_DOWNWARD)return 3;
+return 42;
+}
+SRC
+cat >"$work/numeric-threads.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t*,const void*,void*(*)(void*),void*);
+int pthread_join(pthread_t,void**);
+_Atomic int mixed;
+_Atomic float _Complex cf;
+_Atomic double _Complex cd;
+_Atomic long double _Complex cl;
+_Atomic _Decimal32 df;
+_Atomic _Decimal64 dd;
+_Atomic _Decimal128 dl;
+void *worker(void *p){int i=0;while(i<200){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;i++;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,worker,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return mixed==400&&cf==400&&cd==400&&cl==400&&df==400&&dd==400&&dl==400?42:3;}
+SRC
+cat >"$work/atomic-alignment.c" <<'SRC'
+#include <stdint.h>
+struct P {long a,b;};
+char pad;
+_Atomic(struct P) pair;
+char ip=1;
+_Atomic double _Complex initialized=2;
+thread_local char tp;
+thread_local _Atomic(struct P) tls_pair;
+_Atomic(struct P) inferred[]={{1,2},{3,4}};
+struct S {char c;_Atomic(struct P) p;};
+int main(void){
+static char sp;
+static _Atomic(struct P) local_pair={1,2};
+_Atomic(struct P) automatic={3,4};
+struct S s;
+if((uintptr_t)&pair%alignof(_Atomic(struct P)))return 1;
+if((uintptr_t)&initialized%alignof(_Atomic double _Complex))return 2;
+if((uintptr_t)&tls_pair%alignof(_Atomic(struct P)))return 3;
+if((uintptr_t)&local_pair%alignof(_Atomic(struct P)))return 4;
+if((uintptr_t)&automatic%alignof(_Atomic(struct P)))return 5;
+if((uintptr_t)&inferred[1]%alignof(_Atomic(struct P)))return 6;
+if((uintptr_t)&s.p%alignof(_Atomic(struct P)))return 7;
+return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/numeric-update.c" -o "$work/numeric-update"
+    status_is 42 "$work/numeric-update"
+    "$compiler" "$mode" "$work/numeric-threads.c" -lc -o "$work/numeric-threads"
+    status_is 42 "$work/numeric-threads"
+    "$compiler" "$mode" "$work/atomic-alignment.c" -o "$work/atomic-alignment"
+    status_is 42 "$work/atomic-alignment"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/numeric-lib.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t*,const void*,void*(*)(void*),void*);
+int pthread_join(pthread_t,void**);
+_Atomic int mixed;
+_Atomic float _Complex cf;
+_Atomic double _Complex cd;
+_Atomic long double _Complex cl;
+_Atomic _Decimal32 df;
+_Atomic _Decimal64 dd;
+_Atomic _Decimal128 dl;
+void *worker(void *p){int i=0;while(i<200){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;i++;}return p;}
+SRC
+cat >"$work/numeric-gcc.c" <<'SRC'
+#include <pthread.h>
+extern _Atomic int mixed;
+extern _Atomic float _Complex cf;
+extern _Atomic double _Complex cd;
+extern _Atomic long double _Complex cl;
+extern _Atomic _Decimal32 df;
+extern _Atomic _Decimal64 dd;
+extern _Atomic _Decimal128 dl;
+void *worker(void*);
+void *other(void *p){for(int i=0;i<200;i++){mixed+=1.0;cf+=1;cd+=1;cl+=1;df+=1;dd+=1;dl+=1;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,other,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return mixed==400&&cf==400&&cd==400&&cl==400&&df==400&&dd==400&&dl==400?42:3;}
+SRC
+cat >"$work/numeric-retry.c" <<'SRC'
+#include <complex.h>
+#include <float.h>
+#include <fenv.h>
+_Atomic double _Complex z=CMPLX(DBL_MAX,0);
+_Atomic _Decimal128 d=9.999999999999999999999999999999999E6144DL;
+int addresses,values;
+_Atomic double _Complex *zt(void){addresses++;return &z;}
+double _Complex zv(void){values++;feraiseexcept(FE_UNDERFLOW);return CMPLX(2,0);}
+_Atomic _Decimal128 *dt(void){addresses++;return &d;}
+_Decimal128 dv(void){values++;feraiseexcept(FE_INVALID);return 2.0DL;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+if((*zt()*=zv())!=CMPLX(2,0)||z!=CMPLX(2,0)||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=(FE_DIVBYZERO|FE_UNDERFLOW)||fegetround()!=FE_UPWARD)return 2;
+if((*dt()*=dv())!=2.0DL||d!=2.0DL||addresses!=2||values!=2)return 3;
+if(fetestexcept(FE_ALL_EXCEPT)!=(FE_DIVBYZERO|FE_UNDERFLOW|FE_INVALID)||fegetround()!=FE_UPWARD)return 4;
+return 42;
+}
+SRC
+cat >"$work/numeric-shim.c" <<'SRC'
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#include <complex.h>
+extern _Atomic double _Complex z;
+extern _Atomic _Decimal128 d;
+static int zcalls,dcalls;
+bool retry(size_t,void*,void*,void*,int,int) __asm__("__atomic_compare_exchange");
+bool retry(size_t n,void *p,void *expected,void *desired,int success,int failure){
+(void)success;(void)failure;
+if(p==&z&&!zcalls++){double _Complex v=CMPLX(1,0);memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+if(p==&d&&!dcalls++){_Decimal128 v=1.0DL;memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+memcpy(p,desired,n);return true;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/numeric-lib.c" -o "$work/numeric-lib.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/numeric-gcc.c" "$work/numeric-lib.o" -pthread -latomic -lm -o "$work/numeric-gcc"
+        status_is 42 "$work/numeric-gcc"
+        "$compiler" "$mode" -c "$work/numeric-retry.c" -o "$work/numeric-retry.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/numeric-retry.o" "$work/numeric-shim.c" -latomic -lm -o "$work/numeric-retry"
+        status_is 42 "$work/numeric-retry"
+    done
+fi
+for type in '_Atomic double _Complex' '_Atomic _Decimal128'; do
+    echo "int main(void){$type x=1;x|=1;}" >"$work/broken.c"
+    reject 'invalid' "$work/broken.c"
+done
+for expr in '_Atomic _Decimal128 x=1;x+=1.0;' '_Atomic double x=1;x+=1.0DL;'; do
+    echo "int main(void){$expr}" >"$work/broken.c"
+    reject 'cannot mix decimal and binary floating operands' "$work/broken.c"
+done
+
+cat >"$work/numeric-flags.c" <<'SRC'
+#include <complex.h>
+#include <float.h>
+#include <fenv.h>
+#define DEC_FLAGS(T,N) int dec##N(void){_Atomic(T) x=1;feclearexcept(FE_ALL_EXCEPT);x/=3;if(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 1;x=1;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 2;x=0;feclearexcept(FE_ALL_EXCEPT);x/=0;if(fetestexcept(FE_ALL_EXCEPT)!=FE_INVALID)return 3;return 0;}
+DEC_FLAGS(_Decimal32,0)
+DEC_FLAGS(_Decimal64,1)
+DEC_FLAGS(_Decimal128,2)
+int main(void){
+if(dec0()||dec1()||dec2())return 1;
+_Atomic double _Complex z=CMPLX(DBL_MAX,0);
+feclearexcept(FE_ALL_EXCEPT);z*=CMPLX(2,0);
+if((fetestexcept(FE_ALL_EXCEPT)&(FE_OVERFLOW|FE_INEXACT))!=(FE_OVERFLOW|FE_INEXACT))return 2;
+return 42;
+}
+SRC
+cat >"$work/integer-floating.c" <<'SRC'
+#include <fenv.h>
+#include <complex.h>
+_Atomic int x=1;
+_Atomic signed char small=-2;
+_Atomic _BitInt(9) bits=-3;
+_Atomic _Bool flag=0;
+int addresses,values;
+_Atomic int *target(void){addresses++;return &x;}
+double value(void){values++;return 2.5;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);
+if((*target()+=value())!=3||addresses!=1||values!=1)return 1;
+if(!(fetestexcept(FE_ALL_EXCEPT)&FE_INEXACT))return 2;
+small+=3.75L;bits+=4.5DL;flag+=1.5f;
+if(small!=1||bits!=1||flag!=1)return 3;
+x+=CMPLX(2.5,7);if(x!=5)return 4;
+return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/numeric-flags.c" -o "$work/numeric-flags"
+    status_is 42 "$work/numeric-flags"
+    "$compiler" "$mode" "$work/integer-floating.c" -o "$work/integer-floating"
+    status_is 42 "$work/integer-floating"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/integer-retry.c" <<'SRC'
+#include <fenv.h>
+int addresses,values;
+_Atomic int *target(_Atomic int *p){addresses++;return p;}
+double right(void){values++;return 3.0;}
+int run_integer_retry(_Atomic int *p){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+int v=(*target(p)/=right());
+if(v!=1||*p!=1||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO||fegetround()!=FE_UPWARD)return 2;
+return 42;
+}
+SRC
+cat >"$work/integer-shim.c" <<'SRC'
+#define _DEFAULT_SOURCE
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static _Atomic int *object;
+static size_t page_size;
+static volatile sig_atomic_t faults;
+int run_integer_retry(_Atomic int *);
+static void interfere(int sig,siginfo_t *info,void *context){
+(void)sig;(void)context;
+if(info->si_addr!=(void*)object||faults++)_Exit(10);
+if(mprotect((void*)object,page_size,PROT_READ|PROT_WRITE))_Exit(11);
+atomic_store_explicit(object,3,memory_order_relaxed);
+}
+int main(void){
+page_size=(size_t)sysconf(_SC_PAGESIZE);
+object=mmap(0,page_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+if(object==MAP_FAILED)return 12;
+atomic_init(object,2);
+struct sigaction action={0};action.sa_sigaction=interfere;action.sa_flags=SA_SIGINFO;sigemptyset(&action.sa_mask);
+if(sigaction(SIGSEGV,&action,0)||mprotect((void*)object,page_size,PROT_READ))return 13;
+int code=run_integer_retry(object);
+if(faults!=1)return 14;
+munmap((void*)object,page_size);
+return code;
+}
+SRC
+    # A protected page forces one hardware CAS failure after arithmetic.
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/integer-retry.c" -o "$work/integer-retry.o"
+        "${REFERENCE_CC:-cc}" -std=c2x "$work/integer-retry.o" "$work/integer-shim.c" -lm -o "$work/integer-retry"
+        status_is 42 "$work/integer-retry"
+    done
+fi
+
+# Same internal names may have different types in separate inputs.
+cat >"$work/unit-left.c" <<'SRC'
+static int value = 20;
+static int same(void) { static int calls; return value + calls++; }
+static thread_local int tls = 1;
+int left(void) { return same() + tls; }
+SRC
+cat >"$work/unit-right.c" <<'SRC'
+static long value = 20;
+static int same(void) { static int calls; return value + calls++; }
+static thread_local long tls = 1;
+int left(void);
+int main(void) { return left() + same() + tls; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/unit-left.c" "$work/unit-right.c" -o "$work/units"
+    status_is 42 "$work/units"
+    "$compiler" "$mode" "$work/unit-right.c" "$work/unit-left.c" -o "$work/units"
+    status_is 42 "$work/units"
+done
+cat >"$work/unit-private.c" <<'SRC'
+static int hidden = 42;
+static int private_call(void) { return hidden; }
+int other(void) { return private_call(); }
+SRC
+echo 'int main(void) { return hidden; }' >"$work/unit-use.c"
+reject 'undeclared object' "$work/unit-private.c" "$work/unit-use.c"
+echo 'int value = 3; int other(void) { return value; }' >"$work/unit-public.c"
+echo 'static long value = 42; int main(void) { return value; }' >"$work/unit-local.c"
+"$compiler" "$work/unit-public.c" "$work/unit-local.c" -o "$work/units"
+status_is 42 "$work/units"
+
 printf 'int main(void) { return 42; }\n' >"$work/answer.c"
 "$compiler" "$work/answer.c" -o "$work/answer"
 status_is 42 "$work/answer"
@@ -1377,6 +2854,50 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     "${REFERENCE_CC:-cc}" -std=c2x "$work/elision.c" -o "$work/elision-host"
     status_is 42 "$work/elision-host"
 fi
+cat >"$work/incomplete.c" <<'SRC'
+typedef int Row[];
+extern Row a;
+int (*p)[] = &a;
+int b[];
+int *bp = b;
+int first(Row *r) { return (*r)[0]; }
+extern int a[3];
+int a[] = {20};
+int b[] = {22, 3};
+int c[];
+extern int c[5];
+int d[];
+extern int (*q)[];
+int (*q)[3] = &a;
+int main(void) {
+    Row local = {1, 2};
+    Row *u = &a;
+    int (*v)[3] = &a;
+    if (sizeof(a) != 12 || sizeof(b) != 8 || sizeof(c) != 20 || sizeof(local) != 8) return 1;
+    if (sizeof(*q) != 12 || sizeof(*(1 ? u : v)) != 12) return 2;
+    if (a[2] || c[4] || sizeof(*(0 ? v : u)) != 12) return 3;
+    return first(p) + bp[0] + d[0];
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/incomplete.c" -o "$work/incomplete"
+    status_is 42 "$work/incomplete"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/incomplete.c" -o "$work/incomplete.o"
+    "${REFERENCE_CC:-cc}" "$work/incomplete.o" -o "$work/incomplete"
+    status_is 42 "$work/incomplete"
+fi
+echo 'extern int x[]; int f(void){return sizeof x;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'int x[]; int f(void){return sizeof x;}' >"$work/broken.c"
+reject 'sizeof requires a complete object type' "$work/broken.c"
+echo 'static int x[];' >"$work/broken.c"
+reject 'incomplete array with internal linkage' "$work/broken.c"
+echo 'int f(int (*)[]); int f(int (*)[3]); int f(int (*)[4]);' >"$work/broken.c"
+reject 'conflicting function declaration' "$work/broken.c"
+echo 'extern int (*p)[]; extern int (*p)[3]; extern int (*p)[4];' >"$work/broken.c"
+reject 'conflicting global type' "$work/broken.c"
 echo 'int a[] = {};' > "$work/broken.c"
 reject 'empty initializer cannot determine array size' "$work/broken.c"
 echo 'int a[2][] = {{1}};' > "$work/broken.c"
@@ -2512,6 +4033,46 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/decimal"
 done
 
+cat > "$work/decimal-env.c" <<'SRC'
+#include <fenv.h>
+#pragma STDC FENV_ACCESS ON
+int main(void) {
+    volatile _Decimal32 a=1.0df,b=3.0df,z=0.0df,m=9.999999e96df,s=1e-101df;
+    volatile _Decimal64 x=1.0dd;
+    volatile _Decimal128 y=1.0dl;
+    if (fesetround(FE_UPWARD)) return 1;
+    if (a/b != 0.3333334df || -a/b != -0.3333333df) return 2;
+    if (!fetestexcept(FE_INEXACT)) return 3;
+    if (x+1e-200dd != 1.000000000000001dd) return 4;
+    if (y+1e-500dl != 1.000000000000000000000000000000001dl) return 5;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (s/10.0df != s || fetestexcept(FE_ALL_EXCEPT)!=(FE_UNDERFLOW|FE_INEXACT)) return 6;
+    fesetround(FE_DOWNWARD);
+    if (x-1e-200dd != 0.9999999999999999dd) return 7;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (m*b != m || fetestexcept(FE_ALL_EXCEPT)!=(FE_OVERFLOW|FE_INEXACT)) return 8;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (a/z <= m || fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO) return 9;
+    if (z/z == z || !fetestexcept(FE_INVALID)) return 10;
+    fesetround(FE_TOWARDZERO);
+    if (-a/b != -0.3333333df) return 11;
+    fesetround(FE_TONEAREST);
+    if (a+5e-7df != a) return 12;
+    union { unsigned bits; _Decimal32 value; } n = {0x7c000000u};
+    feclearexcept(FE_ALL_EXCEPT);
+    if (n.value == a || fetestexcept(FE_INVALID)) return 13;
+    if (n.value < a || !fetestexcept(FE_INVALID)) return 14;
+    n.bits = 0x7e000000u;
+    feclearexcept(FE_ALL_EXCEPT);
+    if (n.value+a == a || !fetestexcept(FE_INVALID)) return 15;
+    return 42;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/decimal-env.c" -o "$work/decimal-env"
+    status_is 42 "$work/decimal-env"
+done
+
 cat > "$work/dx-lib.c" <<'SRC'
 #include <stdarg.h>
 _Decimal32 dadd32(_Decimal32 a, _Decimal32 b) { return a + b; }
@@ -2779,6 +4340,9 @@ int pthread_join(unsigned long, void **);
 _Thread_local int tv = 5;
 _Thread_local int results[4];
 atomic_int counter;
+atomic_int increments, additions, effects;
+_Atomic double total;
+int delta(void) { effects++; return 3; }
 void *worker(void *arg) {
     long id = (long)arg;
     if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0)
@@ -2789,6 +4353,9 @@ void *worker(void *arg) {
     int i = 0;
     while (i < 20000) {
         atomic_fetch_add(&counter, 1);
+        increments++;
+        additions += delta();
+        total += 0.5;
         i = i + 1;
     }
     if (tv != 10 + id || results[id] != 10 + id) return (void *)2;
@@ -2807,6 +4374,7 @@ int main(void) {
     }
     if (tv != 5 || results[0] != 0 || results[1] != 0 || results[2] != 0 || results[3] != 0) return 5;
     if (atomic_load(&counter) != 80000) return 6;
+    if (increments!=80000 || effects!=80000 || additions!=240000 || total!=40000) return 7;
     printf("ok %d\n", atomic_load(&counter));
     return 42;
 }
@@ -2817,6 +4385,81 @@ SRC
         grep -Fx 'ok 80000' "$work/tls-pthread-out" >/dev/null
     done
 fi
+cat > "$work/atomic-floating.c" <<'SRC'
+#include <stdatomic.h>
+#include <complex.h>
+int main(void) {
+ _Atomic(float complex) z=1.0f+2.0fi;
+ float complex a=atomic_exchange(&z,3.0f+4.0fi);
+ if (a!=1.0f+2.0fi || atomic_load(&z)!=3.0f+4.0fi) return 1;
+ _Atomic(_Decimal64) d=1.25dd;
+ _Decimal64 e=1.25dd;
+ if(!atomic_compare_exchange_strong(&d,&e,4.25dd) || d!=4.25dd) return 2;
+ return 42;
+}
+SRC
+cat > "$work/atomic-pair.c" <<'SRC'
+#include <stdatomic.h>
+struct Pair { int a,b; };
+static_assert(alignof(_Atomic(struct Pair))==8);
+_Atomic(struct Pair) pair = {1,2};
+struct Wide { long x,y; };
+_Atomic(struct Wide) wide;
+int orders;
+memory_order order(void) { orders++; return memory_order_seq_cst; }
+int main(void) {
+ if (!atomic_is_lock_free(&pair) || atomic_is_lock_free(&wide)) return 6;
+ struct Pair a = atomic_load_explicit(&pair,order());
+ struct Pair b = {40,2};
+ if (a.a!=1 || a.b!=2) return 1;
+ if (!atomic_compare_exchange_strong_explicit(&pair,&a,b,order(),order())) return 2;
+ if (atomic_compare_exchange_strong(&pair,&a,b) || a.a!=40) return 3;
+ b.a=12;
+ a=atomic_exchange(&pair,b);
+ if (a.a!=40 || a.b!=2) return 4;
+ struct Pair c = pair;
+ if (c.a!=12) return 5;
+ pair=a;
+ c=pair;
+ atomic_thread_fence(order());
+ if (orders!=4) return 7;
+ return c.a+c.b;
+}
+SRC
+cat > "$work/atomic-update.c" <<'SRC'
+#include <stdatomic.h>
+int main(void){
+ atomic_int n=8;
+ if (n++!=8 || ++n!=10 || (n*=3)!=30 || (n/=2)!=15 || (n%=4)!=3) return 1;
+ if ((n<<=2)!=12 || (n^=1)!=13 || (n>>=1)!=6 || (n=42)!=42) return 2;
+ _Atomic double d=1.5;
+ if ((d+=1.25)!=2.75 || d--!=2.75 || d!=1.75) return 3;
+ atomic_schar c=-5;
+ signed char e=-5;
+ if (!atomic_compare_exchange_strong(&c,&e,-4) || c++!=-4 || c!=-3) return 4;
+ atomic_short s=42;
+ short q=9;
+ if (atomic_compare_exchange_strong(&s,&q,1) || q!=42) return 5;
+ int a[4]; _Atomic(int *) p=a;
+ if (p++!=a || (p+=2)!=a+3 || --p!=a+2) return 6;
+ return n;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/atomic-update.c" -o "$work/atomic-update"
+    status_is 42 "$work/atomic-update"
+    "$compiler" "$mode" "$work/atomic-pair.c" -o "$work/atomic-pair"
+    status_is 42 "$work/atomic-pair"
+    "$compiler" "$mode" "$work/atomic-floating.c" -o "$work/atomic-floating"
+    status_is 42 "$work/atomic-floating"
+done
+echo '_Atomic(const int) a;' > "$work/broken.c"
+reject 'invalid atomic type' "$work/broken.c"
+echo '_Atomic(int[2]) a;' > "$work/broken.c"
+reject 'invalid atomic type' "$work/broken.c"
+echo '#include <stdatomic.h>
+int main(void){ const atomic_int x=0; atomic_store(&x,1); }' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
 echo 'int main(void){ _Atomic(void) x; return 0; }' > "$work/broken.c"
 reject 'invalid atomic type' "$work/broken.c"
 echo 'struct S { _Atomic int x : 3; };' > "$work/broken.c"
@@ -2825,7 +4468,7 @@ echo 'int main(void){ float x = 0; __atom_atomic_fetch_add(&x, 1.0f); return 0; 
 reject 'atomic fetch add requires an integer or pointer' "$work/broken.c"
 echo 'int main(void){ int *p = 0; __atom_atomic_fetch_and(&p, 1); return 0; }' > "$work/broken.c"
 reject 'atomic bitwise operation requires an integer' "$work/broken.c"
-echo 'struct S { int a; }; int main(void){ _Atomic struct S s; __atom_atomic_load(&s); return 0; }' > "$work/broken.c"
+echo 'struct S; int main(void){struct S *p=0; __atom_atomic_load(p); return 0;}' > "$work/broken.c"
 reject 'unsupported atomic operand type' "$work/broken.c"
 echo 'int main(void){ __atom_atomic_load(5); return 0; }' > "$work/broken.c"
 reject 'atomic operation requires a pointer' "$work/broken.c"
@@ -3153,7 +4796,7 @@ int const static c = 5;
 static int sx = 5;
 static int sarr[3] = {1, 2, 3};
 static constexpr int sc = 6;
-int *pc = &sc;
+const int *pc = &sc;
 static _Thread_local int tlsx = 4;
 int tent;
 int tent;
@@ -3307,353 +4950,287 @@ reject 'function definition is not allowed here' "$work/broken.c"
 echo 'int f(void); static int f(void){return 0;} int main(void){return f();}' > "$work/broken.c"
 reject 'static declaration follows non-static declaration' "$work/broken.c"
 
-cat > "$work/tu1.c" <<'SRC'
-static int x = 10;
-static int same_name(void) { return x + 100; }
-static int hidden(void) { return 7; }
-typedef int T;
-enum En { EA = 1, EB = 2 };
-struct S { int a; };
-int shared;
-extern int cross;
-int get1(void) { return same_name() + hidden() + EA + (int)sizeof(T) + (int)sizeof(struct S); }
-int get_cross(void) { return cross; }
-int *get_shared(void) { return &shared; }
-SRC
-cat > "$work/tu2.c" <<'SRC'
-static int x = 20;
-static int same_name(void) { return x + 200; }
-typedef long T;
-enum En { EA = 5, EC = 6 };
-struct S { int a; long b; };
-int shared = 3;
-int cross = 9;
-int get2(void) { return same_name() + EA + EC + (int)sizeof(T) + (int)sizeof(struct S); }
-int get1(void);
-int get2(void);
-int get_cross(void);
-int *get_shared(void);
+cat > "$work/literals.c" <<'SRC'
+#if !__has_c_attribute(unsequenced) || !__has_c_attribute(__reproducible__)
+#error missing function attribute
+#endif
+int foo(int a) [[unsequenced]] { return a+1; }
+int bar(int a) [[reproducible]] { return a+1; }
+int *addr(void) { return &(static thread_local int){40}; }
+struct Bits { unsigned x:3; signed y:4; };
+constexpr struct Bits bits = {5,-3};
+static_assert(bits.x==5 && bits.y==-3);
+union U { int n; double d; };
+constexpr union U u = {.d=1.5};
+static_assert(u.d==1.5);
+struct P { int x; double y; };
+struct A { struct P p; long z; };
+constexpr struct A a = {{-4, 2.5}, 6};
+constexpr struct A c = a;
+static_assert(c.p.x==-4);
+constexpr int *nullp = nullptr;
+static_assert(a.p.x == -4 && a.p.y == 2.5 && a.z == 6);
+constexpr int nums[] = { 2, 3, 4 };
+static_assert(sizeof(nums)==12);
+static_assert((constexpr struct P){7, 1}.x==7);
+static_assert((constexpr int){3}==3);
+int *next(void) { return &(static int){40}; }
 int main(void) {
-    int a = get1();
-    int b = get2();
-    int c = get_cross();
-    *get_shared() = 11;
-    if (a != 110 + 7 + 1 + 4 + 4) return 1;
-    if (b != 220 + 5 + 6 + 8 + 16) return 2;
-    if (c != 9 || shared != 11) return 3;
-    return 42;
+ int *q=addr(); *q=foo(*q); if (bar(*addr())!=42 || nullp) return 2;
+ constexpr struct A b = {{2,4},6};
+ constexpr int n[] = {1,3};
+ static_assert(b.p.x == 2);
+ int *p = next();
+ (*p)++;
+ if (next()!=p || *next()!=41 || b.p.y!=4 || nums[1]!=3 || n[1]!=3) return 1;
+ return *p + (register int){1};
 }
 SRC
 for mode in -O0 -Oz; do
-    "$compiler" "$mode" "$work/tu1.c" "$work/tu2.c" -o "$work/multi"
-    status_is 42 "$work/multi"
-    "$compiler" "$mode" "$work/tu2.c" "$work/tu1.c" -o "$work/multi-rev"
-    status_is 42 "$work/multi-rev"
+    "$compiler" "$mode" "$work/literals.c" -o "$work/literals"
+    status_is 42 "$work/literals"
 done
-if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
-    for mode in -O0 -Oz; do
-        "$compiler" "$mode" -c "$work/tu1.c" "$work/tu2.c" -o "$work/multi.o"
-        "${REFERENCE_CC:-cc}" "$work/multi.o" -o "$work/multi-linked"
-        status_is 42 "$work/multi-linked"
-    done
-fi
-cat > "$work/inline-lib.c" <<'SRC'
-inline int inline_value(void) { return 3; }
-int get_inline(void) { return inline_value(); }
-SRC
-cat > "$work/inline-ext.c" <<'SRC'
-extern inline int inline_value(void) { return 3; }
-int get_inline(void);
-int main(void) { return get_inline() == 3 && inline_value() == 3 ? 42 : 1; }
-SRC
-cat > "$work/inline-proto.c" <<'SRC'
-int inline_value(void);
-inline int inline_value(void) { return 3; }
-int main(void) { return inline_value() == 3 ? 42 : 1; }
-SRC
-cat > "$work/inline-after.c" <<'SRC'
-inline int inline_value(void) { return 3; }
-int inline_value(void);
-int main(void) { return inline_value() == 3 ? 42 : 1; }
-SRC
-for mode in -O0 -Oz; do
-    "$compiler" "$mode" "$work/inline-lib.c" "$work/inline-ext.c" -o "$work/inline"
-    status_is 42 "$work/inline"
-    "$compiler" "$mode" "$work/inline-ext.c" "$work/inline-lib.c" -o "$work/inline"
-    status_is 42 "$work/inline"
-    "$compiler" "$mode" "$work/inline-proto.c" -o "$work/inline-proto"
-    status_is 42 "$work/inline-proto"
-    "$compiler" "$mode" "$work/inline-after.c" -o "$work/inline-after"
-    status_is 42 "$work/inline-after"
-done
-if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
-    for mode in -O0 -Oz; do
-        "$compiler" "$mode" -c "$work/inline-lib.c" -o "$work/inline-lib.o"
-        "$compiler" "$mode" -c "$work/inline-ext.c" -o "$work/inline-ext.o"
-        "${REFERENCE_CC:-cc}" "$work/inline-lib.o" "$work/inline-ext.o" -o "$work/inline-linked"
-        status_is 42 "$work/inline-linked"
-    done
-fi
-echo 'inline int bad_inline_object; int main(void){return 0;}' > "$work/broken.c"
-reject 'inline requires a function declaration' "$work/broken.c"
-echo 'constexpr int arr[2] = {1, 2}; int main(void){arr[0] = 3; return arr[0];}' > "$work/broken.c"
+echo 'constexpr int n = 1; int *p = &n;' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo 'constexpr int a[]={1}; int main(void){a[0]=5;}' > "$work/broken.c"
 reject 'modification of const object' "$work/broken.c"
-echo 'int dup(void){return 1;} int main(void){return dup();}' > "$work/dup1.c"
-echo 'int dup(void){return 2;}' > "$work/dup2.c"
-"$compiler" "$work/dup1.c" "$work/dup2.c" -o "$work/dup" >"$work/error" 2>&1 && fail=1 || fail=0
-if [ "$fail" -ne 0 ]; then
-    echo "expected duplicate external definition to fail" >&2
-    exit 1
-fi
-grep -F 'invalid function definition' "$work/error" >/dev/null
+echo 'int main(void){return *&(register int){1};}' > "$work/broken.c"
+reject 'cannot take address of register object' "$work/broken.c"
+echo 'int main(void){return (static register int){1};}' > "$work/broken.c"
+reject 'invalid register compound literal' "$work/broken.c"
+echo 'int main(void){return (static int)1;}' > "$work/broken.c"
+reject 'expected compound literal initializer' "$work/broken.c"
+echo 'struct X{unsigned x:3;}; constexpr struct X x={8};' > "$work/broken.c"
+reject 'constexpr initializer is out of range' "$work/broken.c"
+echo 'int x; struct X{int *p;}; constexpr struct X a={&x};' > "$work/broken.c"
+reject 'constexpr pointer must be null' "$work/broken.c"
+echo 'int x [[reproducible]];' > "$work/broken.c"
+reject 'function attribute requires a function type' "$work/broken.c"
+echo 'int f(void) [[unsequenced(1)]];' > "$work/broken.c"
+reject 'invalid attribute argument' "$work/broken.c"
 
-cat > "$work/freestanding.c" <<'SRC'
-#include <setjmp.h>
-#include <stdckdint.h>
-#include <stdbit.h>
-#include <stdalign.h>
-#include <stdnoreturn.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <limits.h>
-#include <stdarg.h>
-struct CExprS { int a; int b; };
-constexpr int cexpr_arr[] = {10, 20, 30};
-constexpr struct CExprS cexpr_s = {4, 5};
-int g;
-static void jump_now(jmp_buf env, int v) { g = 99; longjmp(env, v); }
-noreturn void stop_here(void);
-int test_jmp(void) {
-    jmp_buf env;
-    volatile int x = 3;
-    int r = setjmp(env);
-    if (r == 0) {
-        x = 5;
-        jump_now(env, 9);
-    }
-    return r + x;
-}
-int check_name(void) { return __func__[0] == 'c' && __func__[6] == 'n'; }
+cat > "$work/u.c" <<'SRC'
+union U { int i,j; };
+struct P {union U a,b;};
+struct Anon { int x; union {int y,z;}; };
+constexpr union U u={.j=42};
+constexpr union U c=u;
+constexpr union U zero={};
+constexpr struct P p={{.j=40},{.i=2}};
+constexpr struct P q=p;
+constexpr struct Anon a={.z=42};
+static_assert(sizeof(u.i)==4);
+static_assert(u.j==42 && c.j==42 && zero.i==0);
+static_assert(a.z==42 && q.a.j+q.b.i==42);
+static_assert((constexpr union U){.j=42}.j==42);
+int main(void){constexpr union U v=c; static_assert(v.j==42); return v.j;}
+SRC
+cat > "$work/nested.c" <<'SRC'
+union U { int a,b; };
+struct P { union U u; };
+constexpr union U x={.b=42};
+constexpr struct P p={.u=x};
+static_assert(p.u.b==42);
+constexpr struct P q={.u.b=1,.u={}};
+static_assert(q.u.a==0);
+int main(void){return p.u.b;}
+SRC
+cat > "$work/qa.c" <<'SRC'
 int main(void) {
-    if (test_jmp() != 14 || g != 99) return 1;
-    if (!check_name()) return 2;
-    unsigned char c = 0;
-    if (ckd_add(&c, 200, 100) != 1 || c != 44) return 3;
-    unsigned _BitInt(7) b = 0;
-    if (ckd_add(&b, 100, 20) || b != 120) return 4;
-    if (!ckd_add(&b, 100, 40) || b != 12) return 5;
-    unsigned int v = 0x1000;
-    if (stdc_leading_zeros(v) != 19 || stdc_bit_width(v) != 13) return 6;
-    if (stdc_leading_zeros((unsigned _BitInt(7))0) != 7) return 7;
-    if (stdc_first_leading_one(0x1000U) != 20 || stdc_count_ones(0xf0U) != 4) return 8;
-    if (!stdc_has_single_bit(8U) || stdc_has_single_bit(9U)) return 9;
-    if ((unsigned)stdc_bit_floor(0x1000U) != 0x1000U || (unsigned)stdc_bit_ceil(5U) != 8U) return 10;
-    alignas(16) int aligned = 4;
-    if (((unsigned long)&aligned & 15) != 0) return 11;
-    if (__STDC_IEC_60559_COMPLEX__ != 201404L) return 12;
-    constexpr int local_arr[3] = {1, 2, 3};
-    constexpr struct CExprS local_s = {6, 7};
-    if (cexpr_arr[1] != 20 || cexpr_s.b != 5 || local_arr[2] != 3 || local_s.a != 6) return 13;
-    return 42;
+    auto int x=40;
+    int auto y=2;
+    const auto z=x+y;
+    constexpr auto f=1.5f;
+    constexpr auto d=2.5;
+    constexpr auto e=4.0L;
+    constexpr auto m=2.5dd;
+    constexpr auto c=2.5+1.0i;
+    static_assert(f+d==e && m==2.5dd && c==2.5+1.0i);
+    if (f+d!=e || m!=2.5dd || c!=2.5+1.0i) return 1;
+    return z;
 }
 SRC
 for mode in -O0 -Oz; do
-    "$compiler" "$mode" "$work/freestanding.c" -o "$work/freestanding"
-    status_is 42 "$work/freestanding"
+    for src in u nested qa; do
+        "$compiler" "$mode" "$work/$src.c" -o "$work/constant"
+        status_is 42 "$work/constant"
+    done
 done
-if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
-    cat > "$work/libc.c" <<'SRC'
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <math.h>
-#include <ctype.h>
-#include <errno.h>
-#include <assert.h>
-#include <inttypes.h>
-#include <stdint.h>
-#include <limits.h>
-#include <locale.h>
-#include <signal.h>
-#include <time.h>
-#include <fenv.h>
-#include <setjmp.h>
-#include <stdbit.h>
-#include <stdckdint.h>
-#include <tgmath.h>
-#include <complex.h>
-#include <threads.h>
-static int once_count;
-static void do_once(void) { once_count++; }
-static int worker_ret(void *arg) { return (int)(long)arg + 1; }
-static tss_t key;
+for member in u.i c.i a.y q.a.i q.b.j zero.j; do
+    cat "$work/u.c" > "$work/broken.c"
+    echo "static_assert($member >= 0);" >> "$work/broken.c"
+    reject 'expected a supported integer constant expression' "$work/broken.c"
+done
+echo 'constexpr int a=1,b=2;' > "$work/broken.c"
+reject 'constexpr requires one declarator' "$work/broken.c"
+echo 'constexpr struct New {int x;} a={1};' > "$work/broken.c"
+reject 'type definition in constexpr declaration' "$work/broken.c"
+echo 'struct A {volatile int x;}; struct B {struct A a[2];}; constexpr struct B b={};' > "$work/broken.c"
+reject 'invalid constexpr declaration' "$work/broken.c"
+echo 'struct A {int *restrict p;}; constexpr struct A a={};' > "$work/broken.c"
+reject 'invalid constexpr declaration' "$work/broken.c"
+echo 'int f(void){const auto x=1; x=2; return x;}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
+
+cat > "$work/inference.c" <<'SRC'
+#define VAL(n) ((n)*2)
+int data[3]={1,2,3};
+int add(int a,int b){return a+b;}
+auto g=VAL(20);
+static auto offset=&data[1];
+auto text="abc";
+auto call=add;
+constexpr auto f=0.5;
+constexpr auto zero=nullptr;
+constexpr auto pn=(int*)0;
+thread_local auto tls=4;
+struct A{int x;};
+constexpr struct A a={42};
+constexpr auto b=a;
+static_assert(b.x==42 && sizeof(g)==4);
+int inc(void){ static auto n=40;return ++n; }
+int main(void){
+    register auto x=2;
+    alignas(16) auto y=40L;
+    static thread_local auto q=3;
+    constexpr auto local=b;
+    static_assert(local.x==42);
+    if (inc()!=41 || inc()!=42 || tls!=4 || q!=3) return 1;
+    if (f!=0.5 || pn || zero || text[1]!='b' || offset!=data+1 || x+y!=42) return 2;
+    if ((unsigned long)&y%16) return 3;
+    return call(g,*offset);
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/inference.c" -o "$work/inference"
+    status_is 42 "$work/inference"
+    "$compiler" "$mode" -c "$work/inference.c" -o "$work/inference.o"
+    if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+        "${REFERENCE_CC:-cc}" "$work/inference.o" -o "$work/inference"
+        status_is 42 "$work/inference"
+    fi
+done
+echo 'int x=3; int f(void){auto x=x; return x;}' > "$work/broken.c"
+reject 'auto object referenced in its initializer' "$work/broken.c"
+echo 'auto int x=1;' > "$work/broken.c"
+reject 'invalid auto declaration' "$work/broken.c"
+echo 'int f(void){register auto x=1; int *p=&x; return *p;}' > "$work/broken.c"
+reject 'cannot take address of register object' "$work/broken.c"
+echo 'int f(void){auto x=(void)1; return 0;}' > "$work/broken.c"
+reject 'invalid auto initializer' "$work/broken.c"
+echo 'auto x=1,y=2;' > "$work/broken.c"
+reject 'invalid auto declarator' "$work/broken.c"
+echo 'int f(void); static auto x=f();' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
+# Type inference must not retain helpers or emit two copies of the IR.
+echo 'constexpr auto d=1.25dd+2.25dd; int main(void){return 42;}' > "$work/probe.c"
+echo 'constexpr _Decimal64 d=1.25dd+2.25dd; int main(void){return 42;}' > "$work/typed.c"
+"$compiler" "$work/probe.c" -o "$work/probe"
+"$compiler" "$work/typed.c" -o "$work/typed"
+cmp "$work/probe" "$work/typed"
+echo 'auto x=40+2; int main(void){return x;}' > "$work/probe.c"
+"$compiler" --emit-ir "$work/probe.c" > "$work/probe.ir"
+test "$(grep -c '^bin +' "$work/probe.ir")" = 1
+
+cat > "$work/related.c" <<'SRC'
+int table[3] = {4,5,6};
+int *entry = &2[table];
+const int *selected = 1 ? table : (const int *)table;
+int check(int n) {
+    if (*entry != 6 || selected != table) return 4;
+    int a[3][n];
+    const int (*p)[n] = a;
+    volatile int *v = a[1];
+    const volatile int *q = &2[v];
+    2[1[a]] = 42;
+    if (p >= a+2 || (a+2)-p != 2 || p-(a+1) != -1) return 1;
+    if (q <= v || v-q != -2 || q-v != 2 || q != &a[1][2]) return 2;
+    if (1["abc"] != 'b') return 3;
+    return 2[1[p]];
+}
+int main(void) { return check(5); }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/related.c" -o "$work/related"
+    status_is 42 "$work/related"
+done
+echo 'int a; const int b=0; int *p=1 ? &a : &b;' > "$work/broken.c"
+reject 'pointer conversion discards qualifiers' "$work/broken.c"
+echo 'int f(const int **p, int **q){return p < q;}' > "$work/broken.c"
+reject 'invalid relational pointer comparison' "$work/broken.c"
+echo 'long f(const int **p, int **q){return p - q;}' > "$work/broken.c"
+reject 'invalid pointer arithmetic' "$work/broken.c"
+echo 'int f(int *p){return 1.0[p];}' > "$work/broken.c"
+reject 'subscript requires integer index' "$work/broken.c"
+echo 'int f(const int *p){return 1[p]=3;}' > "$work/broken.c"
+reject 'modification of const object' "$work/broken.c"
+
+cat > "$work/null-source.c" <<'SRC'
+typedef typeof(nullptr) N;
+typedef int (*Fn)(void);
+Fn global = (void *)0;
+N a = 1-1, b = (void *)0;
+int answer(void) { return 42; }
+Fn select(int c) { return c ? answer : (void *)0; }
+N pass(N v) { return v; }
 int main(void) {
-    char buf[64];
-    int n = snprintf(buf, sizeof buf, "%d %s %.2f", 42, "ok", 1.5);
-    if (n != 10 || strcmp(buf, "42 ok 1.50") != 0) return 1;
-    char *p = malloc(16);
-    if (!p) return 2;
-    strcpy(p, "hello");
-    if (strlen(p) != 5 || p[1] != 'e') return 3;
-    free(p);
-    if (sqrt(4.0) != 2.0 || sqrt(16.0f) != 4.0f || pow(2.0, 3.0) != 8.0) return 4;
-    if (fabs(-2.5) != 2.5 || !isnan(NAN) || !isinf(INFINITY) || !isfinite(1.0)) return 5;
-    if (!isalpha('a') || tolower('B') != 'b') return 6;
-    errno = 0;
-    if (strtol("999999999999999999999999", (char **)0, 10) <= 0 || errno != ERANGE) return 7;
-    if (INT64_MAX != 9223372036854775807L || strcmp(PRId64, "ld") != 0) return 8;
-    assert(1 + 1 == 2);
-    if (!setlocale(LC_ALL, "C")) return 9;
-    struct lconv *lc = localeconv();
-    if (!lc || strcmp(lc->decimal_point, ".") != 0 || sizeof(struct lconv) != 96) return 10;
-    time_t now = time((time_t *)0);
-    if (now <= 0) return 11;
-    struct tm *tm = gmtime(&now);
-    if (!tm || tm->tm_year < 100 || sizeof(struct tm) != 56) return 12;
-    char tbuf[32];
-    if (strftime(tbuf, sizeof tbuf, "%Y", tm) < 4) return 13;
-    FILE *f = tmpfile();
-    if (!f) return 14;
-    if (fputs("abc", f) < 0) return 15;
-    rewind(f);
-    char line[8];
-    if (!fgets(line, sizeof line, f) || strcmp(line, "abc") != 0 || fclose(f) != 0) return 16;
-    void (*old)(int) = signal(SIGINT, SIG_IGN);
-    if (old == SIG_ERR) return 17;
-    signal(SIGINT, SIG_DFL);
-    if (fegetround() != FE_TONEAREST || fesetround(FE_DOWNWARD) != 0 || fegetround() != FE_DOWNWARD) return 18;
-    if (fesetround(FE_TONEAREST) != 0) return 19;
-    thrd_t th;
-    if (thrd_create(&th, worker_ret, (void *)41) != thrd_success) return 20;
-    int res = 0;
-    if (thrd_join(th, &res) != thrd_success || res != 42) return 21;
-    mtx_t m;
-    if (mtx_init(&m, mtx_plain) != thrd_success || mtx_lock(&m) != thrd_success ||
-        mtx_unlock(&m) != thrd_success) return 22;
-    mtx_destroy(&m);
-    once_flag once = ONCE_FLAG_INIT;
-    call_once(&once, do_once);
-    call_once(&once, do_once);
-    if (once_count != 1) return 23;
-    if (tss_create(&key, (tss_dtor_t)0) != thrd_success) return 24;
-    if (tss_set(key, (void *)0x1234) != thrd_success || tss_get(key) != (void *)0x1234) return 25;
-    tss_delete(key);
-    double complex zz = -9.0 + 0.0 * I;
-    if (cabs(sqrt(zz) - 3.0 * I) > 1e-12) return 26;
-    if (cabs(cexp(0.0 + 0.0 * I) - 1.0) > 1e-12) return 27;
-    if (cabs(csqrt(-4.0 + 0.0 * I) - 2.0 * I) > 1e-12) return 28;
-    jmp_buf jb;
-    int jr = setjmp(jb);
-    if (jr == 0) longjmp(jb, 7);
-    if (jr != 7) return 29;
-    unsigned char uc = 0;
-    if (ckd_add(&uc, 200, 100) != 1 || uc != 44) return 30;
-    if (stdc_leading_zeros(0U) != 32 || stdc_count_ones(0xf0U) != 4) return 31;
-    fprintf(stdout, "stdio ok\n");
-    fflush(stdout);
-    return 42;
+    Fn p = (void *)0;
+    N n = (void *)0;
+    n = 3-3;
+    if (n != 0 || pass((void *)0) != nullptr || a != b) return 1;
+    if (p != (void *)0 || (void *)0 != global) return 2;
+    if (select(0) || !select(1)) return 3;
+    if (!_Generic(1 ? (void *)0 : p, Fn: 1, default: 0)) return 4;
+    return select(1)();
 }
 SRC
-    for mode in -O0 -Oz; do
-        "$compiler" "$mode" -lc "$work/libc.c" -o "$work/libc-test"
-        status_is 42 "$work/libc-test" >"$work/libc-out"
-        grep -Fx 'stdio ok' "$work/libc-out" >/dev/null
-    done
-    cat > "$work/libc-c23.c" <<'SRC'
-#include <stddef.h>
-#include <math.h>
-#include <string.h>
-#include <stdlib.h>
-#include <stdio.h>
-static int choose(int x) {
-    if (x == 1) return 10;
-    unreachable();
-}
-int main(void) {
-    if (choose(1) != 10) return 1;
-    if (fmaximum(2.0, 3.0) != 3.0 || fminimum(2.0, 3.0) != 2.0) return 2;
-    if (fmaximumf(2.0f, 3.0f) != 3.0f || fminimuml(2.0L, 3.0L) != 2.0L) return 3;
-    if (fmaximum_num(1.0, 4.0) != 4.0 || fminimum_mag(-5.0, 3.0) != 3.0) return 4;
-    if (sinpi(0.5) != 1.0 || cospi(0.0) != 1.0 || tanpi(0.0) != 0.0) return 5;
-    if (asinpi(1.0) != 0.5 || acospi(1.0) != 0.0 || atan2pi(0.0, 1.0) != 0.0) return 6;
-    if (roundeven(2.5) != 2.0 || roundeven(3.5) != 4.0) return 7;
-    if (!(nextup(1.0) > 1.0) || !(nextdown(1.0) < 1.0)) return 8;
-    if (!issubnormal(0x1p-1030) || issubnormal(1.0)) return 9;
-    char *d = strdup("abc");
-    if (!d || strcmp(d, "abc") != 0) return 10;
-    free(d);
-    char *e = strndup("abcdef", 3);
-    if (!e || strcmp(e, "abc") != 0) return 11;
-    free(e);
-    char dst[8] = {0};
-    char *end = memccpy(dst, "xyz", 'y', 3);
-    if (!end || dst[0] != 'x' || dst[1] != 'y' || dst[2] != 0) return 12;
-    puts("c23 ok");
-    return 42;
-}
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/null-source.c" -o "$work/null-source"
+    status_is 42 "$work/null-source"
+done
+for bad in 'typeof(nullptr) n=(int*)0;' \
+           'int f(void *p){typeof(nullptr) n=p;return !n;}' \
+           'typeof(nullptr) f(void){return (typeof(nullptr))0;}' \
+           'int f(void){typeof(nullptr) n=1;return !n;}'; do
+    echo "$bad" > "$work/broken.c"
+    reject 'expected nullptr_t value' "$work/broken.c"
+done
+echo 'int f(void){return (void*)0 == 1;}' > "$work/broken.c"
+reject 'invalid pointer comparison' "$work/broken.c"
+echo 'int f(int (*p)(void)){return p == (void*)1;}' > "$work/broken.c"
+reject 'incompatible function pointer conversion' "$work/broken.c"
+
+cat > "$work/skip-static.c" <<'SRC'
+extern long double ext(void);
+extern int *missing(void);
+static_assert(1 || (int)ext());
+static_assert(!(0 && (int)ext()));
+int data[4]={0,42,2,3};
+int *a = 1 ? data+1 : missing();
+int *b = 0 ? data + (1/0) : data+1;
+int *c = data + (1 || (1/0));
+int *d = data + (0 && (int)ext());
+int *e = (1 ? data : (missing(),data)) + (-1 == 4294967295u);
+int *f = 0 ? missing() : 1 ? data+1 : missing();
+int main(void) { return a==b && b==c && d==data && e==a && f==e ? *c : 1; }
 SRC
-    for mode in -O0 -Oz; do
-        "$compiler" "$mode" -lc "$work/libc-c23.c" -o "$work/libc-c23"
-        status_is 42 "$work/libc-c23" >"$work/libc-c23-out"
-        grep -Fx 'c23 ok' "$work/libc-c23-out" >/dev/null
-    done
-    cat > "$work/decround.c" <<'SRC'
-#include <fenv.h>
-int main(void) {
-    _Decimal64 a = 1.0dd, b = 3.0dd, c = 2.0dd;
-    fesetround(FE_TONEAREST);
-    _Decimal64 rn = a / b;
-    _Decimal64 qn = c / b;
-    fesetround(FE_DOWNWARD);
-    _Decimal64 rd = a / b;
-    _Decimal64 qd = c / b;
-    _Decimal64 nd = (-a) / b;
-    fesetround(FE_UPWARD);
-    _Decimal64 ru = a / b;
-    _Decimal64 qu = c / b;
-    _Decimal64 nu = (-a) / b;
-    fesetround(FE_TOWARDZERO);
-    _Decimal64 rz = a / b;
-    if (!(rd == rn && rn < ru && rd == rz)) return 1;
-    if (!(qd < qn && qn == qu)) return 2;
-    if (!(nd < rn * -1.0dd && rn * -1.0dd == nu)) return 3;
-    fesetround(FE_DOWNWARD);
-    _Decimal32 sd = 1.0df + 1e-7df;
-    fesetround(FE_UPWARD);
-    _Decimal32 su = 1.0df + 1e-7df;
-    if (!(sd == 1.0df && su > 1.0df)) return 4;
-    _Decimal32 maxv = 9.999999e96df;
-    fesetround(FE_DOWNWARD);
-    _Decimal32 od = maxv * 10.0df;
-    _Decimal32 nod = (-maxv) * 10.0df;
-    fesetround(FE_UPWARD);
-    _Decimal32 ou = maxv * 10.0df;
-    _Decimal32 nou = (-maxv) * 10.0df;
-    if (!(od == maxv && ou > maxv && nou == -maxv && nod < -maxv)) return 5;
-    fesetround(FE_UPWARD);
-    _Decimal32 uu = 1e-101df / 10.0df;
-    fesetround(FE_DOWNWARD);
-    _Decimal32 ud = 1e-101df / 10.0df;
-    if (!(uu == 1e-101df && ud == 0.0df)) return 6;
-    fesetround(FE_TONEAREST);
-    return 42;
-}
-SRC
-    for mode in -O0 -Oz; do
-        "$compiler" "$mode" -lc "$work/decround.c" -o "$work/decround"
-        status_is 42 "$work/decround"
-    done
-fi
-cat > "$work/broken.c" <<'SRC'
-#include <stdckdint.h>
-int main(void) { double d; return ckd_add(&d, 1, 2); }
-SRC
-reject 'unsupported checked arithmetic result type' "$work/broken.c"
-cat > "$work/broken.c" <<'SRC'
-#include <stdckdint.h>
-int main(void) { int r; return ckd_add(&r, 1.0, 2); }
-SRC
-reject 'unsupported checked arithmetic operand type' "$work/broken.c"
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/skip-static.c" -o "$work/skip-static"
+    status_is 42 "$work/skip-static"
+    "$compiler" "$mode" -c "$work/skip-static.c" -o "$work/skip-static.o"
+    if command -v nm >/dev/null; then
+        test -z "$(nm -u "$work/skip-static.o")"
+    fi
+done
+for bad in '1 << 32' '2147483647 + 1' '(-9223372036854775807L-1)/-1' '9223372036854775807L'; do
+    echo "int x; int *p = &x + ($bad);" > "$work/broken.c"
+    reject 'invalid integer constant operation' "$work/broken.c"
+done
+echo 'int x; int *p = 1 ? &x + (1/0) : &x;' > "$work/broken.c"
+reject 'division by zero in constant expression' "$work/broken.c"
+echo 'int x; int *p = 1 ? &x : 7;' > "$work/broken.c"
+reject 'incompatible conditional operands' "$work/broken.c"
 
 if command -v python3 >/dev/null 2>&1; then
     script_dir=$(dirname "$0")

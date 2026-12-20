@@ -1,5 +1,4 @@
 /* Shared storage and Linux I/O. The seed build declares syscall via unistd.h. */
-#include "atom.h"
 char source[1048576];
 long source_size;
 char *input_name;
@@ -78,41 +77,6 @@ void fail(char *message) {
     if (pending_output) syscall(87, pending_output, 0, 0);
     diagnostic(message);
     syscall(60, 1, 0, 0);
-}
-
-long lzss_unpack(unsigned char *src, long len, char *dst, long cap) {
-    long in = 0;
-    long out = 0;
-    while (in < len) {
-        long tok = src[in];
-        in = in + 1;
-        if (tok < 128) {
-            long count = tok + 1;
-            if (out + count >= cap) fail("corrupt compressed text");
-            while (count) {
-                dst[out] = (char)src[in];
-                out = out + 1;
-                in = in + 1;
-                count = count - 1;
-            }
-        } else {
-            long count = (tok & 127) + 3;
-            if (in + 2 > len) fail("corrupt compressed text");
-            long dist = (long)src[in] | ((long)src[in + 1] << 8);
-            in = in + 2;
-            if (dist <= 0 || dist > out || out + count >= cap)
-                fail("corrupt compressed text");
-            long from = out - dist;
-            while (count) {
-                dst[out] = dst[from];
-                out = out + 1;
-                from = from + 1;
-                count = count - 1;
-            }
-        }
-    }
-    dst[out] = 0;
-    return out;
 }
 
 long open_input(char *path) {
@@ -290,3 +254,7 @@ long create_output(char *path, char *temp) {
     pending_output = temp;
     return fd;
 }
+
+/* Translation uses round-to-nearest-even and never raises runtime exceptions. */
+int __atom_dec_round(void) { return 0; }
+void __atom_dec_raise(int flags) { (void)flags; }

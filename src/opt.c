@@ -2,7 +2,6 @@
  * A branch may shrink monotonically. The offset map is also used to move
  * function symbols and non-branch relocations after laying out the code.
  */
-#include "atom.h"
 int code_map[1048576];
 
 long original_width(long index) {
