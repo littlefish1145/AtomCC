@@ -56,6 +56,7 @@ void write_object(char *path) {
     long fi = 0;
     while (fi < fix_count) {
         long fs = fix_symbol[fi];
+        if (fs > 0) object_index[fs] = 1;
         if (!(fix_kind[fi] == 4 && fs > 0 && helper_global[fs])) reloc_count = reloc_count + 1;
         fi = fi + 1;
     }
@@ -116,6 +117,7 @@ void write_object(char *path) {
     long plain_fix_count = 0;
     long df = 0;
     while (df < data_fix_count) {
+        if (data_fix_symbol[df] > 0) object_index[data_fix_symbol[df]] = 1;
         long found = -1;
         if (has_tls) {
             long tg = 1;
@@ -151,9 +153,20 @@ void write_object(char *path) {
     long symbols = 2;
 
     elf_symbol(1, 0, 3, 2, 0, 0);
-    long g = 1;
-    while (g <= globals) {
-        if (!helper_global[g] && g_kind[g] < GLOBAL_TYPEDEF && (g_const[g] || g_static[g])) {
+    /* Before numbering, object_index marks references in surviving relocations.
+     * ELF requires local symbols to precede externally visible ones. */
+    long first_global = 0;
+    long binding = 0;
+    long g;
+    while (binding < 2) {
+        if (binding) first_global = symbols;
+        g = 0;
+        while (g < globals) {
+            g = g + 1;
+            if (helper_global[g] || g_kind[g] >= GLOBAL_TYPEDEF ||
+                binding != (!g_const[g] && !g_static[g])) continue;
+            if (!object_index[g] && !(g_kind[g] == GLOBAL_FUNCTION ? g_defined[g] : g_allocated[g]))
+                continue;
             long index = 0;
             long value = 0;
             long info = 1;
@@ -177,42 +190,10 @@ void write_object(char *path) {
                 }
             }
             object_index[g] = symbols;
-            elf_symbol(symbols, symbol_name(g), info, index, value, g_size[g]);
+            elf_symbol(symbols, symbol_name(g), info + binding * 16, index, value, g_size[g]);
             symbols = symbols + 1;
         }
-        g = g + 1;
-    }
-    long first_global = symbols;
-    g = 1;
-    while (g <= globals) {
-        if (g_kind[g] < GLOBAL_TYPEDEF && !g_const[g] && !g_static[g] && !helper_global[g]) {
-            long index = 0;
-            long value = 0;
-            long info = 17;
-            if (g_kind[g] == GLOBAL_FUNCTION) {
-                info = 18;
-                if (g_defined[g]) {
-                    index = 1;
-                    value = g_address[g] - 232;
-                }
-            } else if (g_tls[g] && g_allocated[g]) {
-                index = object_tls_sec[g] == 1 ? 9 : 10;
-                value = object_tls_off[g];
-                info = 22;
-            } else if (g_allocated[g]) {
-                if (g_address[g] >= bss_base) {
-                    index = 3;
-                    value = g_address[g] - bss_base;
-                } else {
-                    index = 2;
-                    value = g_address[g] - data_base;
-                }
-            }
-            object_index[g] = symbols;
-            elf_symbol(symbols, symbol_name(g), info, index, value, g_size[g]);
-            symbols = symbols + 1;
-        }
-        g = g + 1;
+        binding = binding + 1;
     }
     long i = 0;
     long rel = 0;
@@ -259,33 +240,22 @@ void write_object(char *path) {
         write_all(fd, (char *)zero, rela_offset - (data_offset + dc));
     }
     write_all(fd, object_relas, reloc_count * 24);
-    i = 0;
-    while (i < data_fix_count) {
-        if (object_extra_fix_tls[i] >= 0) {
-            long dg = data_fix_symbol[i];
-            long index = dg > 0 ? object_index[dg] : 1;
-            long addend = data_fix_addend[i];
-            char record[24];
-            put(record, 0, object_extra_fix_tls[i], 8);
-            put(record, 8, (index << 32) + 1, 8);
-            put(record, 16, addend, 8);
-            write_all(fd, record, 24);
+    long tls = 1;
+    while (tls >= 0) {
+        i = 0;
+        while (i < data_fix_count) {
+            if ((object_extra_fix_tls[i] >= 0) == tls) {
+                long dg = data_fix_symbol[i];
+                long index = dg > 0 ? object_index[dg] : 1;
+                char record[24];
+                put(record, 0, tls ? object_extra_fix_tls[i] : data_fix_site[i], 8);
+                put(record, 8, (index << 32) + 1, 8);
+                put(record, 16, data_fix_addend[i], 8);
+                write_all(fd, record, 24);
+            }
+            i = i + 1;
         }
-        i = i + 1;
-    }
-    i = 0;
-    while (i < data_fix_count) {
-        if (object_extra_fix_tls[i] < 0) {
-            long dg = data_fix_symbol[i];
-            long index = dg > 0 ? object_index[dg] : 1;
-            long addend = data_fix_addend[i];
-            char record[24];
-            put(record, 0, data_fix_site[i], 8);
-            put(record, 8, (index << 32) + 1, 8);
-            put(record, 16, addend, 8);
-            write_all(fd, record, 24);
-        }
-        i = i + 1;
+        tls = tls - 1;
     }
     write_all(fd, object_symbols, symbols * 24);
     write_all(fd, object_strings, object_string_size);

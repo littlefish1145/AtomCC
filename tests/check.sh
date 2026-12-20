@@ -4646,4 +4646,35 @@ reject 'invalid pointer comparison' "$work/broken.c"
 echo 'int f(int (*p)(void)){return p == (void*)1;}' > "$work/broken.c"
 reject 'incompatible function pointer conversion' "$work/broken.c"
 
+cat > "$work/skip-static.c" <<'SRC'
+extern long double ext(void);
+extern int *missing(void);
+static_assert(1 || (int)ext());
+static_assert(!(0 && (int)ext()));
+int data[4]={0,42,2,3};
+int *a = 1 ? data+1 : missing();
+int *b = 0 ? data + (1/0) : data+1;
+int *c = data + (1 || (1/0));
+int *d = data + (0 && (int)ext());
+int *e = (1 ? data : (missing(),data)) + (-1 == 4294967295u);
+int *f = 0 ? missing() : 1 ? data+1 : missing();
+int main(void) { return a==b && b==c && d==data && e==a && f==e ? *c : 1; }
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/skip-static.c" -o "$work/skip-static"
+    status_is 42 "$work/skip-static"
+    "$compiler" "$mode" -c "$work/skip-static.c" -o "$work/skip-static.o"
+    if command -v nm >/dev/null; then
+        test -z "$(nm -u "$work/skip-static.o")"
+    fi
+done
+for bad in '1 << 32' '2147483647 + 1' '(-9223372036854775807L-1)/-1' '9223372036854775807L'; do
+    echo "int x; int *p = &x + ($bad);" > "$work/broken.c"
+    reject 'invalid integer constant operation' "$work/broken.c"
+done
+echo 'int x; int *p = 1 ? &x + (1/0) : &x;' > "$work/broken.c"
+reject 'division by zero in constant expression' "$work/broken.c"
+echo 'int x; int *p = 1 ? &x : 7;' > "$work/broken.c"
+reject 'incompatible conditional operands' "$work/broken.c"
+
 echo "Passed AtomCC regression checks with $compiler"

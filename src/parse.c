@@ -4749,10 +4749,13 @@ void expression_inner(long min) {
                     erase_code(begin);
                     mark_output(mark);
                 } else short_path = branch(op == OR);
+                long context = constant_context;
+                if (known && skip) constant_context = 0;
                 expression(p + 1);
                 rvalue();
+                constant_context = context;
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
-                long right_const = known && constant_start == begin && known_truth(result);
+                long right_const = known && !skip && constant_start == begin && known_truth(result);
                 long right_truth = 0;
                 if (right_const) right_truth = scalar_truth(result, constant_value);
                 else truth_test(result);
@@ -4867,60 +4870,17 @@ void sa_decay(void) {
     }
 }
 
-long sa_int_binary(long op, long a, long b, long ta, long tb, long *out_type) {
-    long common = integer_type(ta, tb);
-    if (op == EQ || op == NE || op == '<' || op == '>' || op == LE || op == GE ||
-        op == AND || op == OR) {
-        *out_type = TY_INT;
-        if (op == AND) return a && b;
-        if (op == OR) return a || b;
-        if (unsigned_type(common)) {
-            unsigned long ua = (unsigned long)a;
-            unsigned long ub = (unsigned long)b;
-            if (op == EQ) return ua == ub;
-            if (op == NE) return ua != ub;
-            if (op == '<') return ua < ub;
-            if (op == '>') return ua > ub;
-            if (op == LE) return ua <= ub;
-            return ua >= ub;
-        }
-        if (op == EQ) return a == b;
-        if (op == NE) return a != b;
-        if (op == '<') return a < b;
-        if (op == '>') return a > b;
-        if (op == LE) return a <= b;
-        return a >= b;
+long checked_constant(long op, long a, long b, long type) {
+    long value;
+    if (!fold_binary(op, a, b, type, &value)) {
+        if (!b && (op == '/' || op == '%')) fail("division by zero in constant expression");
+        fail("invalid integer constant operation");
     }
-    if (op == SHL || op == SHR) {
-        long st = promote(ta);
-        long shift = b & 63;
-        unsigned long uv = (unsigned long)a;
-        long res;
-        if (op == SHL) res = (long)(unsigned_type(st) ? (uv << shift) : (unsigned long)((long)a << shift));
-        else res = unsigned_type(st) ? (long)(uv >> shift) : (a >> shift);
-        *out_type = st;
-        return narrow_bits(st, res);
-    }
-    unsigned long ua = (unsigned long)a;
-    unsigned long ub = (unsigned long)b;
-    long res = 0;
-    if (op == '+') res = (long)(ua + ub);
-    else if (op == '-') res = (long)(ua - ub);
-    else if (op == '*') res = (long)(ua * ub);
-    else if (op == '/') {
-        if (!b) fail("division by zero in constant expression");
-        if (unsigned_type(common)) res = (long)(ua / ub);
-        else res = (long)(a / b);
-    } else if (op == '%') {
-        if (!b) fail("division by zero in constant expression");
-        if (unsigned_type(common)) res = (long)(ua % ub);
-        else res = (long)(a % b);
-    } else if (op == '&') res = (long)(ua & ub);
-    else if (op == '|') res = (long)(ua | ub);
-    else if (op == '^') res = (long)(ua ^ ub);
-    else fail("initializer element is not constant");
-    *out_type = common;
-    return narrow_bits(common, res);
+    return value;
+}
+
+long sa_offset(long op, long base, long index, long size) {
+    return checked_constant(op, base, checked_constant('*', index, size, TY_LONG), TY_LONG);
 }
 
 void sa_primary(void) {
@@ -5047,7 +5007,7 @@ void sa_postfix_tail(void) {
             long el = pt - TY_POINTER;
             long st = stride(el);
             if (st <= 0) fail("subscript requires a complete object type");
-            sa_addend = sa_addend + index * st;
+            sa_addend = sa_offset('+', sa_addend, index, st);
             sa_type = el;
             sa_lvalue = 1;
             sa_bitfield = 0;
@@ -5178,6 +5138,28 @@ void sa_cast(void) {
     sa_postfix();
 }
 
+/* Unevaluated operands still participate in type and null constant checks.
+ * Keep no emitted code, data or symbol references from the skipped path. */
+void sa_operand(long min, long evaluate) {
+    if (evaluate) {
+        sa_expr(min);
+        sa_decay();
+        return;
+    }
+    long mark[8];
+    mark_output(mark);
+    long context = constant_context;
+    constant_context = 0;
+    if (min == 1) expression_list();
+    else expression(min);
+    rvalue();
+    constant_context = context;
+    sa_type = result;
+    sa_addend = !null_constant();
+    sa_symbol = sa_lvalue = sa_bitfield = 0;
+    discard_output(mark);
+}
+
 void sa_expr(long min) {
     sa_cast();
     for (;;) {
@@ -5190,81 +5172,65 @@ void sa_expr(long min) {
             sa_decay();
             if (sa_symbol != 0 || sa_lvalue) fail("initializer element is not constant");
             long cond = sa_addend != 0;
-            sa_expr(1);
-            sa_decay();
+            sa_operand(1, cond);
             long tsym = sa_symbol;
             long tadd = sa_addend;
             long ttype = sa_type;
             if (token != ':') fail("expected ':' in constant expression");
             next();
-            sa_expr(2);
-            sa_decay();
-            if (ttype >= TY_POINTER || sa_type >= TY_POINTER)
-                sa_type = conditional_type(ttype, sa_type,
+            sa_operand(2, !cond);
+            sa_type = conditional_type(ttype, sa_type,
                     !tsym && !tadd && null_source(ttype),
                     !sa_symbol && !sa_addend && null_source(sa_type));
-            else if (cond) sa_type = ttype;
             if (cond) {
                 sa_symbol = tsym;
                 sa_addend = tadd;
             }
+            if (floating(sa_type) || decimal_type(sa_type) || complex_type(sa_type))
+                fail("initializer element is not constant");
+            if (sa_type < TY_POINTER) sa_addend = narrow_bits(sa_type, sa_addend);
             continue;
         }
         sa_decay();
         long lsym = sa_symbol;
         long ladd = sa_addend;
         long ltype = sa_type;
-        long lfield = sa_bitfield;
-        sa_expr(p + 1);
-        sa_decay();
+        long logical = op == AND || op == OR;
+        long skip = logical && ((lsym || ladd) == (op == OR));
+        sa_operand(p + 1, !skip);
         long rsym = sa_symbol;
         long radd = sa_addend;
         long rtype = sa_type;
-        long rfield = sa_bitfield;
         long lptr = plain(ltype) >= TY_POINTER;
         long rptr = plain(rtype) >= TY_POINTER;
-        if ((op == '+' || op == '-') && lptr && !rptr) {
-            if (rsym != 0) fail("initializer element is not constant");
-            long el = plain(ltype) - TY_POINTER;
-            long st = stride(el);
+        if (logical) {
+            if (!width(rtype) || aggregate(rtype)) fail("invalid logical operand");
+            sa_addend = skip ? op == OR : rsym || radd;
+            sa_symbol = 0;
+            sa_type = TY_INT;
+        } else if ((op == '+' && lptr != rptr) || (op == '-' && lptr && !rptr)) {
+            if ((lptr ? rtype : ltype) == TY_NULL) fail("invalid operation on nullptr");
+            sa_type = lptr ? ltype : rtype;
+            long st = stride(plain(sa_type) - TY_POINTER);
             if (st <= 0) fail("pointer arithmetic requires a complete object type");
-            sa_symbol = lsym;
-            sa_addend = op == '+' ? ladd + radd * st : ladd - radd * st;
-            sa_type = ltype;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
-        } else if (op == '+' && !lptr && rptr) {
-            if (lsym != 0) fail("initializer element is not constant");
-            long el = plain(rtype) - TY_POINTER;
-            long st = stride(el);
-            if (st <= 0) fail("pointer arithmetic requires a complete object type");
-            sa_symbol = rsym;
-            sa_addend = radd + ladd * st;
-            sa_type = rtype;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
+            sa_symbol = lptr ? lsym : rsym;
+            sa_addend = sa_offset(op, lptr ? ladd : radd, lptr ? radd : ladd, st);
         } else if (op == '-' && lptr && rptr) {
-            if (lsym != rsym) fail("invalid pointer difference in constant expression");
-            long el = plain(ltype) - TY_POINTER;
-            long st = stride(el);
+            if (lsym != rsym || !related_objects(ltype, rtype))
+                fail("invalid pointer difference in constant expression");
+            long st = stride(plain(ltype) - TY_POINTER);
             if (st <= 0) fail("pointer arithmetic requires a complete object type");
             sa_symbol = 0;
-            sa_addend = (ladd - radd) / st;
+            sa_addend = checked_constant('-', ladd, radd, TY_LONG) / st;
             sa_type = TY_LONG;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
         } else if (!lptr && !rptr) {
-            if (lsym != 0 || rsym != 0) fail("initializer element is not constant");
-            long rt = 0;
-            long v = sa_int_binary(op, ladd, radd, ltype, rtype, &rt);
-            sa_symbol = 0;
-            sa_addend = v;
-            sa_type = rt;
-            sa_lvalue = 0;
-            sa_bitfield = 0;
+            if (lsym || rsym) fail("initializer element is not constant");
+            if ((ltype == TY_NULL || rtype == TY_NULL) && ((op != EQ && op != NE) || ladd || radd))
+                fail("invalid operation on nullptr");
+            sa_type = op == SHL || op == SHR ? promote(ltype) : integer_type(ltype, rtype);
+            sa_addend = checked_constant(op, ladd, radd, sa_type);
+            if (p == precedence(EQ) || p == precedence('<')) sa_type = TY_INT;
         } else fail("initializer element is not constant");
-        (void)lfield;
-        (void)rfield;
     }
 }
 
