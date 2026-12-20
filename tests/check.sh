@@ -92,7 +92,9 @@ int main(void) {
     if (calls != 5 || x != 1) return 3;
     do { x++; } while (x < 4 && step(x));
     if (calls != 7 || (x && 0) || (step(0) || step(7)) != 1) return 4;
-    return (step(x) && step(5)) ? 42 : 5;
+    if ((step(x) && (step(0) && step(9))) || (step(0) || (step(0) || step(0)))) return 5;
+    if (calls != 14 || !(step(0) || (step(1) && step(2)))) return 6;
+    return (step(x) && step(5)) ? 42 : 7;
 }
 SRC
 for opt in -O0 -Oz; do

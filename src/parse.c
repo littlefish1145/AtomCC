@@ -680,7 +680,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_tail = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];
@@ -5437,9 +5437,10 @@ void expression_inner(long min) {
                     discard_output(mark);
                     immediate(truth);
                 } else {
-                    long tail = pc;
+                    long start_tail = pc;
                     long cc = pending_cc;
                     long join = last_join;
+                    long rhs = logical_tail;
                     boolean_value();
                     if (!known) {
                         long end = jump(0xe9);
@@ -5447,11 +5448,14 @@ void expression_inner(long min) {
                         immediate(op == OR);
                         patch(end, pc);
                         if (optimize) {
-                            logical_tail = tail;
-                            logical_cc = cc;
-                            logical_join = join;
-                            logical_true = op == OR;
-                            logical_shortcut = short_path;
+                            logical_tail = branch_count;
+                            struct LogicalTail *tail = &logical_tails[logical_tail - 1];
+                            tail->start = start_tail;
+                            tail->cc = cc;
+                            tail->join = join;
+                            tail->truth = op == OR;
+                            tail->shortcut = short_path;
+                            tail->rhs = rhs;
                         }
                     }
                 }

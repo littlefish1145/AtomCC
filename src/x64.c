@@ -20,17 +20,18 @@ long pending_cc;
 long pending_sib;
 long indexed_symbol;
 long value_modrm;
-/* An unconsumed && or || tail can branch directly from either operand. */
-long logical_shortcut;
+/* Indexed by the layout record of the jump over the shortcut value. */
+struct LogicalTail {
+    int shortcut, start, cc, join, rhs, truth;
+};
+struct LogicalTail logical_tails[65536];
 long logical_tail;
-long logical_cc;
-long logical_join;
-long logical_true;
 long direct_load; /* Positive width for a frame load, negative for RIP-relative. */
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
 long branch_count;
 int branch_position[65536];
+int condition_next[65536];
 char branch_width[65536];
 char branch_opcode[65536];
 int text_base = 4194304;
@@ -39,7 +40,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_tail = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -298,6 +299,7 @@ void layout_record(long opcode, long size) {
     if (!optimize) return;
     if (branch_count >= 65536) fail("code layout IR capacity exceeded");
     branch_position[branch_count] = pc;
+    condition_next[branch_count] = 0;
     branch_width[branch_count] = size;
     branch_opcode[branch_count] = opcode;
     branch_count = branch_count + 1;
@@ -319,39 +321,53 @@ long signed_word(long pos) {
 }
 
 void patch(long at, long target) {
+    /* Optimized conditions return a negative layout index, so one target
+     * can patch the exits from both operands of a short-circuit expression. */
+    long condition = at < 0 ? -at : 0;
+    if (condition) at = branch_position[condition - 1] + 2;
     if (target == pc && target >= at + 4) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
+        pending_cc = pending_sib = direct_load = value_modrm = logical_tail = 0;
     }
     put(code, at, target - at - 4, 4);
+    while (condition && condition_next[condition - 1]) {
+        condition = condition_next[condition - 1];
+        at = branch_position[condition - 1] + 2;
+        put(code, at, target - at - 4, 4);
+    }
+}
+
+long condition_jump(long opcode) {
+    long site = jump(opcode);
+    return optimize ? -branch_count : site;
 }
 
 long branch(long nonzero) {
-    if (logical_shortcut) {
-        long shortcut = logical_shortcut;
-        /* Only the jump over the shortcut constant is being rewound. */
-        erase_code(logical_tail);
+    if (logical_tail) {
+        struct LogicalTail *tail = &logical_tails[logical_tail - 1];
+        long shortcut = tail->shortcut;
+        long taken = tail->truth == nonzero;
+        /* Rewind the jump over the shortcut value, exposing the RHS. */
+        erase_code(tail->start);
         branch_count--;
-        last_join = logical_join;
-        pending_cc = logical_cc;
-        if (logical_true == nonzero) {
-            long skip = branch(!nonzero);
-            patch(shortcut, pc);
-            long target = jump(0xe9);
-            patch(skip, pc);
-            return target;
-        }
+        last_join = tail->join;
+        pending_cc = tail->cc;
+        logical_tail = tail->rhs;
         long target = branch(nonzero);
-        patch(shortcut, pc);
+        if (taken) {
+            long i = -target - 1;
+            while (condition_next[i]) i = condition_next[i] - 1;
+            condition_next[i] = -shortcut;
+        } else patch(shortcut, pc);
         return target;
     }
     /* Branch on the flags directly when SETcc has no other consumer. */
     if (optimize && pending_cc) {
         long cc = pending_cc ^ (!nonzero);
         pc = pc - 6;
-        return jump((cc - 16) * 256 + 15);
+        return condition_jump((cc - 16) * 256 + 15);
     }
     if (direct_load > 0) {
         long width = direct_load;
@@ -359,8 +375,7 @@ long branch(long nonzero) {
         frame_operand(width == 8 ? 0x8348 : 0x83, width == 8 ? 2 : 1, address_offset);
         byte(0);
     } else insn(0xc08548);
-    if (nonzero) return jump(0x850f);
-    return jump(0x840f);
+    return condition_jump(nonzero ? 0x850f : 0x840f);
 }
 
 void condition(long opcode) {
@@ -446,6 +461,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = direct_load = value_modrm = logical_shortcut = 0;
+    pending_cc = pending_sib = direct_load = value_modrm = logical_tail = 0;
     constant_end = 0;
 }
