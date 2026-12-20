@@ -1126,6 +1126,87 @@ if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
     status_is 42 "$work/padding-linked"
 fi
 
+# Floating RMW evaluates operands once and preserves only successful exceptions.
+cat >"$work/floating-update.c" <<'SRC'
+#include <fenv.h>
+#include <complex.h>
+_Atomic long double x=1.0L;
+int addresses,values;
+_Atomic long double *address(void){addresses++;return &x;}
+long double value(void){values++;return 2.0L;}
+int main(void){
+if((*address()+=value())!=3.0L||addresses!=1||values!=1)return 1;
+if(x++!=3.0L||++x!=5.0L||x--!=5.0L||--x!=3.0L)return 2;
+x*=4.0L;x/=2.0L;x-=1.0L;
+if(x!=5.0L)return 3;
+x+=CMPLX(2,7);if(x!=7.0L)return 6;
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+x=1.0L;x/=3.0L;
+if(fegetround()!=FE_UPWARD)return 4;
+if((fetestexcept(FE_ALL_EXCEPT)&(FE_DIVBYZERO|FE_INEXACT))!=(FE_DIVBYZERO|FE_INEXACT))return 5;
+return 42;
+}
+SRC
+for type in 'long double' double float; do
+    sed "s/long double/$type/g;s/\([0-9]\.[0-9]*\)L/\1/g" "$work/floating-update.c" >"$work/floating-type.c"
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" "$work/floating-type.c" -o "$work/floating-update"
+        status_is 42 "$work/floating-update"
+    done
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/floating-retry.c" <<'SRC'
+#include <fenv.h>
+#include <float.h>
+_Atomic long double x=LDBL_MAX;
+int addresses,values;
+_Atomic long double *address(void){addresses++;return &x;}
+long double value(void){values++;return 2.0L;}
+int main(void){
+feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);
+long double v=(*address()*=value());
+if(v!=2.0L||x!=2.0L||addresses!=1||values!=1)return 1;
+if(fetestexcept(FE_ALL_EXCEPT)!=FE_DIVBYZERO)return 2;
+if(fegetround()!=FE_UPWARD)return 3;
+return 42;
+}
+SRC
+cat >"$work/floating-shim.c" <<'SRC'
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+static int attempts;
+bool retry(size_t,void*,void*,void*,int,int) __asm__("__atomic_compare_exchange");
+bool retry(size_t n,void *p,void *expected,void *desired,int success,int failure){
+(void)success;(void)failure;
+if(!attempts++){long double v=1.0L;memcpy(p,&v,n);memcpy(expected,&v,n);return false;}
+memcpy(p,desired,n);return true;
+}
+SRC
+    for mode in -O0 -Oz; do
+        "$compiler" "$mode" -c "$work/floating-retry.c" -o "$work/floating-retry.o"
+        "${REFERENCE_CC:-cc}" "$work/floating-retry.o" "$work/floating-shim.c" -latomic -o "$work/floating-retry"
+        status_is 42 "$work/floating-retry"
+    done
+fi
+
+cat >"$work/floating-threads.c" <<'SRC'
+typedef unsigned long pthread_t;
+int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
+int pthread_join(pthread_t,void **);
+_Atomic float single;
+_Atomic double binary;
+_Atomic long double extended;
+void *worker(void *p){int i=0;while(i<2000){single++;binary+=1;extended+=1.0L;i++;}return p;}
+int main(void){pthread_t a,b;if(pthread_create(&a,0,worker,0)||pthread_create(&b,0,worker,0))return 1;
+if(pthread_join(a,0)||pthread_join(b,0))return 2;
+return single==4000&&binary==4000&&extended==4000?42:3;}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/floating-threads.c" -lc -o "$work/floating-threads"
+    status_is 42 "$work/floating-threads"
+done
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;

@@ -3240,10 +3240,16 @@ void atomic_exchange_value(long w, long keep) {
     if (keep) bytes(0xd08948, 3);
 }
 
+void atomic_floating_update(long t, long op, long post);
+
 /* The address is on the stack and the RHS in RAX. Retry only the
  * arithmetic, never the evaluation of either source operand. */
 void atomic_update(long t, long op, long post) {
     long rhs = result;
+    if (floating(t)) {
+        atomic_floating_update(t, op, post);
+        return;
+    }
     if (atomic_indirect(t) || !width(rhs)) fail("invalid atomic arithmetic");
     long w = width(t);
     if (t >= TY_POINTER && (rhs >= TY_POINTER || floating(rhs) || (op != '+' && op != '-')))
@@ -3449,6 +3455,94 @@ long atomic_generic_value(long t) {
     long value = reserve_frame(t, 0);
     copy_rax_to_frame(width(t), value);
     return value;
+}
+
+void read_exceptions(long slot);
+void write_exceptions(long op);
+
+/* Hold the floating environment across the CAS loop. Failed attempts must
+ * not leak exceptions, while the successful attempt updates the caller's
+ * environment after its original exception masks have been restored. */
+void atomic_floating_update(long t, long op, long post) {
+    long rhs = result;
+    if (!width(rhs) || rhs >= TY_POINTER || aggregate(rhs) || decimal_type(rhs))
+        fail("invalid atomic arithmetic");
+    long right = reserve_frame(atomic_indirect(rhs) ? rhs : TY_LONG, 0);
+    if (atomic_indirect(rhs)) copy_rax_to_frame(width(rhs), right);
+    else store_at(8, 1, right);
+    pop(0x58);
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    long old = reserve_frame(t, 0);
+    long value = reserve_frame(t, 0);
+    long expected = reserve_frame(TY_LONG, 0);
+    local_address(old);
+    store_at(8, 1, expected);
+    if (t == TY_EXT) atomic_generic_call(0, t, ptr, 0, 0, old);
+    else {
+        frame_operand(0x8b48, 2, ptr);
+        load_type(t);
+        store_at(width(t), 1, old);
+    }
+    long env = reserve_frame(TY_LONG, 4);
+    long held = reserve_frame(TY_INT, 0);
+    long flags = reserve_frame(TY_INT, 0);
+    local_address(env);
+    bytes(0x30d9, 2); /* fnstenv [rax] also masks x87 exceptions */
+    bytes(0x1c58ae0f, 4); /* stmxcsr [rax+28] */
+    bytes(0xe2db, 2); /* fnclex */
+    frame_operand(0x8b, 1, env + 28);
+    byte(0x25);
+    bytes(-64, 4);
+    byte(0x0d);
+    bytes(0x1f80, 4);
+    store_at(4, 1, held);
+    bytes(0x95ae0f, 3); /* ldmxcsr [rbp+held] */
+    bytes(held, 4);
+    long loop = pc;
+    if (t == TY_EXT) local_address(old);
+    else {
+        local_address(old);
+        load_type(t);
+    }
+    push();
+    if (atomic_indirect(rhs)) local_address(right);
+    else frame_operand(0x8b48, 2, right);
+    pop(0x59);
+    lower_binary(op, t, rhs);
+    convert(t);
+    if (t == TY_EXT) {
+        copy_rax_to_frame(width(t), value);
+        atomic_generic_call(8, t, ptr, value, expected, 0);
+        bytes(0xc085, 2);
+    } else {
+        store_at(width(t), 1, value);
+        bytes(0xc68948, 3);
+        local_address(old);
+        load_type(t);
+        push();
+        frame_operand(0x8b48, 2, ptr);
+        mov_rcx_rax();
+        pop(0x58);
+        atomic_cas(width(t));
+    }
+    long done = jump(t == TY_EXT ? 0x850f : 0x840f);
+    if (t != TY_EXT) store_at(width(t), 1, old);
+    bytes(0xe2db, 2);
+    bytes(0x95ae0f, 3);
+    bytes(held, 4);
+    patch(jump(0xe9), loop);
+    patch(done, pc);
+    read_exceptions(flags);
+    bytes(0xc189, 2);
+    local_address(env);
+    bytes(0x20d9, 2); /* fldenv [rax] */
+    bytes(0x1c50ae0f, 4); /* ldmxcsr [rax+28] */
+    write_exceptions(2);
+    local_address(post ? old : value);
+    if (t != TY_EXT) load_type(t);
+    result = t;
+    lvalue = array_size = 0;
 }
 
 /* Compare values first, then use an exact representation CAS. If another

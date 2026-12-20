@@ -176,8 +176,34 @@
       "area": "atomics",
       "source": "int main(void){_Atomic long double x=1.0L;x+=2.0L;return x==3.0L?42:1;}\n",
       "expect": "run",
+      "exit": 42
+    },
+    {
+      "id": "atomic-floating-environment",
+      "clause": "6.5",
+      "area": "atomics and floating environment",
+      "source": "#include <fenv.h>\nint main(void){_Atomic double x=1.0;feclearexcept(FE_ALL_EXCEPT);feraiseexcept(FE_DIVBYZERO);fesetround(FE_UPWARD);x/=3.0;return fegetround()==FE_UPWARD && fetestexcept(FE_ALL_EXCEPT)==(FE_DIVBYZERO|FE_INEXACT)?42:1;}\n",
+      "expect": "run",
+      "exit": 42
+    },
+    {
+      "id": "atomic-complex-compound",
+      "clause": "6.5",
+      "area": "atomics",
+      "source": "#include <complex.h>\nint main(void){_Atomic double _Complex x=CMPLX(1,2);x+=CMPLX(2,3);return creal(x)==3&&cimag(x)==5?42:1;}\n",
+      "expect": "run",
       "exit": 42,
-      "known_gap": "Wide floating atomic compound arithmetic still needs a generic compare-exchange retry loop.",
+      "known_gap": "Atomic complex compound arithmetic still needs a representation-aware retry loop.",
+      "gap_diagnostic": "invalid atomic arithmetic"
+    },
+    {
+      "id": "atomic-decimal-compound",
+      "clause": "6.5",
+      "area": "atomics",
+      "source": "int main(void){_Atomic _Decimal128 x=1.0DL;x+=2.0DL;return x==3.0DL?42:1;}\n",
+      "expect": "run",
+      "exit": 42,
+      "known_gap": "Atomic decimal compound arithmetic still needs a representation-aware retry loop.",
       "gap_diagnostic": "invalid atomic arithmetic"
     }
   ]

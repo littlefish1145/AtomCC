@@ -97,15 +97,15 @@ build/stage3 -lc program.c -o program
 
 | 构建 | 字节 |
 | --- | ---: |
-| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 259,112 |
-| AtomCC Stage 2 和 Stage 3，`-Oz` | 399,807 |
-| AtomCC Stage 2，`-O0` | 669,896 |
-| AtomCC Stage 3，`tar.xz` 发布包 | 95,704 |
+| AtomCC 宿主种子，`-Oz -flto -flto-partition=one`，去符号 | 263,208 |
+| AtomCC Stage 2 和 Stage 3，`-Oz` | 401,135 |
+| AtomCC Stage 2，`-O0` | 674,024 |
+| AtomCC Stage 3，`tar.xz` 发布包 | 95,948 |
 | TinyCC 0.9.27，`-Oz`，去符号 | 183,144 |
 
 TinyCC 对照来自 `release_0_9_27`（`d348a9a51d32cece842b7885d27a411436d7887b`），使用 `./configure --extra-cflags=-Oz`、`make tcc` 和 `strip tcc`。可用 `make size TCC=/path/to/tcc` 复测文件大小。AtomCC 的语言和链接能力目前远小于 TinyCC，因此这组数据只比较二进制体积。加入复数、十进制浮点、原子／TLS、Unicode、静态地址常量和存储类／链接支持后，当前 Stage 2 暂时大于 TinyCC，体积优化留待功能补齐后统一进行。
 
-原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 93.5 KiB 的发布包。解压后获得原始 ELF，可直接执行。
+原始 Stage 3 比同源码的 `-O0` 产物小约 40%。`make dist` 使用 XZ 的 x86 BCJ 与 LZMA2 过滤器生成约 93.7 KiB 的发布包。解压后获得原始 ELF，可直接执行。
 
 ```sh
 tar -xJf build/atomcc-linux-x86_64.tar.xz

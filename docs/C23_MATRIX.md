@@ -30,13 +30,16 @@ Python 仅用于开发测试。普通构建、自举和生成程序都不依赖 
 
 AMD64 System V ABI 和 GCC 双向调用属于平台互操作测试，保留在 tests/check.sh，不能将其当作 ISO C23 自身规定的 ABI。
 
-## 已知缺口
+## 当前覆盖与剩余缺口
 
 atomic-padding-value-compare 已通过。比较交换使用值表示掩码忽略填充位，并以实际观测字节进行原子比较交换；仅填充位变化时重试。tests/check.sh 另覆盖匿名位域、小对象硬件路径、long double 填充及系统 libatomic 互操作。
-- atomic-wide-floating-compound 验证宽浮点原子复合运算，目前尚未实现重试循环。
+
+atomic-wide-floating-compound 已通过。浮点原子复合赋值及自增、自减使用比较交换重试，地址和右操作数只求值一次。失败尝试的异常被清除，成功尝试的异常合并到调用者环境。tests/check.sh 覆盖 float、double、long double、舍入模式和强制 CAS 失败。
 
 atomic-24-bytes 的基本存储和载入现已通过。另有 tests/check.sh 覆盖交换、比较交换、直接赋值、非二次幂大小对象、pthread 并发快照和 GCC／libatomic 双向链接。
 freestanding-library-subset 已验证 string.h、stdlib.h 的有限声明和 memcpy 的原生运行。该用例通过只证明这个子集，不代表全部独立环境头文件及库要求已经完成。
+
+已确认原子复数对象和十进制浮点对象的复合赋值仍会被拒绝。这两类对象的算术重试仍需实现。
 
 这些只是本轮有可执行用例的缺口。不能据此认为其他标准要求已经完成。还需扩大常量表达式和聚合对象访问、限定符传播、声明组合、合法内存序、标准属性位置、浮点环境、全部最低翻译容量和独立环境库要求的覆盖。
 
