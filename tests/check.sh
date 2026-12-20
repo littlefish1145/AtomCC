@@ -391,6 +391,34 @@ status_is 42 "$work/index"
 cc "$work/index-data.o" "$work/index-user.o" -o "$work/index"
 status_is 42 "$work/index"
 
+cat >"$work/direct-alu.c" <<'SRC'
+volatile long signed_value = 5;
+unsigned int high = 0xffffffffu;
+_Atomic long counter;
+long cells[4];
+long *bound = cells + 2;
+
+long left(void) {
+    signed_value = -7;
+    return 12;
+}
+
+int main(void) {
+    long n = left() - signed_value;
+    unsigned int low = 1;
+    long *p = cells + 1;
+    counter = 3;
+    if (n != 19 || !(low < high) || !(p < bound) || n * counter != 57)
+        return 1;
+    return 42;
+}
+SRC
+"$compiler" -Oz "$work/direct-alu.c" -o "$work/direct-alu"
+status_is 42 "$work/direct-alu"
+"$compiler" -Oz -c "$work/direct-alu.c" -o "$work/direct-alu.o"
+cc "$work/direct-alu.o" -o "$work/direct-alu"
+status_is 42 "$work/direct-alu"
+
 echo 'extern int sizes[]; int main(void){return sizes[0]+sizes[1];}' >"$work/bounds-right.c"
 for mode in -O0 -Oz; do
     "$compiler" "$mode" "$work/bounds-left.c" "$work/bounds-right.c" -o "$work/bounds"

@@ -6,7 +6,7 @@ int code_map[1048576];
 
 /* A standalone ELF can dedicate callee-saved registers to the densest
  * homes of its most frequently accessed scalar objects. Count retained
- * qword reads and writes, independently of symbol names. */
+ * memory operands with a 64-bit REX prefix, independently of symbol names. */
 #define ANCHORED_OPERAND 1
 #define ANCHORED_IMM8 2
 #define FIX_ANCHORED_OBJECT 27
@@ -15,21 +15,21 @@ int code_map[1048576];
 long bss_anchor[BSS_ANCHORS];
 int object_accesses[8192];
 
-long qword_object_fix(long i) {
+long anchorable_object_fix(long i) {
     if (fix_kind[i] != 26 && fix_kind[i] != FIX_RIP_IMM8) return 0;
     long g = fix_symbol[i];
     long site = fix_site[i];
     if (!g_allocated[g] || g_address[g] < bss_base || site < 3 ||
         code[site-3] != 0x48 || (code[site-1] & 0xc7) != 5) return 0;
     long op = code[site-2] & 255;
-    return op == 0x8b || op == 0x89 || op == 0x83 ? g : 0;
+    return op != 0x8d ? g : 0;
 }
 
 void choose_bss_anchors(void) {
     if (object_mode || libc_mode || !bss) return;
     long i = 0;
     while (i < fix_count) {
-        long g = qword_object_fix(i++);
+        long g = anchorable_object_fix(i++);
         if (g) object_accesses[g]++;
     }
     long chosen = 0;
@@ -66,7 +66,7 @@ void choose_bss_anchors(void) {
         bss_anchor[slot] = base;
         i = 0;
         while (i < fix_count && chosen < 65536 - branch_count) {
-            long g = qword_object_fix(i);
+            long g = anchorable_object_fix(i);
             if (g && g_address[g] - base >= -128 && g_address[g] - base <= 127) {
                 long site = fix_site[i];
                 code[site-3] = 0x49;
@@ -240,5 +240,5 @@ void relax_code(void) {
     }
     branch_count = 0;
     address_end = 0;
-    pending_cc = pending_sib = frame_load = 0;
+    pending_cc = pending_sib = direct_load = 0;
 }

@@ -226,7 +226,7 @@ void stage_scalar(void) {
         pc = constant_start;
         byte(0x68);
         bytes(constant_value, 4);
-    } else if (frame_load == 8) {
+    } else if (direct_load == 8) {
         pc = address_start;
         frame_operand(0xff, 1, address_offset);
     } else byte(0x50);

@@ -19,7 +19,7 @@ long last_join;
 long pending_cc;
 long pending_sib;
 long indexed_symbol;
-long frame_load;
+long direct_load; /* Positive width for a frame load, negative for RIP-relative. */
 int optimize = 1;
 /* Control-flow IR. Each record identifies a branch and its chosen encoding size. */
 long branch_count;
@@ -32,7 +32,7 @@ int bss_base = 9437184;
 
 void byte(long n) {
     address_end = 0;
-    pending_cc = pending_sib = frame_load = 0;
+    pending_cc = pending_sib = direct_load = 0;
     constant_end = 0;
     if (pc >= 1048575) fail("machine code capacity exceeded");
     code[pc] = n;
@@ -197,12 +197,15 @@ void load(long width, long uns) {
     } else if (optimize && address_end == pc) {
         pc = address_start;
         frame_operand(opcode, n, address_offset);
-        frame_load = width >= 4 ? width : 0;
+        direct_load = width >= 4 ? width : 0;
     } else {
         long symbol = rip_object();
         if (symbol) {
             pc -= 7;
+            address_start = pc;
+            address_offset = symbol;
             rip_operand(opcode, n, symbol);
+            direct_load = width >= 4 ? -width : 0;
             return;
         }
         bytes(opcode, n);
@@ -267,7 +270,7 @@ void patch(long at, long target) {
         last_join = target;
         constant_end = 0;
         address_end = 0;
-        pending_cc = pending_sib = frame_load = 0;
+        pending_cc = pending_sib = direct_load = 0;
     }
     put(code, at, target - at - 4, 4);
 }
@@ -279,8 +282,8 @@ long branch(long nonzero) {
         pc = pc - 6;
         return jump((cc - 16) * 256 + 15);
     }
-    if (frame_load) {
-        long width = frame_load;
+    if (direct_load > 0) {
+        long width = direct_load;
         pc = address_start;
         frame_operand(width == 8 ? 0x8348 : 0x83, width == 8 ? 2 : 1, address_offset);
         byte(0);
@@ -372,6 +375,6 @@ void erase_code(long end) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = frame_load = 0;
+    pending_cc = pending_sib = direct_load = 0;
     constant_end = 0;
 }

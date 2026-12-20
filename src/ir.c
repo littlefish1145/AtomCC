@@ -395,11 +395,12 @@ void binary_ir(struct BinaryIR *inst) {
         else if (common == TY_INT) normalize_type(common);
         return;
     }
-    /* When the entire right side is a frame load, keep the left value
+    /* When the entire right side is a direct load, keep the left value
      * in RAX and let the ALU instruction perform that same read. */
-    if (inst->right_frame_width == width(common) && inst->right_frame_width &&
-        lhs < TY_POINTER && rhs < TY_POINTER && lhs != TY_NULL && rhs != TY_NULL &&
-        !bitint(common)) {
+    long pointer = lhs >= TY_POINTER || rhs >= TY_POINTER;
+    if (inst->right_load && (inst->right_load == width(common) || inst->right_load == -width(common)) &&
+        (!pointer || (wide && comparison_op(op))) &&
+        lhs != TY_NULL && rhs != TY_NULL && !bitint(common)) {
         long opcode = 0;
         if (comparison_op(op)) opcode = 0x3b;
         else if (op == '+') opcode = 0x03;
@@ -409,7 +410,7 @@ void binary_ir(struct BinaryIR *inst) {
         else if (op == '^') opcode = 0x33;
         else if (op == '*') opcode = 0xaf0f;
         if (opcode) {
-            ir_record(inst, "frame");
+            ir_record(inst, inst->right_load < 0 ? "rip" : "frame");
             depth--;
             erase_code(inst->left_end);
             long count = opcode > 255 ? 2 : 1;
@@ -417,9 +418,12 @@ void binary_ir(struct BinaryIR *inst) {
                 opcode = (opcode << 8) | 0x48;
                 count++;
             }
-            frame_operand(opcode, count, b);
+            if (inst->right_load < 0) {
+                fix_count--;
+                rip_operand(opcode, count, b);
+            } else frame_operand(opcode, count, b);
             result = common;
-            if (comparison_op(op)) comparison(op, unsigned_type(common));
+            if (comparison_op(op)) comparison(op, pointer || unsigned_type(common));
             else if (common == TY_INT) normalize_type(common);
             return;
         }

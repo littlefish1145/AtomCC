@@ -680,7 +680,7 @@ void discard_output(long *mark) {
         code[pc] = 0;
     }
     address_end = 0;
-    pending_cc = pending_sib = frame_load = 0;
+    pending_cc = pending_sib = direct_load = 0;
     constant_end = 0;
     dc = mark[1];
     fix_count = mark[2];
@@ -5168,7 +5168,7 @@ long precedence(long op) {
 struct BinaryIR {
     int op, lhs, rhs, flags; /* 1/2 constants, 4 frame load, 8 void * null, 16 narrow frame */
     long left_end, left_start, left_value, right_value;
-    int right_frame_width;
+    int right_load;
 };
 
 void binary_ir(struct BinaryIR *inst);
@@ -5467,10 +5467,10 @@ void expression_inner(long min) {
                 if (constant_end == pc && lhs < TY_POINTER && lhs != TY_NULL) {
                     inst.left_start = constant_start;
                     inst.flags = 1;
-                } else if (frame_load) {
+                } else if (direct_load > 0) {
                     inst.left_start = address_start;
                     inst.left_value = address_offset;
-                    inst.flags = frame_load == 4 ? 20 : 4;
+                    inst.flags = direct_load == 4 ? 20 : 4;
                 }
                 if (lhs == TY_POINTER + TY_VOID && null_constant()) inst.flags = 8;
                 push();
@@ -5480,8 +5480,8 @@ void expression_inner(long min) {
                 if (!width(result) || aggregate(result)) fail_frontend(DIAG_INVALID_RIGHT_OPERAND);
                 inst.rhs = result;
                 inst.right_value = constant_value;
-                inst.right_frame_width = address_start == right_start ? frame_load : 0;
-                if (inst.right_frame_width) inst.right_value = address_offset;
+                inst.right_load = address_start == right_start ? direct_load : 0;
+                if (inst.right_load) inst.right_value = address_offset;
                 if (constant_end == pc && constant_start == right_start &&
                     result < TY_POINTER && result != TY_NULL) inst.flags = inst.flags + 2;
                 if (result == TY_POINTER + TY_VOID && null_constant()) inst.flags = inst.flags | 8;
