@@ -1130,19 +1130,24 @@ long field_promotion(long m, long t) {
 }
 
 long atomic_indirect(long t) {
-    return aggregate(t) || complex_type(t) || decimal_type(t);
+    return aggregate(t) || complex_type(t) || decimal_type(t) || t == TY_EXT;
 }
 
 long atomic_target_type(long ptr);
 void atomic_snapshot(long t);
+long atomic_needs_runtime(long t);
+void atomic_generic_load(long t);
 
 void rvalue(void) {
     long atomic = qualifiers(result) & 8;
     result = plain(result);
     if (atomic && lvalue && (atomic_indirect(result) || result == TY_EXT)) {
         atomic_target_type(result + TY_POINTER);
-        load(width(result), 1);
-        atomic_snapshot(result);
+        if (atomic_needs_runtime(result)) atomic_generic_load(result);
+        else {
+            load(width(result), 1);
+            atomic_snapshot(result);
+        }
         lvalue = 0;
     }
     if (result == TY_VA) {
@@ -3190,7 +3195,7 @@ long atomic_target_type(long ptr) {
     if (ptr < TY_POINTER) fail("atomic operation requires a pointer");
     long t = plain(ptr - TY_POINTER);
     long w = width(t);
-    if (!w || w > 8 || (w & (w - 1)) || array_type(t) ||
+    if (!w || array_type(t) ||
         function_type(t) || t == TY_NULL || t == TY_VA)
         fail("unsupported atomic operand type");
     return t;
@@ -3264,6 +3269,143 @@ void atomic_update(long t, long op, long post) {
     lvalue = array_size = 0;
 }
 
+long atomic_needs_runtime(long t) {
+    long n = width(t);
+    return n > 8 || (n & (n - 1));
+}
+
+long atomic_generic_helpers[4];
+
+char *atomic_generic_name(long op) {
+    if (!op) return "__atomic_load";
+    if (op == 1) return "__atomic_store";
+    if (op == 2) return "__atomic_exchange";
+    return "__atomic_compare_exchange";
+}
+
+long atomic_generic_symbol(long op) {
+    long id = op == 8 ? 3 : op;
+    if (atomic_generic_helpers[id]) return atomic_generic_helpers[id];
+    char *name = atomic_generic_name(op);
+    long at = source_size;
+    long n = slen(name);
+    if (n + 1 >= 1048576 - at) fail("source capacity exceeded");
+    long i = 0;
+    while (i < n) {
+        source[source_size] = name[i];
+        source_size = source_size + 1;
+        i = i + 1;
+    }
+    source[source_size] = 0;
+    source_size = source_size + 1;
+    int params[6];
+    params[0] = TY_ULONG;
+    params[1] = TY_VOID + TY_POINTER;
+    params[2] = TY_VOID + TY_POINTER;
+    long count = op == 8 ? 6 : op == 2 ? 5 : 4;
+    params[3] = count > 4 ? TY_VOID + TY_POINTER : TY_INT;
+    params[4] = TY_INT;
+    params[5] = TY_INT;
+    long ret = op == 8 ? TY_BOOL : TY_VOID;
+    long signature = intern_signature(ret, params, count, 0);
+    long g = new_global(at, n, ret);
+    g_kind[g] = GLOBAL_FUNCTION;
+    g_signature[g] = signature;
+    g_visible_unit[g] = 0;
+    atomic_generic_helpers[id] = g;
+    return g;
+}
+
+/* Generic libatomic ABI. All supported orderings use the stronger SC path. */
+void atomic_generic_call(long op, long t, long ptr, long value, long expected, long out) {
+    frame_operand(0x8b48, 2, ptr);
+    bytes(0xc68948, 3);
+    if (op == 8) {
+        frame_operand(0x8b48, 2, expected);
+        bytes(0xc28948, 3);
+        local_address(value);
+        bytes(0xc18948, 3);
+    } else {
+        local_address(op ? value : out);
+        bytes(0xc28948, 3);
+        if (op == 2) {
+            local_address(out);
+            bytes(0xc18948, 3);
+        }
+    }
+    byte(0xbf);
+    bytes(width(t), 4);
+    if (op == 2 || op == 8) {
+        bytes(0xb841, 2);
+        bytes(5, 4);
+        if (op == 8) {
+            bytes(0xb941, 2);
+            bytes(5, 4);
+        }
+    } else {
+        byte(0xb9);
+        bytes(5, 4);
+    }
+    long pad = depth & 1;
+    if (pad) change_stack(8);
+    relocation(4, atomic_generic_symbol(op), jump(0xe8));
+    if (pad) change_stack(-8);
+    if (op == 8) bytes(0xc0b60f, 3);
+}
+
+void atomic_generic_load(long t) {
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    long out = reserve_frame(t, 0);
+    atomic_generic_call(0, t, ptr, 0, 0, out);
+    local_address(out);
+}
+
+/* Preserve the by-value argument before entering the runtime operation. */
+long atomic_generic_value(long t) {
+    if (aggregate(t)) {
+        rvalue();
+        if (!compatible_type(t, result)) fail("incompatible aggregate assignment");
+    } else convert(t);
+    long value = reserve_frame(t, 0);
+    copy_rax_to_frame(width(t), value);
+    return value;
+}
+
+void atomic_generic_builtin(long op, long t) {
+    if (op >= 3 && op <= 7) fail("invalid atomic arithmetic");
+    long ptr = reserve_frame(TY_LONG, 0);
+    store_at(8, 1, ptr);
+    if (!op) {
+        expect(')');
+        long out = reserve_frame(t, 0);
+        atomic_generic_call(0, t, ptr, 0, 0, out);
+        local_address(out);
+        result = t;
+    } else {
+        expect(',');
+        expression(1);
+        long expected = 0;
+        if (op == 8) {
+            rvalue();
+            if (result < TY_POINTER || !compatible_type(plain(result - TY_POINTER), t))
+                fail("incompatible atomic expected pointer");
+            if (qualifiers(result - TY_POINTER) & 1) fail("modification of const object");
+            expected = reserve_frame(TY_LONG, 0);
+            store_at(8, 1, expected);
+            expect(',');
+            expression(1);
+        }
+        long value = atomic_generic_value(t);
+        expect(')');
+        long out = op == 2 ? reserve_frame(t, 0) : 0;
+        atomic_generic_call(op, t, ptr, value, expected, out);
+        if (op == 2) local_address(out);
+        result = op == 8 ? TY_BOOL : op == 1 ? TY_VOID : t;
+    }
+    lvalue = array_size = 0;
+}
+
 void atomic_builtin(long op) {
     expect('(');
     if (op == 9) {
@@ -3286,6 +3428,7 @@ void atomic_builtin(long op) {
     long t = atomic_target_type(result);
     if (op && (qualifiers(result - TY_POINTER) & 1)) fail("modification of const object");
     long w = width(t);
+    if (atomic_needs_runtime(t)) { atomic_generic_builtin(op, t); return; }
     if (!op) {
         expect(')');
         if (atomic_indirect(t)) {
@@ -4688,10 +4831,20 @@ void expression_inner(long min) {
                 push();
                 expression(p);
                 if (op == '=') {
-                    atomic_operand(lhs);
-                    pop(0x59);
-                    atomic_exchange_value(width(lhs), 1);
-                    atomic_snapshot(lhs);
+                    if (atomic_needs_runtime(lhs)) {
+                        long value = atomic_generic_value(lhs);
+                        pop(0x58);
+                        long ptr = reserve_frame(TY_LONG, 0);
+                        store_at(8, 1, ptr);
+                        atomic_generic_call(1, lhs, ptr, value, 0, 0);
+                        local_address(value);
+                        result = lhs;
+                    } else {
+                        atomic_operand(lhs);
+                        pop(0x59);
+                        atomic_exchange_value(width(lhs), 1);
+                        atomic_snapshot(lhs);
+                    }
                 } else {
                     rvalue();
                     atomic_update(lhs, op - COMPOUND, 0);

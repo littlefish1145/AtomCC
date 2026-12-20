@@ -968,6 +968,99 @@ SRC
 "$compiler" "$work/memory-override.c" -o "$work/memory-override"
 status_is 42 "$work/memory-override"
 
+cat >"$work/wide-lib.c" <<'SRC'
+#include <stdatomic.h>
+struct Big { long a,b,c; };
+struct Odd { unsigned char v[3]; };
+_Atomic(struct Big) shared;
+int atomic_addresses, atomic_values;
+_Atomic(struct Big) *target(void){atomic_addresses++;return &shared;}
+struct Big desired(void){atomic_values++;return (struct Big){20,22,99};}
+int read_shared(void){struct Big v=shared;return v.a+v.b;}
+int run_wide(void){
+    struct Big value={1,2,3};
+    atomic_init(&shared,value);
+    if(atomic_is_lock_free(&shared))return 1;
+    atomic_store_explicit(target(),desired(),memory_order_release);
+    if(atomic_addresses!=1||atomic_values!=1)return 2;
+    value=atomic_load_explicit(&shared,memory_order_acquire);
+    if(value.a!=20||value.b!=22||value.c!=99)return 3;
+    struct Big next={4,5,6};
+    value=atomic_exchange(&shared,next);
+    if(value.a!=20||value.b!=22||value.c!=99)return 4;
+    struct Big expected={0,0,0};
+    if(atomic_compare_exchange_strong(&shared,&expected,value))return 5;
+    if(expected.a!=4||expected.b!=5||expected.c!=6)return 6;
+    if(!atomic_compare_exchange_weak_explicit(&shared,&expected,value,memory_order_acq_rel,memory_order_acquire))return 7;
+    value=shared;
+    if(value.a!=20||value.b!=22)return 8;
+    value=shared=(struct Big){10,32,4};
+    if(value.a!=10||value.b!=32)return 9;
+    _Atomic(struct Odd) odd;
+    struct Odd a={{1,2,3}}, b={{4,5,6}};
+    atomic_init(&odd,a);
+    a=atomic_exchange(&odd,b);
+    if(a.v[0]!=1||a.v[2]!=3)return 10;
+    a=odd;
+    if(a.v[0]!=4||a.v[2]!=6)return 11;
+    _Atomic long double real=1.25L;
+    if(atomic_exchange(&real,2.5L)!=1.25L||atomic_load(&real)!=2.5L)return 12;
+    return 42;
+}
+SRC
+cat >"$work/wide-main.c" <<'SRC'
+#include <stdatomic.h>
+struct Big {long a,b,c;};
+extern _Atomic(struct Big) shared;
+int run_wide(void);
+int read_shared(void);
+int main(void) {
+    int code=run_wide();if(code!=42)return code;
+    struct Big x={20,22,1};
+    atomic_store(&shared,x);
+    if(read_shared()!=42)return 13;
+    x=atomic_load(&shared);
+    return x.a+x.b;
+}
+SRC
+for mode in -O0 -Oz; do
+    PATH=/nonexistent "$compiler" "$mode" "$work/wide-lib.c" "$work/wide-main.c" -o "$work/wide"
+    status_is 42 "$work/wide"
+done
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+    "$compiler" -c "$work/wide-lib.c" -o "$work/wide-lib.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/wide-main.c" "$work/wide-lib.o" -latomic -o "$work/wide"
+    status_is 42 "$work/wide"
+    "$compiler" -c "$work/wide-main.c" -o "$work/wide-main.o"
+    "${REFERENCE_CC:-cc}" -std=c2x "$work/wide-lib.c" "$work/wide-main.o" -latomic -o "$work/wide"
+    status_is 42 "$work/wide"
+fi
+if command -v "${REFERENCE_CC:-cc}" >/dev/null; then
+cat >"$work/wide-threads.c" <<'SRC'
+#include <stdatomic.h>
+typedef unsigned long thread_t;
+int pthread_create(thread_t *,void *,void *(*)(void *),void *);
+int pthread_join(thread_t,void **);
+struct Pair {long a,b,c;};
+_Atomic(struct Pair) state;
+void *writer(void *unused) {
+    int i=0;while(i<10000){struct Pair next={i,-i,42};atomic_store(&state,next);i++;}
+    return (void *)0;
+}
+int main(void) {
+    thread_t thread;
+    struct Pair initial={0,0,42};atomic_init(&state,initial);
+    if(pthread_create(&thread,(void *)0,writer,(void *)0))return 1;
+    int ok=1,i=0;
+    while(i<10000){struct Pair snapshot=atomic_load(&state);if(snapshot.a+snapshot.b!=0||snapshot.c!=42)ok=0;i++;}
+    if(pthread_join(thread,(void *)0))return 2;
+    return ok?42:3;
+}
+SRC
+    "$compiler" -lc "$work/wide-threads.c" -o "$work/wide-threads"
+    status_is 42 "$work/wide-threads"
+fi
+
 # Same internal names may have different types in separate inputs.
 cat >"$work/unit-left.c" <<'SRC'
 static int value = 20;
@@ -3968,7 +4061,7 @@ echo 'int main(void){ float x = 0; __atom_atomic_fetch_add(&x, 1.0f); return 0; 
 reject 'atomic fetch add requires an integer or pointer' "$work/broken.c"
 echo 'int main(void){ int *p = 0; __atom_atomic_fetch_and(&p, 1); return 0; }' > "$work/broken.c"
 reject 'atomic bitwise operation requires an integer' "$work/broken.c"
-echo 'struct S { long a, b, c; }; int main(void){ _Atomic struct S s; __atom_atomic_load(&s); return 0; }' > "$work/broken.c"
+echo 'struct S; int main(void){struct S *p=0; __atom_atomic_load(p); return 0;}' > "$work/broken.c"
 reject 'unsupported atomic operand type' "$work/broken.c"
 echo 'int main(void){ __atom_atomic_load(5); return 0; }' > "$work/broken.c"
 reject 'atomic operation requires a pointer' "$work/broken.c"

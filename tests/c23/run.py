@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory(prefix='atomcc-c23-') as directory:
         for mode in modes:
             src.write_text(case['source']+'\n', encoding='utf-8')
             exe.unlink(missing_ok=True)
+            actual_exit = None
             try:
                 compiled = subprocess.run([str(compiler), mode, str(src), '-o', str(exe)],
                                           capture_output=True, timeout=60)
@@ -29,15 +30,20 @@ with tempfile.TemporaryDirectory(prefix='atomcc-c23-') as directory:
                     reason = compiled.stderr.decode(errors='replace')
                 elif compiled.returncode == 0 and exe.is_file():
                     ran = subprocess.run([str(exe)], capture_output=True, timeout=20)
-                    passed = ran.returncode == case['exit']
+                    actual_exit = ran.returncode
+                    passed = actual_exit == case['exit']
                     reason = f'exit {ran.returncode}'
                 else:
                     passed = False
                     reason = compiled.stderr.decode(errors='replace')
                 if 'known_gap' in case:
                     status = 'XPASS' if passed else 'FAIL'
-                    if (not passed and compiled.returncode == 1 and
-                            case['gap_diagnostic'] in reason):
+                    if not passed and (
+                        (compiled.returncode == 1 and case.get('gap_diagnostic') and
+                         case['gap_diagnostic'] in reason) or
+                        (compiled.returncode == 0 and actual_exit is not None and
+                         actual_exit == case.get('gap_exit'))
+                    ):
                         status = 'XFAIL'
                 else:
                     status = 'PASS' if passed else 'FAIL'
