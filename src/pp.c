@@ -171,7 +171,7 @@ void pp_copy(long begin, long end) {
 }
 
 long pp_source(char *buffer, long begin, long end) {
-    if (end - begin >= 1048576 - source_size) fail("macro expansion capacity exceeded");
+    if (end - begin >= SOURCE_CAPACITY - source_size) fail("macro expansion capacity exceeded");
     long at = source_size;
     while (begin < end) {
         if (buffer == pp_buffer) set_pp_flags(source_flags, source_size, pp_flags(buffer_flags, begin));
@@ -637,6 +637,26 @@ long pp_sequence(long evaluate) {
     return value;
 }
 
+long probe_identifier(void) {
+    if (token != ID) return 0;
+    char *keywords[] = {
+        "alignas", "alignof", "auto", "bool", "break", "case", "char", "const",
+        "constexpr", "continue", "default", "do", "double", "else", "enum",
+        "extern", "false", "float", "for", "goto", "if", "inline", "int",
+        "long", "nullptr", "register", "restrict", "return", "short", "signed",
+        "sizeof", "static", "static_assert", "struct", "switch", "thread_local",
+        "true", "typedef", "typeof", "typeof_unqual", "union", "unsigned",
+        "void", "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_BitInt",
+        "_Bool", "_Complex", "_Decimal32", "_Decimal64", "_Decimal128", "_Generic",
+        "_Noreturn", "_Static_assert", "_Thread_local", "__builtin_va_list", 0
+    };
+    long i = 0;
+    while (keywords[i]) {
+        if (word(keywords[i++])) return 0;
+    }
+    return 1;
+}
+
 long pp_expr(long min, long evaluate) {
     descend();
     long op = token;
@@ -644,7 +664,11 @@ long pp_expr(long min, long evaluate) {
     pp_unsigned = 0;
     if (op == ID && probe_name(start, length)) {
         long attribute = word("__has_c_attribute");
-        long embed = word("__has_embed");
+        long kind = word("__has_embed") + 2 * word("__has_include_next");
+        long header = kind || word("__has_include");
+        long builtin = word("__has_builtin");
+        long feature = word("__has_feature") || word("__has_extension");
+        long identifier = word("__is_identifier");
         scan_expanded();
         if (token != '(') fail("expected '(' in feature probe");
         scan_expanded();
@@ -659,7 +683,21 @@ long pp_expr(long min, long evaluate) {
                 scan_expanded();
                 a = 0;
             }
-        } else a = resource(include_paths + include_depth * 4096, embed, 1, evaluate);
+        } else if (header) {
+            a = resource(include_paths + include_depth * 4096, kind, 1, evaluate);
+        } else {
+            if (builtin)
+                a = word("__builtin_va_start") || word("__builtin_va_end") ||
+                    word("__builtin_va_arg") || word("__builtin_va_copy") ||
+                    word("__builtin_offsetof") || word("__builtin_complex") ||
+                    word("__builtin_add_overflow") || word("__builtin_sub_overflow") ||
+                    word("__builtin_mul_overflow");
+            if (feature)
+                a = word("c_alignas") || word("c_alignof") || word("c_atomic") ||
+                    word("c_generic_selections") || word("c_static_assert") || word("c_thread_local");
+            if (identifier) a = probe_identifier();
+            scan_expanded();
+        }
         pp_unsigned = 0;
         if (token != ')') fail("expected ')' in feature probe");
         scan_expanded();
@@ -929,6 +967,14 @@ long predefined_text(void) {
         "#define __STDC_ISO_10646__ 201706L\n"
         "#define __BITINT_MAXWIDTH__ 64\n#define __STDC_EMBED_NOT_FOUND__ 0\n"
         "#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
+    header_text("#define __linux__ 1\n#define __unix__ 1\n"
+        "#define __x86_64__ 1\n#define __amd64__ 1\n#define __LP64__ 1\n#define _LP64 1\n"
+        "#define __ELF__ 1\n#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_LONG__ 8\n"
+        "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
+        "#define __ORDER_PDP_ENDIAN__ 3412\n#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__\n"
+        "#define __SIZE_TYPE__ unsigned long\n#define __PTRDIFF_TYPE__ long\n"
+        "#define __WCHAR_TYPE__ int\n#define __WINT_TYPE__ unsigned int\n"
+        "#define __WCHAR_MAX__ 2147483647\n#define __CHAR_BIT__ 8\n");
     header_text(hosted ? "#define __STDC_HOSTED__ 1\n" : "#define __STDC_HOSTED__ 0\n");
     long now = syscall(201, 0, 0, 0);
     if (now < 0 || now > 253402300799) {

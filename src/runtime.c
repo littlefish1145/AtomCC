@@ -260,7 +260,7 @@ char runtime_source_4[] =
 
 void append_runtime_source(char *text) {
     long n = slen(text);
-    if (source_size + n + 1 >= 1048576) fail("source capacity exceeded");
+    if (source_size + n + 1 >= SOURCE_CAPACITY) fail("source capacity exceeded");
     long i = 0;
     while (i < n) {
         source[source_size] = text[i];

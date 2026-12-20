@@ -1,5 +1,6 @@
 /* Shared storage and Linux I/O. The seed build declares syscall via unistd.h. */
-char source[1048576];
+#define SOURCE_CAPACITY 4194304
+char source[SOURCE_CAPACITY];
 long source_size;
 char *input_name;
 char *physical_name;
@@ -168,8 +169,8 @@ long read_input(char *path) {
     long start = source_size;
     long n = 1;
     while (n) {
-        if (source_size >= 1048575) fail("source capacity exceeded");
-        n = syscall(0, fd, source + source_size, 1048575 - source_size);
+        if (source_size >= (SOURCE_CAPACITY - 1)) fail("source capacity exceeded");
+        n = syscall(0, fd, source + source_size, (SOURCE_CAPACITY - 1) - source_size);
         if (n < 0) fail("cannot read input");
         source_size = source_size + n;
     }

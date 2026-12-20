@@ -15,3 +15,11 @@
 引号包含先搜索当前文件所在目录。之后按 `-I`、Clang 资源、sysroot 下的本机系统目录、内建头文件顺序搜索。尖括号跳过当前目录。`#include_next` 从当前头文件所在搜索项的下一项开始。`-nostdinc` 禁用外部资源和系统目录，显式 `-I` 及内建头文件仍然可用。`#pragma once` 按文件设备号与 inode 在当前翻译单元去重。
 
 两级自举产物相同。种子 267320、Stage 2 和 Stage 3 各 409333 字节。合成测试验证了 include_next、同一文件的符号链接、目标平台 sysroot 目录和缺少资源时的系统目录回退。
+
+## A3–A5 实际头文件适配
+
+使用 Debian 13 的 glibc 2.41 与 Clang 19.1.7 资源。新增预处理器探测不宣称 GNU 或 Clang 编译器身份。模块查询返回否定，GNU 属性查询当前保守返回否定。Clang 的 max_align_t 使用成员对齐属性，编译器按实际布局实现了该声明形式，不能识别的 GNU 成员属性会报错。Clang 资源中的 limits.h、float.h 和 tgmath.h 需要额外的 Clang 宏或扩展，因此跳过这些资源文件，继续搜索 libc 或已有内建头文件。独立模式显式使用资源目录时，stdint.h 和 stdatomic.h 也由已有内建头文件提供。
+
+Clang stdarg.h 复用现有 SysV 可变参数实现。glibc assert.h 使用的 __func__ 按函数生成静态 const char 数组。Clang stdckdint.h 使用的三个算术内建函数计算完整宽度的结果，再按目标整数类型存储并检查溢出。组合 glibc 头文件源文本与宏展开超过旧 1 MiB 容量，源缓冲区现为 4 MiB BSS，普通编译产生的文件体积不因此增加 3 MiB。
+
+glibc 的 tgmath.h 明确拒绝不具备所需扩展的编译器，Clang 版本则依赖重载函数。此处保留该限制。

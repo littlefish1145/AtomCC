@@ -1037,7 +1037,7 @@ long declarator(long t, long mode) {
             long flags = -op - 1;
             top_op = top_op - (flags >> 1);
             t = intern_signature(plain(t), decl_ops + top_op, flags >> 1, flags & 1);
-        } else t = array_of(t, op > 1048576 ? 1048576 - op : op);
+        } else t = array_of(t, op > SOURCE_CAPACITY ? SOURCE_CAPACITY - op : op);
     }
     last_declarator_flags = collected;
     return t;
@@ -2721,6 +2721,28 @@ long requested_alignment(void) {
     return best;
 }
 
+/* Clang's max_align_t uses an explicitly aligned member declaration. */
+long member_gnu_alignment(void) {
+    if (!keyword("__attribute__")) return 0;
+    expect('(');
+    expect('(');
+    if (!keyword("__aligned__") && !keyword("aligned"))
+        fail("unsupported GNU member attribute");
+    expect('(');
+    long n;
+    if (keyword("__alignof__")) {
+        expect('(');
+        n = type_alignment();
+        expect(')');
+        if (!n) fail("incomplete alignment type");
+    } else n = integer_constant();
+    expect(')');
+    expect(')');
+    expect(')');
+    if (n <= 0 || n > 16 || (n & (n - 1))) fail("unsupported alignment");
+    return n;
+}
+
 long object_alignment(long t, long requested, long array) {
     if (array && aggregate(plain(t)) && flexible[plain(t) - TY_AGGREGATE])
         fail("array of flexible structures");
@@ -2737,7 +2759,7 @@ long array_bound(long dynamic) {
         next();
         next();
         parameter_star = 1;
-        return 1048577; /* -1 is a prototype-only bound, never a frame slot. */
+        return SOURCE_CAPACITY + 1; /* -1 is a prototype-only bound, never a frame slot. */
     }
     long n;
     if (dynamic) {
@@ -2753,12 +2775,12 @@ long array_bound(long dynamic) {
             store_at(8, 1, slot);
             expect(']');
             /* Keep operator codes positive and disjoint from fixed bounds. */
-            return 1048576 - slot;
+            return SOURCE_CAPACITY - slot;
         }
         n = constant_value;
         discard_output(mark);
     } else n = integer_constant();
-    if (n <= 0 || n > 1048576) fail("expected a positive array bound");
+    if (n <= 0 || n > SOURCE_CAPACITY) fail("expected a positive array bound");
     expect(']');
     return n;
 }
@@ -2810,7 +2832,7 @@ long append_internal_name(void) {
         char *prefix = "__atom_local_";
         long n = 0;
         while (prefix[n]) {
-            if (at + n + 24 >= 1048576) fail("source capacity exceeded");
+            if (at + n + 24 >= SOURCE_CAPACITY) fail("source capacity exceeded");
             source[at + n] = prefix[n];
             n = n + 1;
         }
@@ -3429,7 +3451,7 @@ long atomic_generic_symbol(long op) {
     char *name = atomic_generic_name(op);
     long at = source_size;
     long n = slen(name);
-    if (n + 1 >= 1048576 - at) fail("source capacity exceeded");
+    if (n + 1 >= SOURCE_CAPACITY - at) fail("source capacity exceeded");
     long i = 0;
     while (i < n) {
         source[source_size] = name[i];
@@ -4103,6 +4125,91 @@ void constant_object(long at) {
 long auto_name;
 long auto_length;
 
+long function_name_symbol;
+
+long expression_global(long p, long n) {
+    if (!active_function || !named(p, n, "__func__")) return global(p, n);
+    if (!function_name_symbol) {
+        long name = append_internal_name();
+        long g = new_global(name, synthetic_length, qualify(TY_CHAR, 1));
+        g_kind[g] = GLOBAL_ARRAY;
+        g_static[g] = 1;
+        g_visible_unit[g] = 0;
+        g_size[g] = g_len[active_function] + 1;
+        function_name_symbol = g;
+    }
+    return function_name_symbol;
+}
+
+long checked_integer_type(long t) {
+    t = plain(t);
+    return t == TY_CHAR || t == TY_INT || t == TY_LONG ||
+        (t >= TY_UCHAR && t <= TY_ULLONG);
+}
+
+long checked_operand(void) {
+    expression(2);
+    rvalue();
+    if (!checked_integer_type(result)) fail("checked arithmetic requires integer operands");
+    normalize_type(result);
+    push();
+    expect(',');
+    return unsigned_type(result);
+}
+
+void checked_arithmetic(long op) {
+    expect('(');
+    long left_unsigned = checked_operand();
+    long right_unsigned = checked_operand();
+    expression(2);
+    rvalue();
+    if (result < TY_POINTER) fail("checked arithmetic requires a result pointer");
+    long t = result - TY_POINTER;
+    if (!checked_integer_type(t) || (qualifiers(t) & 9))
+        fail("checked arithmetic requires a modifiable integer result");
+    expect(')');
+
+    /* Keep the destination in rdi and compute the exact result in rdx:rax. */
+    bytes(0xc78948, 3); /* mov rdi, rax */
+    pop(0x59);
+    pop(0x58);
+    if (left_unsigned) bytes(0xd231, 2); /* xor edx, edx */
+    else bytes(0x9948, 2); /* cqo */
+    if (right_unsigned) bytes(0xc03145, 3); /* xor r8d, r8d */
+    else {
+        bytes(0xc88949, 3); /* mov r8, rcx */
+        bytes(0x3ff8c149, 4); /* sar r8, 63 */
+    }
+    if (op == '*') {
+        /* Correct unsigned MUL's high word for sign-extended operands. */
+        bytes(0xc02149, 3); /* and r8, rax */
+        bytes(0xca2148, 3); /* and rdx, rcx */
+        bytes(0xd00149, 3); /* add r8, rdx */
+        bytes(0xe1f748, 3); /* mul rcx */
+        bytes(0xc2294c, 3); /* sub rdx, r8 */
+    } else if (op == '+') {
+        bytes(0xc80148, 3); /* add rax, rcx */
+        bytes(0xc2114c, 3); /* adc rdx, r8 */
+    } else {
+        bytes(0xc82948, 3); /* sub rax, rcx */
+        bytes(0xc2194c, 3); /* sbb rdx, r8 */
+    }
+    bytes(0xc08949, 3); /* mov r8, rax */
+    normalize_type(t);
+    bytes(0xf98948, 3); /* mov rcx, rdi */
+    store(width(t));
+    if (!unsigned_type(t)) {
+        bytes(0xc18948, 3); /* mov rcx, rax */
+        bytes(0x3ff9c148, 4); /* sar rcx, 63 */
+        bytes(0xca3148, 3); /* xor rdx, rcx */
+    }
+    bytes(0xc0314c, 3); /* xor rax, r8 */
+    bytes(0xd00948, 3); /* or rax, rdx */
+    condition(0x95);
+    result = TY_BOOL;
+    lvalue = array_size = 0;
+}
+
 void primary(void) {
     if (auto_length && token == ID && same(start, length, auto_name, auto_length))
         fail("auto object referenced in its initializer");
@@ -4122,6 +4229,9 @@ void primary(void) {
     else if (keyword("__atom_atomic_fetch_xor")) atomic_builtin(7);
     else if (keyword("__atom_atomic_cmpxchg")) atomic_builtin(8);
     else if (keyword("__atom_atomic_fence")) atomic_builtin(9);
+    else if (keyword("__builtin_add_overflow")) checked_arithmetic('+');
+    else if (keyword("__builtin_sub_overflow")) checked_arithmetic('-');
+    else if (keyword("__builtin_mul_overflow")) checked_arithmetic('*');
     else if (keyword("__builtin_complex")) builtin_complex();
     else if (keyword("__atom_cx_real")) cx_part_builtin(0);
     else if (keyword("__atom_cx_imag")) cx_part_builtin(1);
@@ -4130,6 +4240,7 @@ void primary(void) {
     else if (keyword("__builtin_va_start")) va_builtin(0);
     else if (keyword("__builtin_va_arg")) va_builtin(1);
     else if (keyword("__builtin_va_copy")) va_builtin(2);
+    else if (keyword("__builtin_va_end")) va_builtin(3);
     else if (keyword("_Generic")) generic_selection();
     else if (keyword("nullptr")) {
         immediate(0);
@@ -4213,8 +4324,8 @@ void primary(void) {
         if (l && l_global[l]) {
             g = l_global[l];
             l = 0;
-        } else g = global(p, n);
-        if (!l && !local_backing && g && g_static[g] && active_function)
+        } else if (!l) g = expression_global(p, n);
+        if (!l && !local_backing && g && g != function_name_symbol && g_static[g] && active_function)
             g_inline_violation[active_function] = 1;
         if (!l && auto_pos >= 0 && (g_attributes[g] & 4)) diagnostic("warning: deprecated declaration");
         long syscall_name = named(p, n, "syscall");
@@ -5450,7 +5561,7 @@ void sa_primary(void) {
         if (l) {
             if (!l_global[l]) fail("initializer element is not constant");
             g = l_global[l];
-        } else g = global(p, n);
+        } else g = expression_global(p, n);
         if (!g) fail("undeclared object or unsupported function value");
         next();
         if (g_kind[g] == GLOBAL_FUNCTION) {
@@ -5907,6 +6018,14 @@ long aggregate_specifier(long is_union) {
             field = split_array(field);
             if (declarator_count < 0 || variable_array(plain(field) % TY_POINTER)) fail("variable length array member");
             validate_member_attributes(mflags);
+            long name = declarator_name;
+            long length = declarator_length;
+            long count_before_attribute = declarator_count;
+            long aligned = member_gnu_alignment();
+            declarator_name = name;
+            declarator_length = length;
+            declarator_count = count_before_attribute;
+            long alignment_request = aligned > requested ? aligned : requested;
             long trailing_member = attributes(0);
             if (trailing_member) fail("attribute cannot be applied to type");
             long field_size = width(field);
@@ -5914,7 +6033,7 @@ long aggregate_specifier(long is_union) {
             long bit_start = 0;
             if (accept(':')) {
                 long base = plain(field);
-                if (requested || declarator_count || !field_size || base >= TY_POINTER ||
+                if (alignment_request || declarator_count || !field_size || base >= TY_POINTER ||
                     aggregate(base) || floating(base) || complex_type(base) || decimal_type(base) ||
                     (qualifiers(field) & 8) || base == TY_NULL || base == TY_VA)
                     fail("invalid bit-field type or alignment");
@@ -5965,7 +6084,7 @@ long aggregate_specifier(long is_union) {
                 count = -1;
                 field_size = 0;
             } else count = declarator_count;
-            long field_align = object_alignment(field, requested, count);
+            long field_align = object_alignment(field, alignment_request, count);
             member_align[m] = field_align;
             member_array[m] = count;
             if (count > 0) field_size = field_size * count;
@@ -7412,7 +7531,21 @@ long function(long g, long t, long signature) {
     vla_count = exit_count = 0;
     label_count = 0;
     active_function = g;
+    function_name_symbol = 0;
     block(1);
+    if (function_name_symbol) {
+        long symbol = function_name_symbol;
+        long address = allocate(g_size[symbol], 1, 1);
+        long i = 0;
+        while (i < g_len[g]) {
+            data[address - data_base + i] = source[g_name[g] + i];
+            i++;
+        }
+        data[address - data_base + i] = 0;
+        g_address[symbol] = address;
+        g_allocated[symbol] = g_initialized[symbol] = 1;
+    }
+    function_name_symbol = 0;
     active_function = 0;
     long i = 0;
     while (i < label_count) {

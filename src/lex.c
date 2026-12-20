@@ -439,7 +439,11 @@ long macro_lookup(long pos, long n) {
 }
 
 long probe_name(long p, long n) {
-    return named(p, n, "__has_c_attribute") || named(p, n, "__has_include") || named(p, n, "__has_embed");
+    return named(p, n, "__has_c_attribute") || named(p, n, "__has_include") ||
+        named(p, n, "__has_include_next") || named(p, n, "__has_embed") ||
+        named(p, n, "__has_builtin") || named(p, n, "__has_feature") ||
+        named(p, n, "__has_extension") || named(p, n, "__has_attribute") ||
+        named(p, n, "__is_identifier") || named(p, n, "__building_module");
 }
 
 long location_macro(long p, long n) {
@@ -836,6 +840,7 @@ char *builtin_header(char *name) {
     return 0;
 }
 
+long resource_slot = -1;
 long hosted;
 long no_system_includes;
 char *resource_dir;
@@ -903,10 +908,14 @@ void configure_headers(void) {
         append_path(system_paths[0], r, "/include");
         if (syscall(21, system_paths[0], 4, 0))
             fail("-resource-dir must contain a readable include directory");
+        resource_slot = dir_count;
         add_include_dir(system_paths[0]);
     } else if (hosted) {
         append_path(root, n, "/usr/lib/clang");
-        if (find_clang_resource(root, system_paths[0])) add_include_dir(system_paths[0]);
+        if (find_clang_resource(root, system_paths[0])) {
+            resource_slot = dir_count;
+            add_include_dir(system_paths[0]);
+        }
         else diagnostic("Clang resource headers not found; use -resource-dir to enable them");
     }
     if (!hosted) return;
@@ -960,6 +969,17 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
             if (!embed) builtin_text = builtin_header(path);
             resolved_slot = i;
             return builtin_text != 0;
+        }
+        /* These headers need Clang floating/width macros or overloaded
+         * functions. Prefer the libc header or the existing native header. */
+        if (i == resource_slot && !absolute && i >= 0) {
+            char *header = path + n;
+            if (equal(header, "limits.h") || equal(header, "float.h") ||
+                equal(header, "tgmath.h") || (!hosted && (equal(header, "stdint.h") ||
+                equal(header, "stdatomic.h")))) {
+                i++;
+                continue;
+            }
         }
         long info[32];
         if (syscall(4, path, info, 0) == 0 && (info[3] & 61440) == 32768 &&
@@ -1194,7 +1214,6 @@ void directive(void) {
         long len = cursor - name;
         if (location_macro(name, len)) fail("cannot redefine predefined macro");
         long previous = macro_lookup(name, len);
-        if (previous && previous <= predefined_count) fail("cannot redefine predefined macro");
         if (macro_count >= 8191) fail("macro capacity exceeded");
         macro_count = macro_count + 1;
         long id = macro_count;
@@ -1211,7 +1230,10 @@ void directive(void) {
         if (i < cursor) macro_has_hash[id] = 1;
         validate_replacement(id);
         if (previous) {
-            if (!identical_macro(previous, id)) fail("incompatible macro redefinition");
+            if (!identical_macro(previous, id)) {
+                if (previous <= predefined_count) fail("cannot redefine predefined macro");
+                fail("incompatible macro redefinition");
+            }
             parameter_used = parameter_base[id];
             macro_count = macro_count - 1;
         }
@@ -1247,7 +1269,7 @@ void pop_macro(void) {
 
 /* Expansion-only separators preserve token boundaries but disappear
  * during stringification. Disabled identifiers stay inert on rescans. */
-unsigned char source_flags[262144];
+unsigned char source_flags[SOURCE_CAPACITY / 4];
 
 long pp_flags(unsigned char *table, long pos) {
     return (table[pos >> 2] >> ((pos & 3) * 2)) & 3;

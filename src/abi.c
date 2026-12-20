@@ -643,7 +643,13 @@ void va_builtin(long op) {
         bytes(0x08418948, 4);
         local_address(va_save);
         bytes(0x10418948, 4);
-    } else {
+        if (accept(',')) {
+            long mark[16];
+            mark_output(mark);
+            expression(1);
+            discard_output(mark);
+        }
+    } else if (op != 3) {
         expect(',');
         if (op == 2) {
             push();
