@@ -101,11 +101,12 @@ void runtime_translation_unit(long definitions, long definitions_end) {
     if (decimal_runtime_needed) {
         long id = 0;
         while (id < DEC_HELPER_COUNT) {
-            char *hname = dec_helper_name(id);
+            char *hname = dec_helper_suffix(id);
             long found = 0;
             long j = 1;
             while (j <= globals) {
-                if (g_kind[j] == GLOBAL_FUNCTION && named(g_name[j], g_len[j], hname)) {
+                if (g_kind[j] == GLOBAL_FUNCTION && g_len[j] > 11 &&
+                    named(g_name[j], 11, "__atom_dec_") && named(g_name[j]+11, g_len[j]-11, hname)) {
                     found = j;
                     break;
                 }

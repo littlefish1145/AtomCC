@@ -2218,68 +2218,48 @@ void complex_binary(long op, long lhs, long rhs) {
     result = c;
 }
 
+/* Each decimal width has the same ordered block of arithmetic helpers. */
+long dec_width_offset(long kind) {
+    return kind * (DH_ADD64 - DH_ADD32);
+}
+
 long dec_arith_id(long op, long kind) {
-    if (op == '+') return kind == 0 ? DH_ADD32 : kind == 1 ? DH_ADD64 : DH_ADD128;
-    if (op == '-') return kind == 0 ? DH_SUB32 : kind == 1 ? DH_SUB64 : DH_SUB128;
-    if (op == '*') return kind == 0 ? DH_MUL32 : kind == 1 ? DH_MUL64 : DH_MUL128;
-    return kind == 0 ? DH_DIV32 : kind == 1 ? DH_DIV64 : DH_DIV128;
+    long base = op == '+' ? DH_ADD32 : op == '-' ? DH_SUB32 : op == '*' ? DH_MUL32 : DH_DIV32;
+    return base + dec_width_offset(kind);
 }
 
 long dec_cmp_id(long op, long kind) {
-    if (op == EQ) return kind == 0 ? DH_EQ32 : kind == 1 ? DH_EQ64 : DH_EQ128;
-    if (op == NE) return kind == 0 ? DH_NE32 : kind == 1 ? DH_NE64 : DH_NE128;
-    if (op == '<') return kind == 0 ? DH_LT32 : kind == 1 ? DH_LT64 : DH_LT128;
-    if (op == '>') return kind == 0 ? DH_GT32 : kind == 1 ? DH_GT64 : DH_GT128;
-    if (op == LE) return kind == 0 ? DH_LE32 : kind == 1 ? DH_LE64 : DH_LE128;
-    return kind == 0 ? DH_GE32 : kind == 1 ? DH_GE64 : DH_GE128;
+    long base = op == EQ ? DH_EQ32 : op == NE ? DH_NE32 : op == '<' ? DH_LT32 :
+                op == '>' ? DH_GT32 : op == LE ? DH_LE32 : DH_GE32;
+    return base + dec_width_offset(kind);
 }
 
 long dec_truth_id(long kind) {
-    if (kind == 0) return DH_TRUTH32;
-    if (kind == 1) return DH_TRUTH64;
-    return DH_TRUTH128;
+    return DH_TRUTH32 + dec_width_offset(kind);
 }
 
 long dec_inc_id(long kind, long dec) {
-    if (!dec) {
-        if (kind == 0) return DH_INC32;
-        if (kind == 1) return DH_INC64;
-        return DH_INC128;
-    }
-    if (kind == 0) return DH_DEC32;
-    if (kind == 1) return DH_DEC64;
-    return DH_DEC128;
+    return (dec ? DH_DEC32 : DH_INC32) + dec_width_offset(kind);
 }
 
 long dec_conv_id(long from_kind, long to_kind) {
-    if (from_kind == 0 && to_kind == 1) return DH_C32_64;
-    if (from_kind == 0 && to_kind == 2) return DH_C32_128;
-    if (from_kind == 1 && to_kind == 0) return DH_C64_32;
-    if (from_kind == 1 && to_kind == 2) return DH_C64_128;
-    if (from_kind == 2 && to_kind == 0) return DH_C128_32;
-    return DH_C128_64;
+    return DH_C32_64 + 2 * from_kind + to_kind - (to_kind > from_kind);
 }
 
 long dec_from_int_id(long kind, long uns) {
-    if (uns) return kind == 0 ? DH_U2D32 : kind == 1 ? DH_U2D64 : DH_U2D128;
-    return kind == 0 ? DH_I2D32 : kind == 1 ? DH_I2D64 : DH_I2D128;
+    return DH_I2D32 + 2 * kind + uns;
 }
 
 long dec_from_bin_id(long kind, long from) {
-    if (from == TY_FLOAT) return kind == 0 ? DH_F2D32 : kind == 1 ? DH_F2D64 : DH_F2D128;
-    if (from == TY_DOUBLE) return kind == 0 ? DH_D2D32 : kind == 1 ? DH_D2D64 : DH_D2D128;
-    return kind == 0 ? DH_L2D32 : kind == 1 ? DH_L2D64 : DH_L2D128;
+    return DH_F2D32 + 3 * kind + (from == TY_FLOAT ? 0 : from == TY_DOUBLE ? 1 : 2);
 }
 
 long dec_to_bin_id(long kind, long to) {
-    if (to == TY_FLOAT) return kind == 0 ? DH_32TOF : kind == 1 ? DH_64TOF : DH_128TOF;
-    if (to == TY_DOUBLE) return kind == 0 ? DH_32TOD : kind == 1 ? DH_64TOD : DH_128TOD;
-    return kind == 0 ? DH_32TOLD : kind == 1 ? DH_64TOLD : DH_128TOLD;
+    return DH_32TOF + 5 * kind + (to == TY_FLOAT ? 0 : to == TY_DOUBLE ? 1 : 2);
 }
 
 long dec_to_int_id(long kind, long uns) {
-    if (uns) return kind == 0 ? DH_32TOU : kind == 1 ? DH_64TOU : DH_128TOU;
-    return kind == 0 ? DH_32TOI : kind == 1 ? DH_64TOI : DH_128TOI;
+    return DH_32TOI + 5 * kind + uns;
 }
 
 void mov_rdi_rax(void) {
@@ -2495,34 +2475,16 @@ void decimal_prepare_side(long from, long kind, long raw_slot, long *ptr_slot) {
         store_at(8, 1, pslot);
         return;
     }
-    if (decimal_type(from)) {
-        frame_operand(0x8b48, 2, raw_slot);
-        mov_rdi_rax();
-        long dest = reserve_frame(target, 0);
-        local_address(dest);
-        mov_rsi_rax();
-        dec_call(dec_conv_id(decimal_kind(from), kind));
-        local_address(dest);
-        store_at(8, 1, pslot);
-        return;
-    }
-    if (floating(from)) {
-        frame_operand(0x8b48, 2, raw_slot);
-        mov_rdi_rax();
-        long dest = reserve_frame(target, 0);
-        local_address(dest);
-        mov_rsi_rax();
-        dec_call(dec_from_bin_id(kind, from));
-        local_address(dest);
-        store_at(8, 1, pslot);
-        return;
-    }
+    long id;
+    if (decimal_type(from)) id = dec_conv_id(decimal_kind(from), kind);
+    else if (floating(from)) id = dec_from_bin_id(kind, from);
+    else id = dec_from_int_id(kind, unsigned_type(from));
     frame_operand(0x8b48, 2, raw_slot);
     mov_rdi_rax();
     long dest = reserve_frame(target, 0);
     local_address(dest);
     mov_rsi_rax();
-    dec_call(dec_from_int_id(kind, unsigned_type(from)));
+    dec_call(id);
     local_address(dest);
     store_at(8, 1, pslot);
 }

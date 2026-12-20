@@ -1,80 +1,19 @@
 #include "decimal_helpers.h"
 
-char *dec_helper_name(long id) {
-    if (id == 0) return "__atom_dec_add32";
-    if (id == 1) return "__atom_dec_sub32";
-    if (id == 2) return "__atom_dec_mul32";
-    if (id == 3) return "__atom_dec_div32";
-    if (id == 4) return "__atom_dec_eq32";
-    if (id == 5) return "__atom_dec_ne32";
-    if (id == 6) return "__atom_dec_lt32";
-    if (id == 7) return "__atom_dec_gt32";
-    if (id == 8) return "__atom_dec_le32";
-    if (id == 9) return "__atom_dec_ge32";
-    if (id == 10) return "__atom_dec_truth32";
-    if (id == 11) return "__atom_dec_inc32";
-    if (id == 12) return "__atom_dec_dec32";
-    if (id == 13) return "__atom_dec_add64";
-    if (id == 14) return "__atom_dec_sub64";
-    if (id == 15) return "__atom_dec_mul64";
-    if (id == 16) return "__atom_dec_div64";
-    if (id == 17) return "__atom_dec_eq64";
-    if (id == 18) return "__atom_dec_ne64";
-    if (id == 19) return "__atom_dec_lt64";
-    if (id == 20) return "__atom_dec_gt64";
-    if (id == 21) return "__atom_dec_le64";
-    if (id == 22) return "__atom_dec_ge64";
-    if (id == 23) return "__atom_dec_truth64";
-    if (id == 24) return "__atom_dec_inc64";
-    if (id == 25) return "__atom_dec_dec64";
-    if (id == 26) return "__atom_dec_add128";
-    if (id == 27) return "__atom_dec_sub128";
-    if (id == 28) return "__atom_dec_mul128";
-    if (id == 29) return "__atom_dec_div128";
-    if (id == 30) return "__atom_dec_eq128";
-    if (id == 31) return "__atom_dec_ne128";
-    if (id == 32) return "__atom_dec_lt128";
-    if (id == 33) return "__atom_dec_gt128";
-    if (id == 34) return "__atom_dec_le128";
-    if (id == 35) return "__atom_dec_ge128";
-    if (id == 36) return "__atom_dec_truth128";
-    if (id == 37) return "__atom_dec_inc128";
-    if (id == 38) return "__atom_dec_dec128";
-    if (id == 39) return "__atom_dec_c32_64";
-    if (id == 40) return "__atom_dec_c32_128";
-    if (id == 41) return "__atom_dec_c64_32";
-    if (id == 42) return "__atom_dec_c64_128";
-    if (id == 43) return "__atom_dec_c128_32";
-    if (id == 44) return "__atom_dec_c128_64";
-    if (id == 45) return "__atom_dec_i2d32";
-    if (id == 46) return "__atom_dec_u2d32";
-    if (id == 47) return "__atom_dec_i2d64";
-    if (id == 48) return "__atom_dec_u2d64";
-    if (id == 49) return "__atom_dec_i2d128";
-    if (id == 50) return "__atom_dec_u2d128";
-    if (id == 51) return "__atom_dec_f2d32";
-    if (id == 52) return "__atom_dec_d2d32";
-    if (id == 53) return "__atom_dec_l2d32";
-    if (id == 54) return "__atom_dec_f2d64";
-    if (id == 55) return "__atom_dec_d2d64";
-    if (id == 56) return "__atom_dec_l2d64";
-    if (id == 57) return "__atom_dec_f2d128";
-    if (id == 58) return "__atom_dec_d2d128";
-    if (id == 59) return "__atom_dec_l2d128";
-    if (id == 60) return "__atom_dec_32tof";
-    if (id == 61) return "__atom_dec_32tod";
-    if (id == 62) return "__atom_dec_32told";
-    if (id == 63) return "__atom_dec_32toi";
-    if (id == 64) return "__atom_dec_32tou";
-    if (id == 65) return "__atom_dec_64tof";
-    if (id == 66) return "__atom_dec_64tod";
-    if (id == 67) return "__atom_dec_64told";
-    if (id == 68) return "__atom_dec_64toi";
-    if (id == 69) return "__atom_dec_64tou";
-    if (id == 70) return "__atom_dec_128tof";
-    if (id == 71) return "__atom_dec_128tod";
-    if (id == 72) return "__atom_dec_128told";
-    if (id == 73) return "__atom_dec_128toi";
-    if (id == 74) return "__atom_dec_128tou";
-    return 0;
+/* In DEC_HELPER_COUNT order. The shared prefix is matched separately. */
+char *dec_helper_suffix(long id) {
+    static char names[DEC_HELPER_COUNT][9] = {
+        "add32", "sub32", "mul32", "div32", "eq32", "ne32", "lt32",
+        "gt32", "le32", "ge32", "truth32", "inc32", "dec32", "add64",
+        "sub64", "mul64", "div64", "eq64", "ne64", "lt64", "gt64",
+        "le64", "ge64", "truth64", "inc64", "dec64", "add128", "sub128",
+        "mul128", "div128", "eq128", "ne128", "lt128", "gt128", "le128",
+        "ge128", "truth128", "inc128", "dec128", "c32_64", "c32_128", "c64_32",
+        "c64_128", "c128_32", "c128_64", "i2d32", "u2d32", "i2d64", "u2d64",
+        "i2d128", "u2d128", "f2d32", "d2d32", "l2d32", "f2d64", "d2d64",
+        "l2d64", "f2d128", "d2d128", "l2d128", "32tof", "32tod", "32told",
+        "32toi", "32tou", "64tof", "64tod", "64told", "64toi", "64tou",
+        "128tof", "128tod", "128told", "128toi", "128tou",
+    };
+    return names[id];
 }
