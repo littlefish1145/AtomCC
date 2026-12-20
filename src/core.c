@@ -275,8 +275,9 @@ void unpack_text(char *out, const unsigned char *text, long size) {
         if (tag < 128) {
             while (count--) out[pos++] = *text++;
         } else {
-            long from = pos - ((tag & 7) * 256 + *text++ + 1);
-            count = ((tag >> 3) & 15) + 3;
+            long from = pos - ((tag & 15) * 256 + *text++ + 1);
+            count = ((tag >> 4) & 7) + 3;
+            if (count == 10) count += *text++;
             while (count--) out[pos++] = out[from++];
         }
     }

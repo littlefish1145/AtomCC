@@ -2,7 +2,8 @@
 from collections import defaultdict, deque
 
 
-def pack(text, window=2048):
+def pack(text):
+    window = 4096
     data = text.encode('ascii')
     out = bytearray(len(data).to_bytes(2, 'little'))
     positions = defaultdict(deque)
@@ -21,7 +22,7 @@ def pack(text, window=2048):
         while candidates and pos - candidates[0] > window:
             candidates.popleft()
         length = 2
-        maximum = min(18, len(data) - pos)
+        maximum = min(265, len(data) - pos)
         for candidate in reversed(candidates):
             size = 3
             while size < maximum and data[candidate+size] == data[pos+size]:
@@ -33,7 +34,9 @@ def pack(text, window=2048):
                 break
         if len(key) == 3 and length >= 3:
             flush()
-            out.extend((128 | ((length - 3) << 3) | (distance >> 8), distance & 255))
+            out.extend((128 | (min(length - 3, 7) << 4) | (distance >> 8), distance & 255))
+            if length >= 10:
+                out.append(length - 10)
         else:
             literals.append(data[pos])
             if len(literals) == 128:
