@@ -45,8 +45,48 @@ for mode in -O0 -Oz; do
     status_is 42 "$work/inline"
 done
 
+cat > "$work/conditional.c" <<'SRC'
+int external(void);
+constexpr int a=1 ? 42 : external();
+constexpr int b=0 ? 1/0 : a;
+constexpr unsigned c=1 ? -1 : 1U;
+constexpr double d=0 ? .5 : 42;
+constexpr long double e=1 ? 42 : .5L;
+constexpr _Decimal64 f=1 ? 42 : .5dd;
+static_assert(a==42 && b==42 && c==4294967295U);
+static_assert(d==42 && e==42 && f==42);
+static_assert((-0.0 ? 1 : 2)==2);
+static_assert((0.0 || .5) && (1.0 && .25f));
+static_assert((1 ? (0 ? 3 : 4) : 5)==4);
+static_assert((0 ? external() : 2) + (1 ? 3 : external())==5);
+static_assert(!-0.0f && !0.0 && !!1.0L);
+static_assert((0 ? 3 : 1 ? 4 : 5)==4);
+static_assert((1 ? 42 : 1/0)==42);
+int calls;
+int step(void) { calls++; return 42; }
+int main(void) {
+    int fixed[1 ? 2 : step()] = {40,2};
+    if (fixed[0]+fixed[1]!=42 || calls) return 4;
+    int x=1;
+    if ((x ? step() : 0.5)!=42 || calls!=1) return 1;
+    if ((!x ? step() : 42.0L)!=42 || calls!=1) return 2;
+    if ((x ? -1 : 0U)!=4294967295U) return 3;
+    return x ? d : 0;
+}
+SRC
+for mode in -O0 -Oz; do
+    "$compiler" "$mode" "$work/conditional.c" -o "$work/conditional"
+    status_is 42 "$work/conditional"
+done
+echo 'int f(void); constexpr int n = 1 ? f() : 2;' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+echo 'constexpr int n = 0 ? missing : 2;' > "$work/broken.c"
+reject 'undeclared object' "$work/broken.c"
+echo 'constexpr int n = 0 ? 2 : 1/0;' > "$work/broken.c"
+reject 'expected a supported integer constant expression' "$work/broken.c"
+
 # Constant arithmetic must respect the result type, including 64-bit ranks.
-for expr in '9223372036854775807L + 1' '(-9223372036854775807L-1) - 1' '9223372036854775807L * 2' '(-9223372036854775807L-1) * -1' '-((_BitInt(9))-256)' '255wb + 1wb'; do
+for expr in '9223372036854775807L + 1' '(-9223372036854775807L-1) - 1' '9223372036854775807L * 2' '(-9223372036854775807L-1) * -1' '-((_BitInt(9))-256)' '255wb + 1wb' '(-2147483647-1) % -1' '((_BitInt(9))-256) % ((_BitInt(9))-1)'; do
     printf 'constexpr long x = %s;\n' "$expr" >"$work/broken.c"
     reject 'expected a supported integer constant expression' "$work/broken.c"
 done

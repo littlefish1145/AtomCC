@@ -1236,7 +1236,7 @@ void ext_load(long t, long left) {
 long ext_cast(long from, long to, long n);
 
 void fp_truth(long t) {
-    if (t == TY_EXT && constant_context && constant_end == pc) {
+    if (constant_context && constant_end == pc) {
         long value = ext_cast(t, TY_BOOL, constant_value);
         erase_code(constant_start);
         immediate(value);
@@ -4392,6 +4392,112 @@ struct BinaryIR {
 void binary_ir(struct BinaryIR *inst);
 
 
+void truth_test(long t) {
+    if (floating(t)) fp_truth(t);
+    else if (complex_type(t)) complex_truth_runtime(t);
+    else if (decimal_type(t)) decimal_truth_runtime(t);
+}
+
+long known_truth(long t) {
+    return constant_end == pc && t < TY_POINTER &&
+           (constant_context || (optimize && !floating(t) && !complex_type(t) && !decimal_type(t)));
+}
+
+long scalar_truth(long t, long v) {
+    if (complex_type(t)) return complex_truth_const(t, v);
+    if (decimal_type(t)) return decimal_const_truth(t, v);
+    if (floating(t)) return ext_value(t, v) != 0.0L;
+    return v != 0;
+}
+
+long conditional_type(long a, long b, long null_a, long null_b) {
+    if (null_a && b >= TY_POINTER) return b;
+    if (null_b && a >= TY_POINTER) return a;
+    if (a >= TY_POINTER && b >= TY_POINTER) return pointer_common(a, b);
+    if (aggregate(a) || aggregate(b) || a >= TY_POINTER || b >= TY_POINTER ||
+        a == TY_NULL || b == TY_NULL || !width(a) || !width(b)) {
+        if (a != b) fail("incompatible conditional operands");
+        return a;
+    }
+    if (decimal_type(a) || decimal_type(b)) {
+        decimal_validate(a, b);
+        if (!decimal_type(a)) return b;
+        if (!decimal_type(b)) return a;
+        return a > b ? a : b;
+    }
+    if (complex_type(a) || complex_type(b)) return complex_of(complex_common_part(a, b));
+    if (floating(a) || floating(b)) return complex_common_part(a, b);
+    return integer_type(a, b);
+}
+
+void conditional_expression(long p) {
+    rvalue();
+    long t = result;
+    if (!width(t) || aggregate(t)) fail("invalid conditional test");
+    long mark[7];
+    long context = constant_context;
+    long known = constant_end == pc && t < TY_POINTER &&
+                 (context || (!complex_type(t) && !decimal_type(t) && t != TY_EXT));
+    long take = 0;
+    long otherwise = 0;
+    long end = 0;
+    /* Parse both arms for their types. Only the selected arm contributes
+     * code, relocations and constant facts in a constant expression. */
+    if (known) {
+        take = scalar_truth(t, constant_value);
+        erase_code(constant_start);
+        mark_output(mark);
+        constant_context = context && take;
+    } else {
+        truth_test(t);
+        otherwise = branch(0);
+    }
+    expression_list();
+    rvalue();
+    long a = result;
+    long null_a = null_constant();
+    long start_a = constant_start;
+    long end_a = constant_end;
+    long value_a = constant_value;
+    expect(':');
+    if (known) {
+        if (take) mark_output(mark);
+        else discard_output(mark);
+        constant_context = context && !take;
+    } else {
+        end = jump(0xe9);
+        patch(otherwise, pc);
+    }
+    expression(p);
+    rvalue();
+    long common = conditional_type(a, result, null_a, null_constant());
+    long arithmetic = common < TY_POINTER && common != TY_NULL && width(common) && !aggregate(common);
+    if (known) {
+        constant_context = context;
+        if (take) {
+            discard_output(mark);
+            result = a;
+            constant_start = start_a;
+            constant_end = end_a;
+            constant_value = value_a;
+        }
+    }
+    if (arithmetic && result != common) convert(common);
+    if (!known) {
+        if (arithmetic && a != common) {
+            long skip = jump(0xe9);
+            patch(end, pc);
+            result = a;
+            constant_end = 0;
+            convert(common);
+            end = skip;
+        }
+        patch(end, pc);
+        constant_end = 0;
+    }
+    result = common;
+}
+
 void expression_inner(long min) {
     unary();
     long op = token;
@@ -4452,98 +4558,17 @@ void expression_inner(long min) {
                 }
             }
         } else if (op == '?') {
-            rvalue();
-            lhs = result;
-            if (!width(lhs) || aggregate(lhs)) fail("invalid conditional test");
-            if (floating(lhs)) fp_truth(lhs);
-            else if (complex_type(lhs)) complex_truth_runtime(lhs);
-            else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
-            long otherwise = branch(0);
-            expression_list();
-            rvalue();
-            long on_true = result;
-            long true_null = null_constant();
-            expect(':');
-            long end = jump(0xe9);
-            patch(otherwise, pc);
-            expression(p);
-            rvalue();
-            if (aggregate(on_true) || aggregate(result)) {
-                if (on_true != result) fail("incompatible conditional aggregate operands");
-            } else if (true_null && result >= TY_POINTER) {
-                /* The pointer type is already in result. */
-            } else if (on_true >= TY_POINTER && null_constant()) {
-                result = on_true;
-            } else if (on_true >= TY_POINTER && result >= TY_POINTER) {
-                result = pointer_common(on_true, result);
-            } else if (on_true < TY_POINTER && on_true != TY_NULL && result < TY_POINTER &&
-                       result != TY_NULL && width(on_true) && width(result)) {
-                if (decimal_type(on_true) || decimal_type(result)) {
-                    if (aggregate(on_true) || aggregate(result) ||
-                        complex_type(on_true) || complex_type(result) ||
-                        (decimal_type(on_true) && floating(result)) ||
-                        (decimal_type(result) && floating(on_true)))
-                        fail("incompatible conditional operands");
-                    long kind = 0;
-                    if (decimal_type(on_true) && decimal_kind(on_true) > kind) kind = decimal_kind(on_true);
-                    if (decimal_type(result) && decimal_kind(result) > kind) kind = decimal_kind(result);
-                    long common = TY_DEC32 + kind;
-                    if (result != common) decimal_convert_runtime(result, common);
-                    if (on_true != common) {
-                        long skip = jump(0xe9);
-                        patch(end, pc);
-                        decimal_convert_runtime(on_true, common);
-                        end = skip;
-                    }
-                    result = common;
-                } else if (complex_type(on_true) || complex_type(result)) {
-                    if (aggregate(on_true) || aggregate(result) || !width(on_true) || !width(result))
-                        fail("incompatible conditional operands");
-                    long t = complex_common_part(on_true, result);
-                    long common = complex_of(t);
-                    if (result != common) complex_convert_runtime(result, common);
-                    if (on_true != common) {
-                        long skip = jump(0xe9);
-                        patch(end, pc);
-                        complex_convert_runtime(on_true, common);
-                        end = skip;
-                    }
-                    result = common;
-                } else if (floating(on_true) || floating(result)) {
-                    long common = on_true == TY_DOUBLE || result == TY_DOUBLE ? TY_DOUBLE : TY_FLOAT;
-                    if (on_true == TY_EXT || result == TY_EXT) common = TY_EXT;
-                    fp_convert(result, common);
-                    if (on_true != common) {
-                        long skip = jump(0xe9);
-                        patch(end, pc);
-                        fp_convert(on_true, common);
-                        end = skip;
-                    }
-                    result = common;
-                } else result = integer_type(on_true, result);
-            }
-            else if (on_true != result)
-                fail("incompatible conditional operands");
-            patch(end, pc);
-            if (!aggregate(result)) normalize_type(result);
+            conditional_expression(p);
         } else {
             rvalue();
             lhs = result;
             if (!width(lhs) || aggregate(lhs)) fail("invalid left operand");
             if (op == AND || op == OR) {
-                long known = (constant_context || optimize) && constant_end == pc &&
-                             lhs < TY_POINTER && !floating(lhs);
+                long known = known_truth(lhs);
                 long lhs_truth = 0;
                 long begin = constant_start;
-                if (known) {
-                    if (complex_type(lhs)) lhs_truth = complex_truth_const(lhs, constant_value);
-                    else if (decimal_type(lhs)) lhs_truth = decimal_const_truth(lhs, constant_value);
-                    else lhs_truth = constant_value != 0;
-                } else {
-                    if (floating(lhs)) fp_truth(lhs);
-                    else if (complex_type(lhs)) complex_truth_runtime(lhs);
-                    else if (decimal_type(lhs)) decimal_truth_runtime(lhs);
-                }
+                if (known) lhs_truth = scalar_truth(lhs, constant_value);
+                else truth_test(lhs);
                 long skip = (lhs_truth != 0) == (op == OR);
                 long mark[7];
                 long short_path = 0;
@@ -4554,16 +4579,10 @@ void expression_inner(long min) {
                 expression(p + 1);
                 rvalue();
                 if (!width(result) || aggregate(result)) fail("invalid logical operand");
-                if (floating(result)) fp_truth(result);
-                else if (complex_type(result)) complex_truth_runtime(result);
-                else if (decimal_type(result)) decimal_truth_runtime(result);
-                long right_const = constant_end == pc && constant_start == begin && result < TY_POINTER;
+                long right_const = known && constant_start == begin && known_truth(result);
                 long right_truth = 0;
-                if (right_const) {
-                    if (complex_type(result)) right_truth = complex_truth_const(result, constant_value);
-                    else if (decimal_type(result)) right_truth = decimal_const_truth(result, constant_value);
-                    else right_truth = constant_value != 0;
-                }
+                if (right_const) right_truth = scalar_truth(result, constant_value);
+                else truth_test(result);
                 if (known && (skip || right_const)) {
                     long truth = skip ? op == OR : right_truth;
                     discard_output(mark);
@@ -5396,8 +5415,8 @@ long enum_specifier(void) {
     long minimum = 0;
     do {
         if (token != ID) fail("expected an enumerator name");
-        long enumerator_name = start;
-        long enumerator_len = length;
+        long member_name_pos = start;
+        long member_name_len = length;
         next();
         attributes(0);
         if (accept('=')) {
@@ -5422,7 +5441,7 @@ long enum_specifier(void) {
                 else member = TY_LONG;
             }
         }
-        enumerator(enumerator_name, enumerator_len, owner, member, value);
+        enumerator(member_name_pos, member_name_len, owner, member, value);
         if (!unsigned_type(source_type) && value < 0) {
             negative = 1;
             if (value < minimum) minimum = value;
@@ -6351,9 +6370,7 @@ void test(void) {
     expression_list();
     rvalue();
     if (!width(result) || aggregate(result)) fail("invalid condition");
-    if (floating(result)) fp_truth(result);
-    else if (complex_type(result)) complex_truth_runtime(result);
-    else if (decimal_type(result)) decimal_truth_runtime(result);
+    truth_test(result);
 }
 
 void loop_body(long target) {

@@ -127,16 +127,16 @@ long fold_binary(long op, long a, long b, long type, long *out) {
     long shift = op == SHL || op == SHR;
     if (shift && (b < 0 || b >= bits)) return 0;
     if (!uns && (op == '+' || op == '-' || op == '*')) {
-        unsigned long limit = (1ul << (bits - 1)) - 1;
-        long high = limit;
+        unsigned long magnitude_limit = (1ul << (bits - 1)) - 1;
+        long high = magnitude_limit;
         long low = -high - 1;
         if (op == '+' && ((b > 0 && a > high - b) || (b < 0 && a < low - b))) return 0;
         if (op == '-' && ((b < 0 && a > high + b) || (b > 0 && a < low + b))) return 0;
         if (op == '*') {
             unsigned long ax = a < 0 ? 0ul - x : x;
             unsigned long by = b < 0 ? 0ul - y : y;
-            if ((a < 0) != (b < 0)) limit = limit + 1;
-            if (by && ax > limit / by) return 0;
+            if ((a < 0) != (b < 0)) magnitude_limit = magnitude_limit + 1;
+            if (by && ax > magnitude_limit / by) return 0;
         }
     }
     if (uns && bits < 64) {
@@ -164,7 +164,7 @@ long fold_binary(long op, long a, long b, long type, long *out) {
         value = x << y;
     } else {
         /* Add/subtract/multiply use unsigned intermediates. Guard idiv. */
-        if (!uns && (op == '/' || op == '%') && b == -1 && x == (1ul << 63))
+        if (!uns && (op == '/' || op == '%') && b == -1 && x == (~0ul << (bits - 1)))
             return 0;
         if (op == '+') value = x + y;
         else if (op == '-') value = x - y;
