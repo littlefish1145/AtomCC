@@ -485,10 +485,10 @@ void line_directive(void);
 char *include_dirs[128];
 long dir_count;
 char *builtin_text;
-char *builtin_tail;
+char **builtin_tail;
 
 /* Built-in text uses @ for #define and ~ for a family of integer limits. */
-long expand_header(char *text, char *tail);
+long expand_header(char *text, char **tail);
 
 char *builtin_header(char *name) {
     if (equal(name, "stdarg.h")) return
@@ -950,7 +950,8 @@ void configure_headers(void) {
 /* Quoted includes try the containing directory before user search paths. */
 long resolve_path(char *path, long name, long len, long angle, long embed, long next_header) {
     if (!len) fail("invalid include path");
-    builtin_text = builtin_tail = 0;
+    builtin_text = 0;
+    builtin_tail = 0;
     long absolute = source[name] == '/';
     long i = angle ? 0 : -1;
     if (next_header) {
@@ -1006,7 +1007,7 @@ long resolve_path(char *path, long name, long len, long angle, long embed, long 
             if (hosted && !absolute && !embed && i >= system_dir_start &&
                 equal(path + n, "tgmath.h")) {
                 builtin_text = TGMATH_TEXT;
-                builtin_tail = TGMATH_REAL_TEXT;
+                builtin_tail = tgmath_tail;
             }
             return 1;
         }

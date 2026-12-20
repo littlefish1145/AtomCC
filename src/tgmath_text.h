@@ -9,6 +9,28 @@
 #define TG_BOTH1(f,c) "@ " #f "(x) __ATOM_TG_BOTH(__ATOM_TG_TYPE(x)," #f "," #c ")((x))\n"
 #define TG_COMPLEX(f) "@ " #f "(x) __ATOM_TG_BOTH(__ATOM_TG_TYPE(x)," #f "," #f ")((x))\n"
 
+#define TG_NARROW2(f) "@ " #f "(x,y) __ATOM_TG_NARROW(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y)," #f ")((x),(y))\n"
+
+#define TGMATH_C23_TEXT \
+    "#if __GLIBC_USE_IEC_60559_FUNCS_EXT_C23\n" \
+    TG_REAL1(acospi) TG_REAL1(asinpi) TG_REAL1(atanpi) TG_REAL2(atan2pi) \
+    TG_REAL1(cospi) TG_REAL1(sinpi) TG_REAL1(tanpi) TG_REAL1(exp10) \
+    TG_REAL1(exp2m1) TG_REAL1(exp10m1) TG_REAL1(log2p1) TG_REAL1(log10p1) TG_REAL1(logp1) \
+    "#endif\n#if __GLIBC_USE_ISOC23\n" \
+    TG_REAL2(fmaximum) TG_REAL2(fminimum) TG_REAL2(fmaximum_num) TG_REAL2(fminimum_num) \
+    TG_REAL2(fmaximum_mag) TG_REAL2(fminimum_mag) TG_REAL2(fmaximum_mag_num) TG_REAL2(fminimum_mag_num) \
+    "#endif\n#if __GLIBC_USE_IEC_60559_BFP_EXT_C23\n" \
+    TG_REAL1(nextdown) TG_REAL1(nextup) TG_REAL1(roundeven) TG_REAL1(llogb) \
+    TG_FIRST(fromfp) TG_FIRST(ufromfp) TG_FIRST(fromfpx) TG_FIRST(ufromfpx) \
+    "@__ATOM_TG_NARROW(t,f) _Generic((t),float:(f),double:(f),long double:f ## l)\n" \
+    TG_NARROW2(fadd) TG_NARROW2(fsub) TG_NARROW2(fmul) TG_NARROW2(fdiv) \
+    "@fsqrt(x) __ATOM_TG_NARROW(__ATOM_TG_TYPE(x),fsqrt)((x))\n" \
+    "@ffma(x,y,z) __ATOM_TG_NARROW(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y)+__ATOM_TG_TYPE(z),ffma)((x),(y),(z))\n" \
+    "@dadd(x,y) daddl((x),(y))\n@dsub(x,y) dsubl((x),(y))\n" \
+    "@dmul(x,y) dmull((x),(y))\n@ddiv(x,y) ddivl((x),(y))\n" \
+    "@dsqrt(x) dsqrtl((x))\n@dfma(x,y,z) dfmal((x),(y),(z))\n" \
+    "#endif\n"
+
 #define TGMATH_TEXT \
     "#ifndef __ATOM_TGMATH_H\n@__ATOM_TGMATH_H\n" \
     "#include <math.h>\n#include <complex.h>\n" \
@@ -37,7 +59,8 @@
     TG_FIRST(frexp) TG_FIRST(ldexp) TG_FIRST(nexttoward) TG_FIRST(scalbn) TG_FIRST(scalbln) \
     "@pow(x,y) __ATOM_TG_BOTH(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y),pow,cpow)((x),(y))\n" \
     "@fma(x,y,z) __ATOM_TG_REAL(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y)+__ATOM_TG_TYPE(z),fma)((x),(y),(z))\n" \
-    "@remquo(x,y,p) __ATOM_TG_REAL(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y),remquo)((x),(y),(p))\n" \
-    "#endif\n"
+    "@remquo(x,y,p) __ATOM_TG_REAL(__ATOM_TG_TYPE(x)+__ATOM_TG_TYPE(y),remquo)((x),(y),(p))\n"
+
+char *tgmath_tail[] = {TGMATH_REAL_TEXT, TGMATH_C23_TEXT, "#endif\n", 0};
 
 #endif
